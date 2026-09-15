@@ -1,3 +1,5 @@
+// This file should be fetching the things and make relationships
+
 #![allow(unused)]
 use anyhow::Error;
 use chrono::{Local, Timelike, Utc};
@@ -9,40 +11,7 @@ use k8s_openapi::{
 };
 use kube::{Api, Client, api::ListParams, core::Duration};
 
-#[derive(Debug, Clone)]
-pub struct Node {
-    pub uid: String,
-    pub name: String,
-    pub status: Option<String>,
-    pub labels: Vec<String>,
-    pub creation_time: Option<Time>,
-}
-
-impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
-    type Error = Error;
-    fn try_from(value: k8s_openapi::api::core::v1::Node) -> Result<Self, Self::Error> {
-        let labels = value.metadata.labels.unwrap_or_default();
-        let labels = labels
-            .keys()
-            .filter_map(|key| key.strip_prefix("node-role.kubernetes.io/"))
-            .map(|s| s.to_owned())
-            .collect::<Vec<_>>();
-
-        Ok(Self {
-            uid: value
-                .metadata
-                .uid
-                .ok_or(Error::msg("Missing Field: metadata.uid"))?,
-            name: value
-                .metadata
-                .name
-                .ok_or(Error::msg("Missing Field: metadata.name"))?,
-            status: value.status.and_then(|s| s.phase),
-            labels: labels,
-            creation_time: value.metadata.creation_timestamp,
-        })
-    }
-}
+use crate::model::{CronJob, DaemonSet, Deployments, Namespace, Node, Pod, StatefulSet};
 
 pub async fn fetch_nodes(client: Client) -> anyhow::Result<Vec<Node>> {
     let nodes = Api::<k8s_openapi::api::core::v1::Node>::all(client);
@@ -55,46 +24,29 @@ pub async fn fetch_nodes(client: Client) -> anyhow::Result<Vec<Node>> {
     Ok(output)
 }
 
-#[derive(Debug, Clone)]
-pub struct Namespace {
-    pub uid: String,
-    pub name: String,
-    pub status: Option<String>,
-    pub creation_time: Option<Time>,
-}
-
-impl TryFrom<k8s_openapi::api::core::v1::Namespace> for Namespace {
-    type Error = Error;
-    fn try_from(value: k8s_openapi::api::core::v1::Namespace) -> Result<Self, Self::Error> {
-        Ok(Self {
-            uid: value
-                .metadata
-                .uid
-                .ok_or(Error::msg("Missing Field: metadata.uid"))?,
-            name: value
-                .metadata
-                .name
-                .ok_or(Error::msg("Missing Field: metadata.name"))?,
-            status: value.status.and_then(|s| s.phase),
-            creation_time: value.metadata.creation_timestamp,
-        })
-    }
-}
-
-fn convert_time(time: Time) -> anyhow::Result<String> {
+pub fn convert_time(time: Time) -> anyhow::Result<String> {
     let duration = Timestamp::now() - time.0;
+    let secs = duration.total(jiff::Unit::Second)?;
 
-    let hours = duration.total(jiff::Unit::Hour)?;
-
-    if hours >= 24.0 {
-        let days = duration.total(jiff::Unit::Day)?.floor();
-        Ok(format!("{days}d"))
-    } else if hours >= 1.0 {
-        Ok(format!("{}h", hours.floor()))
+    let (prefix, secs) = if secs < 0.0 {
+        ("in ", -secs)
     } else {
-        let minutes = duration.total(jiff::Unit::Minute)?.floor();
-        Ok(format!("{minutes}m"))
-    }
+        ("", secs)
+    };
+
+    let hours = secs / 3600.0;
+
+    let out = if hours >= 24.0 {
+        format!("{}d", (hours / 24.0).floor())
+    } else if hours >= 1.0 {
+        format!("{}h", hours.floor())
+    } else if secs < 60.0 {
+        format!("{}s", secs.floor().max(1.0))
+    } else {
+        format!("{}m", (secs / 60.0).floor())
+    };
+
+    Ok(format!("{prefix}{out}"))
 }
 
 pub async fn fetch_namespaces(client: Client) -> anyhow::Result<Vec<Namespace>> {
@@ -108,37 +60,6 @@ pub async fn fetch_namespaces(client: Client) -> anyhow::Result<Vec<Namespace>> 
     Ok(output)
 }
 
-#[derive(Debug, Clone)]
-pub struct Pod {
-    pub uid: String,
-    pub name: String,
-    pub status: Option<String>,
-    pub pod_condition: Vec<PodCondition>,
-    pub creation_time: Option<Time>,
-}
-
-impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
-    type Error = Error;
-    fn try_from(value: k8s_openapi::api::core::v1::Pod) -> Result<Self, Self::Error> {
-        Ok(Self {
-            uid: value
-                .metadata
-                .uid
-                .ok_or(Error::msg("Missing Field: metadata.uid"))?,
-            name: value
-                .metadata
-                .name
-                .ok_or(Error::msg("Missing Field: metadata.name"))?,
-            status: value.status.as_ref().and_then(|s| s.phase.clone()),
-            pod_condition: value
-                .status
-                .and_then(|s| s.conditions.clone())
-                .ok_or(Error::msg("Missing Field: PodCondition"))?,
-            creation_time: value.metadata.creation_timestamp,
-        })
-    }
-}
-
 pub async fn fetch_pods(client: Client, namespace: &str) -> anyhow::Result<Vec<Pod>> {
     let pods = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
     let mut output = Vec::new();
@@ -149,41 +70,44 @@ pub async fn fetch_pods(client: Client, namespace: &str) -> anyhow::Result<Vec<P
     Ok(output)
 }
 
-#[derive(Debug, Clone)]
-pub struct Deployments {
-    pub uid: String,
-    pub namespace: String,
-    pub name: String,
-    // pub available: String,
-    pub creation_time: Option<Time>,
-}
-
-impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployments {
-    type Error = Error;
-    fn try_from(value: k8s_openapi::api::apps::v1::Deployment) -> Result<Self, Self::Error> {
-        Ok(Self {
-            uid: value
-                .metadata
-                .uid
-                .ok_or(Error::msg("Missing Field: metadata.uid"))?,
-            name: value
-                .metadata
-                .name
-                .ok_or(Error::msg("Missing Field: metadata.name"))?,
-            namespace: value
-                .metadata
-                .namespace
-                .ok_or(Error::msg("Missing Field: metadata.namespace"))?,
-            creation_time: value.metadata.creation_timestamp,
-        })
-    }
-}
-
 pub async fn fetch_deployments(client: Client) -> anyhow::Result<Vec<Deployments>> {
     let deployments = Api::<k8s_openapi::api::apps::v1::Deployment>::all(client);
     let mut output = Vec::new();
     for d in deployments.list(&ListParams::default()).await? {
         output.push(d.try_into()?);
+    }
+
+    Ok(output)
+}
+
+pub async fn fetch_statefulsets(client: Client) -> anyhow::Result<Vec<StatefulSet>> {
+    let stateful_set = Api::<k8s_openapi::api::apps::v1::StatefulSet>::all(client);
+    let mut output = Vec::new();
+
+    for s in stateful_set.list(&ListParams::default()).await? {
+        output.push(s.try_into()?);
+    }
+
+    Ok(output)
+}
+
+pub async fn fetch_daemonsets(client: Client) -> anyhow::Result<Vec<DaemonSet>> {
+    let daemon_set = Api::<k8s_openapi::api::apps::v1::DaemonSet>::all(client);
+    let mut output = Vec::new();
+
+    for s in daemon_set.list(&ListParams::default()).await? {
+        output.push(s.try_into()?);
+    }
+
+    Ok(output)
+}
+
+pub async fn fetch_cronjobs(client: Client) -> anyhow::Result<Vec<CronJob>> {
+    let daemon_set = Api::<k8s_openapi::api::batch::v1::CronJob>::all(client);
+    let mut output = Vec::new();
+
+    for s in daemon_set.list(&ListParams::default()).await? {
+        output.push(s.try_into()?);
     }
 
     Ok(output)

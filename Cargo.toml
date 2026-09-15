@@ -4,3 +4,15 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+k8s-openapi = { version = "0.28.0", features = ["latest", "schemars"] }
+schemars = { version = "1" }
+kube = "4.2.0"
+tokio = { version = "1.53.1", features = ["full"] }
+anyhow = "1.0.104"
+futures = "0.3.34"
+egui = "0.36.2"
+chrono = { version = "0.4.45", features = ["clock"] }
+eframe = { version = "0.36.2", features = ["wgpu"] }
+egui_extras = "0.36.2"
+thiserror = "2.0.20"
+rayon = "1.12.0"
