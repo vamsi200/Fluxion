@@ -411,3 +411,566 @@ impl TryFrom<k8s_openapi::api::batch::v1::CronJob> for CronJob {
         })
     }
 }
+
+#[derive(Debug, Clone)]
+pub struct NetworkServices {
+    pub name: String,
+    pub _type: String,
+    pub cluster_ip: String,
+    pub ports: String,
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::core::v1::Service> for NetworkServices {
+    type Error = ConvertError;
+    fn try_from(value: k8s_openapi::api::core::v1::Service) -> Result<Self, Self::Error> {
+        let spec = value.spec.as_ref();
+
+        let ports = spec
+            .and_then(|s| s.ports.as_ref())
+            .map(|ps| {
+                ps.iter()
+                    .map(|p| {
+                        let proto = p.protocol.clone().unwrap_or_else(|| "TCP".into());
+                        format!("{}/{}", p.port, proto)
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[Service] metadata.name"))?,
+            _type: spec
+                .and_then(|s| s.type_.clone())
+                .unwrap_or_else(|| "ClusterIP".into()),
+            cluster_ip: spec.and_then(|s| s.cluster_ip.clone()).unwrap_or_default(),
+            ports,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[NetworkServices] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Ingresses {
+    pub name: String,
+    pub class: String,
+    pub host: String,
+    pub service: String,
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::networking::v1::Ingress> for Ingresses {
+    type Error = ConvertError;
+    fn try_from(value: k8s_openapi::api::networking::v1::Ingress) -> Result<Self, Self::Error> {
+        let spec = value.spec.as_ref();
+
+        let class = spec
+            .and_then(|s| s.ingress_class_name.clone())
+            .unwrap_or_else(|| "<none>".into());
+
+        let (host, service) = spec
+            .and_then(|s| s.rules.as_ref())
+            .and_then(|r| r.first())
+            .map(|rule| {
+                let host = rule.host.clone().unwrap_or_else(|| "*".into());
+                let svc = rule
+                    .http
+                    .as_ref()
+                    .and_then(|h| h.paths.first())
+                    .and_then(|p| p.backend.service.as_ref())
+                    .map(|s| {
+                        let port = s
+                            .port
+                            .as_ref()
+                            .and_then(|p| p.number.or_else(|| p.name.as_deref().and_then(|_| None)))
+                            .map(|n| n.to_string())
+                            .unwrap_or_else(|| "-".into());
+                        format!("{}:{}", s.name, port)
+                    })
+                    .unwrap_or_else(|| "<none>".into());
+                (host, svc)
+            })
+            .unwrap_or_else(|| ("*".into(), "<none>".into()));
+
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[Ingress] metadata.name"))?,
+            class,
+            host,
+            service,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[Ingresses] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct NetworkPolicies {
+    pub name: String,
+    pub pod_selector: String,
+    pub policy_type: String,
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::networking::v1::NetworkPolicy> for NetworkPolicies {
+    type Error = ConvertError;
+    fn try_from(
+        value: k8s_openapi::api::networking::v1::NetworkPolicy,
+    ) -> Result<Self, Self::Error> {
+        let spec = value.spec.as_ref();
+
+        let pod_selector = spec
+            .and_then(|s| s.pod_selector.as_ref())
+            .and_then(|ls| ls.match_labels.as_ref())
+            .map(|labels| {
+                labels
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_else(|| "<none>".into());
+
+        let policy_type = spec
+            .and_then(|s| s.policy_types.as_ref())
+            .map(|t| t.join(","))
+            .unwrap_or_else(|| "<none>".into());
+
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[NetworkPolicy] metadata.name"))?,
+            pod_selector,
+            policy_type,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[NetworkPolicy] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ConfigMaps {
+    pub name: String,
+    pub keys: String,
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::core::v1::ConfigMap> for ConfigMaps {
+    type Error = ConvertError;
+    fn try_from(value: k8s_openapi::api::core::v1::ConfigMap) -> Result<Self, Self::Error> {
+        let keys = value
+            .data
+            .as_ref()
+            .map(|d| d.keys().cloned().collect::<Vec<_>>().join(","))
+            .unwrap_or_default();
+
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[ConfigMap] metadata.name"))?,
+            keys,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[ConfigMaps] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Secrets {
+    pub name: String,
+    pub _type: String,
+    pub keys: u32,
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::core::v1::Secret> for Secrets {
+    type Error = ConvertError;
+    fn try_from(value: k8s_openapi::api::core::v1::Secret) -> Result<Self, Self::Error> {
+        let keys = value.data.as_ref().map(|d| d.len() as u32).unwrap_or(0)
+            + value
+                .string_data
+                .as_ref()
+                .map(|d| d.len() as u32)
+                .unwrap_or(0);
+
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[Secret] metadata.name"))?,
+            _type: value.type_.unwrap_or_else(|| "Opaque".into()),
+            keys,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[Secrets] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ServiceAccounts {
+    pub name: String,
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::core::v1::ServiceAccount> for ServiceAccounts {
+    type Error = ConvertError;
+    fn try_from(value: k8s_openapi::api::core::v1::ServiceAccount) -> Result<Self, Self::Error> {
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[ServiceAccount] metadata.name"))?,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[ServiceAccounts] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PersistentVolumes {
+    pub name: String,
+    pub status: PersistentVolumesStatus,
+    pub capacity: String,
+    pub storage_class: String,
+    pub claim: String,
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::core::v1::PersistentVolume> for PersistentVolumes {
+    type Error = ConvertError;
+    fn try_from(value: k8s_openapi::api::core::v1::PersistentVolume) -> Result<Self, Self::Error> {
+        let spec = value.spec.as_ref();
+
+        let status = PersistentVolumesStatus::from_phase(
+            value.status.as_ref().and_then(|s| s.phase.as_deref()),
+        );
+
+        let capacity = spec
+            .and_then(|s| s.capacity.as_ref())
+            .and_then(|c| c.get("storage"))
+            .map(|q| q.0.clone())
+            .unwrap_or_else(|| "<none>".into());
+
+        let storage_class = spec
+            .and_then(|s| s.storage_class_name.clone())
+            .unwrap_or_default();
+
+        let claim = spec
+            .and_then(|s| s.claim_ref.as_ref())
+            .map(|c| {
+                format!(
+                    "{}/{}",
+                    c.namespace.as_deref().unwrap_or(""),
+                    c.name.as_deref().unwrap_or("")
+                )
+            })
+            .unwrap_or_default();
+
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[PV] metadata.name"))?,
+            status,
+            capacity,
+            storage_class,
+            claim,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[PersistentVolumes] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PersistentVolumesStatus {
+    Bound,
+    Available,
+    Released,
+    Failed,
+    Pending,
+    Lost,
+    Unknown,
+}
+
+impl PersistentVolumesStatus {
+    pub fn from_phase(phase: Option<&str>) -> Self {
+        match phase {
+            Some("Bound") => Self::Bound,
+            Some("Available") => Self::Available,
+            Some("Released") => Self::Released,
+            Some("Failed") => Self::Failed,
+            Some("Pending") => Self::Pending,
+            Some("Lost") => Self::Lost,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PersistentVolumeClaims {
+    pub name: String,
+    pub status: PersistentVolumesStatus,
+    pub capacity: String,
+    pub storage_class: String,
+    pub volume: String,
+}
+
+impl TryFrom<k8s_openapi::api::core::v1::PersistentVolumeClaim> for PersistentVolumeClaims {
+    type Error = ConvertError;
+    fn try_from(
+        value: k8s_openapi::api::core::v1::PersistentVolumeClaim,
+    ) -> Result<Self, Self::Error> {
+        let spec = value.spec.as_ref();
+
+        let status = PersistentVolumesStatus::from_phase(
+            value.status.as_ref().and_then(|s| s.phase.as_deref()),
+        );
+
+        let capacity = value
+            .status
+            .as_ref()
+            .and_then(|s| s.capacity.as_ref())
+            .and_then(|c| c.get("storage"))
+            .map(|q| q.0.clone())
+            .unwrap_or_else(|| "<none>".into());
+
+        let storage_class = spec
+            .and_then(|s| s.storage_class_name.clone())
+            .unwrap_or_default();
+
+        let volume = spec.and_then(|s| s.volume_name.clone()).unwrap_or_default();
+
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[PVC] metadata.name"))?,
+            status,
+            capacity,
+            storage_class,
+            volume,
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StorageClasses {
+    pub name: String,
+    pub provisioner: String,
+    pub reclaim: String,
+    pub binding: String,
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::storage::v1::StorageClass> for StorageClasses {
+    type Error = ConvertError;
+    fn try_from(value: k8s_openapi::api::storage::v1::StorageClass) -> Result<Self, Self::Error> {
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[StorageClass] metadata.name"))?,
+            provisioner: value.provisioner,
+            reclaim: value.reclaim_policy.unwrap_or_else(|| "Delete".into()),
+            binding: value
+                .volume_binding_mode
+                .unwrap_or_else(|| "Immediate".into()),
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[StorageClasses] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Roles {
+    pub name: String,
+    pub rules: u32, // u32 or String??
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::rbac::v1::Role> for Roles {
+    type Error = ConvertError;
+    fn try_from(value: k8s_openapi::api::rbac::v1::Role) -> Result<Self, Self::Error> {
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[Role] metadata.name"))?,
+            rules: value.rules.iter().len() as u32,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[Roles] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RoleBindings {
+    pub name: String,
+    pub role: String,
+    pub subjects: String,
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::rbac::v1::RoleBinding> for RoleBindings {
+    type Error = ConvertError;
+    fn try_from(value: k8s_openapi::api::rbac::v1::RoleBinding) -> Result<Self, Self::Error> {
+        let role = {
+            let r = value.role_ref;
+            format!("{}/{}", r.kind, r.name)
+        };
+
+        let subjects = value
+            .subjects
+            .as_ref()
+            .map(|s| {
+                s.iter()
+                    .map(|sub| format!("{}/{}", sub.kind, sub.name))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[RoleBinding] metadata.name"))?,
+            role,
+            subjects,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[RoleBinding] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+pub struct ClusterRoles {
+    pub name: String,
+    pub rules: u32, // u32 or String??
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRole> for ClusterRoles {
+    type Error = ConvertError;
+    fn try_from(value: k8s_openapi::api::rbac::v1::ClusterRole) -> Result<Self, Self::Error> {
+        Ok(Self {
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[ClusterRole] metadata.name"))?,
+            rules: value.rules.iter().len() as u32,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| ConvertError::MissingField("[ClusterRoles] creation_timestamp"))?
+                .unwrap_or_default(),
+        })
+    }
+}
+
+pub struct ClusterRoleBindings {
+    pub name: String,
+    pub role: String,
+    pub subjects: String,
+    pub age: String,
+}
+
+impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRoleBinding> for ClusterRoleBindings {
+    type Error = ConvertError;
+    fn try_from(
+        value: k8s_openapi::api::rbac::v1::ClusterRoleBinding,
+    ) -> Result<Self, Self::Error> {
+        let role = {
+            let r = value.role_ref;
+            format!("{}/{}", r.kind, r.name)
+        };
+
+        let subjects = value
+            .subjects
+            .as_ref()
+            .map(|s| {
+                s.iter()
+                    .map(|sub| format!("{}/{}", sub.kind, sub.name))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_default();
+
+        Ok(Self {
+            name: value.metadata.name.ok_or(ConvertError::MissingField(
+                "[ClusterRoleBinding] metadata.name",
+            ))?,
+            role,
+            subjects,
+            age: value
+                .metadata
+                .creation_timestamp
+                .map(convert_time)
+                .transpose()
+                .map_err(|_| {
+                    ConvertError::MissingField("[ClusterRoleBindings] creation_timestamp")
+                })?
+                .unwrap_or_default(),
+        })
+    }
+}
