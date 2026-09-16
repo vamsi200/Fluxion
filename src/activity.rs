@@ -1,0 +1,231 @@
+#![allow(unused)]
+use std::time::Duration;
+
+use crate::fetch_names;
+use chrono::format::Numeric::Timestamp;
+use chrono::{DateTime, Utc};
+use futures::AsyncBufReadExt;
+use futures::TryStreamExt;
+use k8s_openapi::serde;
+use k8s_openapi::{NamespaceResourceScope, jiff};
+use kube::Client;
+use kube::ResourceExt;
+use kube::api::LogParams;
+use tokio::time::{Sleep, sleep};
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub enum ActivitySource {
+    Log,             // From Containers StdOut/StdErr
+    KubernetesEvent, // From KubernetesEvents
+    Derived,         // From Fluxion own observations
+    Audit,           // From Kubernetes Audits
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Fatal,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ResourceKind {
+    Pod,
+    Node,
+    Deployment,
+    Service,
+}
+
+// This is supposed to answer who the hell did it
+#[derive(Debug, Clone)]
+pub struct ResourceRef {
+    pub kind: ResourceKind,
+    pub namespace: String,
+    pub name: String,
+    pub uid: String,
+}
+
+// This is supposed to answer what the hell happened
+#[derive(Debug, Clone)]
+pub struct ActivityEntry {
+    pub id: Uuid,
+    pub timestamp: DateTime<Utc>,
+    pub source: ActivitySource,
+    pub severity: Severity,
+
+    pub resource: ResourceRef,
+    pub container: Option<String>,
+
+    pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawLog {
+    pub timestamp: Option<DateTime<Utc>>,
+    pub message: String,
+}
+
+pub async fn fetch_all_logs<K>(
+    client: Client,
+    resource: &ResourceRef,
+    log_params: &LogParams,
+) -> anyhow::Result<(Option<DateTime<Utc>>, Vec<RawLog>)>
+where
+    K: kube::Resource<Scope = NamespaceResourceScope, DynamicType = ()>
+        + kube::api::Log
+        + Clone
+        + serde::de::DeserializeOwned
+        + std::fmt::Debug,
+{
+    let mut raw_logs: Vec<RawLog> = Vec::new();
+    let api = kube::Api::<K>::namespaced(client, &resource.namespace);
+    let logs = api.logs(&resource.name, log_params).await?;
+    let lines: Vec<String> = logs.lines().map(String::from).collect();
+    let last_ts = lines.last().and_then(|last| parse_ts(last));
+
+    lines.iter().for_each(|x| {
+        raw_logs.push(RawLog {
+            timestamp: parse_ts(x),
+            message: x.clone(),
+        });
+    });
+
+    Ok((last_ts, raw_logs))
+}
+
+pub async fn fetch_logs_since<K>(
+    client: Client,
+    resource: &ResourceRef,
+    log_params: &LogParams,
+) -> anyhow::Result<Vec<RawLog>>
+where
+    K: kube::Resource<Scope = NamespaceResourceScope, DynamicType = ()>
+        + kube::api::Log
+        + Clone
+        + serde::de::DeserializeOwned
+        + std::fmt::Debug,
+{
+    let api = kube::Api::<K>::namespaced(client, &resource.namespace);
+    let logs = api.logs(&resource.name, log_params).await?;
+    let mut raw_logs = Vec::new();
+
+    logs.lines().for_each(|x| {
+        raw_logs.push(RawLog {
+            timestamp: parse_ts(x),
+            message: x.to_owned(),
+        });
+    });
+
+    Ok(raw_logs)
+}
+
+pub async fn fetch_logs(
+    client: Client,
+    resource: &ResourceRef,
+    log_send_channel: &tokio::sync::mpsc::Sender<Vec<RawLog>>,
+) -> anyhow::Result<()> {
+    let mut log_params = LogParams {
+        timestamps: true,
+        ..Default::default()
+    };
+
+    let (last_ts, raw_logs) = match resource.kind {
+        ResourceKind::Pod => {
+            fetch_all_logs::<k8s_openapi::api::core::v1::Pod>(client.clone(), resource, &log_params)
+                .await?
+        }
+        _ => return Ok(()),
+    };
+
+    log_send_channel.send(raw_logs).await?;
+
+    let mut last_ts = match last_ts {
+        Some(ts) => ts,
+        None => return Ok(()),
+    };
+
+    let timestamp = jiff::Timestamp::from_second(last_ts.timestamp())?;
+    log_params.since_time = Some(timestamp);
+
+    loop {
+        println!("sleeping 5secs...");
+        tokio::time::sleep(Duration::from_secs(5)).await;
+
+        let new_logs = fetch_logs_since::<k8s_openapi::api::core::v1::Pod>(
+            client.clone(),
+            resource,
+            &log_params,
+        )
+        .await?;
+
+        if let Some(last_line) = new_logs.last() {
+            if let Some(ts) = last_line.timestamp {
+                last_ts = ts;
+            }
+        }
+
+        log_send_channel.send(new_logs).await?;
+    }
+}
+
+fn parse_ts(line: &str) -> Option<DateTime<Utc>> {
+    let ts_str = line.split_whitespace().next()?;
+    DateTime::parse_from_rfc3339(ts_str)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn detect_severity(message: &str) -> Severity {
+    let text = message.to_ascii_lowercase();
+
+    if text.contains("fatal") || text.contains("panic") {
+        Severity::Fatal
+    } else if text.contains("error") {
+        Severity::Error
+    } else if text.contains("warn") {
+        Severity::Warn
+    } else {
+        Severity::Unknown
+    }
+}
+
+pub trait LogParse {
+    fn parse(message: &str) -> ParsedMessage;
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedMessage {
+    pub timestamp: DateTime<Utc>,
+    pub message: String,
+}
+
+pub struct LogfmtParser;
+
+impl LogParse for LogfmtParser {
+    fn parse(message: &str) -> ParsedMessage {
+        todo!()
+    }
+}
+
+pub struct JsonLogParser;
+
+impl LogParse for JsonLogParser {
+    fn parse(message: &str) -> ParsedMessage {
+        todo!()
+    }
+}
+
+//TODO: need to use diff parser types to extract timestamp and message
+
+pub fn process_logs(
+    logs: Vec<RawLog>,
+    resource: &ResourceRef,
+    container: Option<String>,
+) -> anyhow::Result<ActivityEntry> {
+    todo!()
+}

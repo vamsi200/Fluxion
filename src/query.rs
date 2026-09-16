@@ -18,6 +18,7 @@ use crate::model::{
     Pod, RoleBindings, Roles, Secrets, ServiceAccounts, StatefulSet, StorageClasses,
 };
 
+#[macro_export]
 macro_rules! fetch_all {
     ($client:expr, $k8s:ty, $out:ty) => {{
         let api = kube::Api::<$k8s>::all($client);
@@ -25,6 +26,25 @@ macro_rules! fetch_all {
         list.into_iter()
             .map(TryInto::try_into)
             .collect::<Result<Vec<$out>, _>>()?
+    }};
+}
+
+#[macro_export]
+macro_rules! fetch_all_namespaced {
+    ($client:expr, $k8s:ty, $out:ty, $ns:expr) => {{
+        let api = kube::Api::<$k8s>::namespaced($client, $ns);
+        let list = api.list(&kube::api::ListParams::default()).await?;
+        list.into_iter()
+            .map(TryInto::try_into)
+            .collect::<Result<Vec<$out>, _>>()?
+    }};
+}
+
+#[macro_export]
+macro_rules! fetch_names {
+    ($client:expr, $ty:ty, $ns:expr) => {{
+        let items: Vec<$ty> = $crate::fetch_all_namespaced!($client, $ty, $ty, $ns);
+        Ok::<Vec<String>, anyhow::Error>(items.into_iter().map(|x| x.name_any()).collect())
     }};
 }
 

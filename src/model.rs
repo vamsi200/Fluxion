@@ -833,7 +833,7 @@ impl TryFrom<k8s_openapi::api::storage::v1::StorageClass> for StorageClasses {
 #[derive(Debug, Clone)]
 pub struct Roles {
     pub name: String,
-    pub rules: u32, // u32 or String??
+    pub rules: u32,
     pub age: String,
 }
 
@@ -902,9 +902,10 @@ impl TryFrom<k8s_openapi::api::rbac::v1::RoleBinding> for RoleBindings {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct ClusterRoles {
     pub name: String,
-    pub rules: u32, // u32 or String??
+    pub rules: u32,
     pub age: String,
 }
 
@@ -928,6 +929,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRole> for ClusterRoles {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct ClusterRoleBindings {
     pub name: String,
     pub role: String,
