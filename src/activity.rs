@@ -34,6 +34,15 @@ pub enum Severity {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ActivityAction {
+    Create,
+    Delete,
+    Change,
+    Update,
+    Restart,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ResourceKind {
     Pod,
     Node,
@@ -50,12 +59,16 @@ pub struct ResourceRef {
     pub uid: String,
 }
 
-// This is supposed to answer what the hell happened
+// This is supposed to answer what the hell happened - ActivityTab (normalized from both raw_logs
+// and KubernetesEvent)
 #[derive(Debug, Clone)]
 pub struct ActivityEntry {
     pub id: Uuid,
     pub timestamp: DateTime<Utc>,
+
     pub source: ActivitySource,
+    pub action: Option<ActivityAction>,
+    pub change: Option<ActivityChange>,
     pub severity: Severity,
 
     pub resource: ResourceRef,
@@ -64,9 +77,39 @@ pub struct ActivityEntry {
     pub message: String,
 }
 
+// Events Tab
+#[derive(Debug, Clone)]
+pub struct KubernetesEvent {
+    pub timestamp: DateTime<Utc>,
+
+    pub resource: ResourceRef,
+
+    pub event_type: EventType,
+    pub reason: String,
+    pub message: String,
+
+    pub involved_object: ResourceRef,
+
+    pub count: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EventType {
+    Normal,
+    Warning,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActivityChange {
+    pub field: String,
+    pub old_value: String,
+    pub new_value: String,
+}
+
+//Logs Tab
 #[derive(Debug, Clone)]
 pub struct RawLog {
-    pub timestamp: Option<DateTime<Utc>>,
+    pub timestamp: DateTime<Utc>,
     pub message: String,
 }
 
@@ -90,7 +133,7 @@ where
 
     lines.iter().for_each(|x| {
         raw_logs.push(RawLog {
-            timestamp: parse_ts(x),
+            timestamp: parse_ts(x).unwrap_or_default(), // timestamp is guaranteed by log_params
             message: x.clone(),
         });
     });
@@ -116,7 +159,7 @@ where
 
     logs.lines().for_each(|x| {
         raw_logs.push(RawLog {
-            timestamp: parse_ts(x),
+            timestamp: parse_ts(x).unwrap_or_default(),
             message: x.to_owned(),
         });
     });
@@ -164,9 +207,7 @@ pub async fn fetch_logs(
         .await?;
 
         if let Some(last_line) = new_logs.last() {
-            if let Some(ts) = last_line.timestamp {
-                last_ts = ts;
-            }
+            last_ts = last_line.timestamp;
         }
 
         log_send_channel.send(new_logs).await?;
