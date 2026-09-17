@@ -7,7 +7,7 @@ use chrono::{Local, Timelike, Utc};
 use k8s_openapi::{
     ClusterResourceScope, NamespaceResourceScope, Resource,
     api::{core::v1::PodCondition, networking::v1::Ingress},
-    apimachinery::pkg::apis::meta::v1::Time,
+    apimachinery::pkg::apis::meta::v1::{OwnerReference, Time},
     jiff::{self, Span, Timestamp, ToSpan},
     serde::{self, de::DeserializeOwned},
 };
@@ -18,15 +18,7 @@ use kube::{
 };
 use std::ops::Deref;
 
-use crate::{
-    activity::ResourceRef,
-    model::{
-        ClusterRoleBindings, ClusterRoles, ConfigMaps, CronJob, DaemonSet, Deployments, Ingresses,
-        Namespace, NetworkPolicies, NetworkServices, Node, PersistentVolumeClaims,
-        PersistentVolumes, Pod, RoleBindings, Roles, Secrets, ServiceAccounts, StatefulSet,
-        StorageClasses,
-    },
-};
+use crate::{activity::ResourceRef, model::*};
 
 #[macro_export]
 macro_rules! fetch_all {
@@ -103,6 +95,15 @@ macro_rules! impl_has_spec {
     };
 }
 
+macro_rules! fetch_by_name {
+    ($fn_name:ident, $fetch_fn:ident, $type:ty) => {
+        pub async fn $fn_name(client: Client, node: &str) -> anyhow::Result<Option<$type>> {
+            let nodes = $fetch_fn(client).await?;
+            Ok(nodes.iter().find(|x| &x.name == node).cloned())
+        }
+    };
+}
+
 impl_has_spec!(
     k8s_openapi::api::core::v1::Node,
     k8s_openapi::api::core::v1::NodeSpec
@@ -172,10 +173,7 @@ pub async fn fetch_nodes(client: Client) -> anyhow::Result<Vec<Node>> {
     Ok(fetch_all!(client, k8s_openapi::api::core::v1::Node, Node))
 }
 
-pub async fn fetch_node(client: Client, node: &str) -> anyhow::Result<Option<Node>> {
-    let nodes = fetch_nodes(client).await?;
-    Ok(nodes.iter().filter(|x| &x.name == node).next().cloned())
-}
+fetch_by_name!(fetch_node, fetch_nodes, Node);
 
 pub fn convert_time(time: Time) -> anyhow::Result<String> {
     let duration = Timestamp::now() - time.0;
@@ -210,6 +208,8 @@ pub async fn fetch_namespaces(client: Client) -> anyhow::Result<Vec<Namespace>> 
     ))
 }
 
+fetch_by_name!(fetch_namespace, fetch_namespaces, Namespace);
+
 pub async fn fetch_pods(client: Client) -> anyhow::Result<Vec<Pod>> {
     Ok(fetch_all!(client, k8s_openapi::api::core::v1::Pod, Pod))
 }
@@ -227,11 +227,11 @@ pub async fn fetch_pods_with_namespace(
         .collect::<anyhow::Result<Vec<Pod>, _>>()?)
 }
 
-pub async fn fetch_deployments(client: Client) -> anyhow::Result<Vec<Deployments>> {
+pub async fn fetch_deployments(client: Client) -> anyhow::Result<Vec<Deployment>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::apps::v1::Deployment,
-        Deployments
+        Deployment
     ))
 }
 
@@ -259,59 +259,59 @@ pub async fn fetch_cronjobs(client: Client) -> anyhow::Result<Vec<CronJob>> {
     ))
 }
 
-pub async fn fetch_services(client: Client) -> anyhow::Result<Vec<NetworkServices>> {
+pub async fn fetch_services(client: Client) -> anyhow::Result<Vec<NetworkService>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::core::v1::Service,
-        NetworkServices
+        NetworkService
     ))
 }
 
-pub async fn fetch_ingresses(client: Client) -> anyhow::Result<Vec<Ingresses>> {
+pub async fn fetch_ingresses(client: Client) -> anyhow::Result<Vec<Ingress>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::networking::v1::Ingress,
-        Ingresses
+        Ingress
     ))
 }
 
-pub async fn fetch_network_policies(client: Client) -> anyhow::Result<Vec<NetworkPolicies>> {
+pub async fn fetch_network_policies(client: Client) -> anyhow::Result<Vec<NetworkPolicy>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::networking::v1::NetworkPolicy,
-        NetworkPolicies
+        NetworkPolicy
     ))
 }
 
-pub async fn fetch_config_maps(client: Client) -> anyhow::Result<Vec<ConfigMaps>> {
+pub async fn fetch_config_maps(client: Client) -> anyhow::Result<Vec<ConfigMap>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::core::v1::ConfigMap,
-        ConfigMaps
+        ConfigMap
     ))
 }
 
-pub async fn fetch_secrets(client: Client) -> anyhow::Result<Vec<Secrets>> {
+pub async fn fetch_secrets(client: Client) -> anyhow::Result<Vec<Secret>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::core::v1::Secret,
-        Secrets
+        Secret
     ))
 }
 
-pub async fn fetch_service_accounts(client: Client) -> anyhow::Result<Vec<ServiceAccounts>> {
+pub async fn fetch_service_accounts(client: Client) -> anyhow::Result<Vec<ServiceAccount>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::core::v1::ServiceAccount,
-        ServiceAccounts
+        ServiceAccount
     ))
 }
 
-pub async fn fetch_persistent_volumes(client: Client) -> anyhow::Result<Vec<PersistentVolumes>> {
+pub async fn fetch_persistent_volumes(client: Client) -> anyhow::Result<Vec<PersistentVolume>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::core::v1::PersistentVolume,
-        PersistentVolumes
+        PersistentVolume
     ))
 }
 
@@ -325,16 +325,16 @@ pub async fn fetch_persistent_volume_claims(
     ))
 }
 
-pub async fn fetch_storage_classes(client: Client) -> anyhow::Result<Vec<StorageClasses>> {
+pub async fn fetch_storage_classes(client: Client) -> anyhow::Result<Vec<StorageClass>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::storage::v1::StorageClass,
-        StorageClasses
+        StorageClass
     ))
 }
 
-pub async fn fetch_roles(client: Client) -> anyhow::Result<Vec<Roles>> {
-    Ok(fetch_all!(client, k8s_openapi::api::rbac::v1::Role, Roles))
+pub async fn fetch_roles(client: Client) -> anyhow::Result<Vec<Role>> {
+    Ok(fetch_all!(client, k8s_openapi::api::rbac::v1::Role, Role))
 }
 
 pub async fn fetch_role_bindings(client: Client) -> anyhow::Result<Vec<RoleBindings>> {
@@ -345,21 +345,29 @@ pub async fn fetch_role_bindings(client: Client) -> anyhow::Result<Vec<RoleBindi
     ))
 }
 
-pub async fn fetch_cluster_roles(client: Client) -> anyhow::Result<Vec<ClusterRoles>> {
+pub async fn fetch_cluster_roles(client: Client) -> anyhow::Result<Vec<ClusterRole>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::rbac::v1::ClusterRole,
-        ClusterRoles
+        ClusterRole
     ))
 }
 
 pub async fn fetch_cluster_role_bindings(
     client: Client,
-) -> anyhow::Result<Vec<ClusterRoleBindings>> {
+) -> anyhow::Result<Vec<ClusterRoleBinding>> {
     Ok(fetch_all!(
         client,
         k8s_openapi::api::rbac::v1::ClusterRoleBinding,
-        ClusterRoleBindings
+        ClusterRoleBinding
+    ))
+}
+
+pub async fn fetch_replicasets(client: Client) -> anyhow::Result<Vec<ReplicaSet>> {
+    Ok(fetch_all!(
+        client,
+        k8s_openapi::api::apps::v1::ReplicaSet,
+        ReplicaSet
     ))
 }
 
@@ -410,14 +418,20 @@ where
 }
 
 #[derive(Debug, Clone)]
-pub struct Relationship {
+pub struct ResourceRelationships {
     pub source: ResourceRef,
+    pub relationships: Vec<Relationship>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Relationship {
     pub target: ResourceRef,
     pub kind: RelationKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum RelationKind {
+    Contains,
     RunsOn,
     Owns,
     Selects,
@@ -425,50 +439,224 @@ pub enum RelationKind {
     Hosts,
 }
 
-pub async fn fetch_node_relaionships(
+async fn collect_pod_relationships(
     client: Client,
-    node: &str,
-) -> anyhow::Result<Vec<Relationship>> {
-    let pods = Api::<k8s_openapi::api::core::v1::Pod>::all(client.clone());
-    let params = ListParams::default().fields(&format!("spec.nodeName={node}"));
-    let node_info = fetch_node(client, node).await?;
-    let node_uid = if let Some(ni) = node_info {
-        ni.name
-    } else {
-        String::new()
-    };
+    field_selector: &str,
+    r_vec: &mut Vec<Relationship>,
+) -> anyhow::Result<()> {
+    let pods = Api::<k8s_openapi::api::core::v1::Pod>::all(client);
+    let params = ListParams::default().fields(field_selector);
 
-    let node_ref = ResourceRef {
-        kind: ResourceKind::Node,
-        namespace: String::new(),
-        name: node.to_string(),
-        uid: node_uid,
-    };
-
-    let mut relationships = Vec::new();
     for pod in pods.list(&params).await? {
         let pod_ref = ResourceRef {
             kind: ResourceKind::Pod,
-            namespace: pod.metadata.namespace.clone().unwrap_or_default(),
-            name: pod.metadata.name.clone().unwrap_or_default(),
-            uid: pod.metadata.uid.clone().unwrap_or_default(),
+            namespace: pod.metadata.namespace,
+            name: pod.metadata.name.unwrap_or_default(),
+            uid: pod.metadata.uid.unwrap_or_default(),
         };
 
-        relationships.push(Relationship {
-            source: node_ref.clone(),
+        r_vec.push(Relationship {
             target: pod_ref,
             kind: RelationKind::Hosts,
         });
     }
 
-    Ok(relationships)
+    Ok(())
+}
+
+pub async fn fetch_node_relaionships(
+    client: Client,
+    node: &str,
+) -> anyhow::Result<ResourceRelationships> {
+    let node_uid = fetch_node(client.clone(), node)
+        .await?
+        .map(|n| n.name)
+        .unwrap_or_default();
+
+    let source_ref = ResourceRef {
+        kind: ResourceKind::Node,
+        namespace: None,
+        name: node.to_string(),
+        uid: node_uid,
+    };
+
+    let mut relationships = Vec::new();
+    collect_pod_relationships(client, &format!("spec.nodeName={node}"), &mut relationships).await?;
+
+    Ok(ResourceRelationships {
+        source: source_ref,
+        relationships,
+    })
+}
+
+macro_rules! cluster_owner {
+    ($client:expr, $ns:expr, $type:ty) => {{
+        fetch_cluster_obj::<$type>($client, $ns.unwrap())
+            .await?
+            .metadata
+            .owner_references
+    }};
+}
+
+macro_rules! namespaced_owner {
+    ($client:expr, $ns:expr, $name:expr, $type:ty) => {{
+        fetch_ns_obj::<$type>($client, $ns.unwrap(), $name)
+            .await?
+            .metadata
+            .owner_references
+    }};
+}
+
+pub async fn fetch_resource_ownership(
+    client: Client,
+    resource_kind: ResourceKind,
+    namespace: Option<&str>, // should I just make it &str?
+    resource_name: &str,
+) -> anyhow::Result<Option<Vec<OwnerReference>>> {
+    let owner_ref = match resource_kind {
+        ResourceKind::Namespace => {
+            cluster_owner!(
+                client.clone(),
+                namespace,
+                k8s_openapi::api::core::v1::Namespace
+            )
+        }
+        ResourceKind::ReplicaSet => {
+            namespaced_owner!(
+                client.clone(),
+                namespace,
+                resource_name,
+                k8s_openapi::api::apps::v1::ReplicaSet
+            )
+        }
+        ResourceKind::Pod => {
+            namespaced_owner!(
+                client.clone(),
+                namespace,
+                resource_name,
+                k8s_openapi::api::core::v1::Pod
+            )
+        }
+        ResourceKind::Node => {
+            cluster_owner!(client.clone(), namespace, k8s_openapi::api::core::v1::Node)
+        }
+        ResourceKind::Deployment => {
+            namespaced_owner!(
+                client.clone(),
+                namespace,
+                resource_name,
+                k8s_openapi::api::apps::v1::Deployment
+            )
+        }
+        ResourceKind::Service => {
+            namespaced_owner!(
+                client.clone(),
+                namespace,
+                resource_name,
+                k8s_openapi::api::core::v1::Pod
+            )
+        }
+        ResourceKind::DaemonSet => {
+            namespaced_owner!(
+                client.clone(),
+                namespace,
+                resource_name,
+                k8s_openapi::api::apps::v1::DaemonSet
+            )
+        }
+        ResourceKind::StatefulSet => {
+            namespaced_owner!(
+                client.clone(),
+                namespace,
+                resource_name,
+                k8s_openapi::api::apps::v1::StatefulSet
+            )
+        }
+        ResourceKind::CronJob => {
+            namespaced_owner!(
+                client.clone(),
+                namespace,
+                resource_name,
+                k8s_openapi::api::batch::v1::CronJob
+            )
+        }
+        ResourceKind::Ingress => {
+            namespaced_owner!(
+                client.clone(),
+                namespace,
+                resource_name,
+                k8s_openapi::api::networking::v1::Ingress
+            )
+        }
+        ResourceKind::NetworkPolicy => {
+            namespaced_owner!(
+                client.clone(),
+                namespace,
+                resource_name,
+                k8s_openapi::api::networking::v1::NetworkPolicy
+            )
+        }
+        _ => panic!(),
+    };
+
+    Ok(owner_ref)
 }
 
 pub async fn fetch_namespace_relaionships(
     client: Client,
     namespace: &str,
-) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+) -> anyhow::Result<ResourceRelationships> {
+    let ns_uid = fetch_namespace(client.clone(), namespace)
+        .await?
+        .map(|n| n.uid)
+        .unwrap_or_default();
+
+    let source_ref = ResourceRef {
+        kind: ResourceKind::Namespace,
+        namespace: None,
+        name: namespace.to_string(),
+        uid: ns_uid,
+    };
+    let pods = fetch_pods_with_namespace(client.clone(), namespace).await?;
+
+    let mut relationships = Vec::new();
+    for pod in pods {
+        let pod_ref = ResourceRef {
+            kind: ResourceKind::Pod,
+            namespace: Some(namespace.to_string()),
+            name: pod.name,
+            uid: pod.uid,
+        };
+        relationships.push(Relationship {
+            target: pod_ref,
+            kind: RelationKind::Contains,
+        });
+    }
+
+    let replica_sets = fetch_all_namespaced!(
+        client,
+        k8s_openapi::api::apps::v1::ReplicaSet,
+        ReplicaSet,
+        namespace
+    );
+
+    for rs in replica_sets {
+        let replicaset_ref = ResourceRef {
+            kind: ResourceKind::ReplicaSet,
+            namespace: Some(namespace.to_string()),
+            name: rs.name,
+            uid: rs.uid,
+        };
+        relationships.push(Relationship {
+            target: replicaset_ref,
+            kind: RelationKind::Contains,
+        });
+    }
+
+    Ok(ResourceRelationships {
+        source: source_ref,
+        relationships,
+    })
 }
 
 pub async fn fetch_pod_relaionships(

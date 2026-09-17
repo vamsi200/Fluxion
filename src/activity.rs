@@ -2,12 +2,13 @@
 use std::time::Duration;
 
 use crate::fetch_names;
+use crate::query::{fetch_cluster_obj, fetch_ns_obj};
 use chrono::format::Numeric::Timestamp;
 use chrono::{DateTime, Utc};
 use futures::AsyncBufReadExt;
 use futures::TryStreamExt;
-use k8s_openapi::serde;
 use k8s_openapi::{NamespaceResourceScope, jiff};
+use k8s_openapi::{serde, serde_json};
 use kube::Client;
 use kube::ResourceExt;
 use kube::api::LogParams;
@@ -44,17 +45,34 @@ pub enum ActivityAction {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ResourceKind {
+    Namespace,
+    ReplicaSet,
     Pod,
     Node,
     Deployment,
+    DaemonSet,
+    StatefulSet,
+    CronJob,
     Service,
+    Ingress,
+    NetworkPolicy,
+    ConfigMap,
+    Secret,
+    ServiceAccount,
+    PersistentVolume,
+    PersistentVolumeClaim,
+    StorageClass,
+    Role,
+    RoleBinding,
+    ClusterRole,
+    ClusterRoleBinding,
 }
 
 // This is supposed to answer who the hell did it
 #[derive(Debug, Clone)]
 pub struct ResourceRef {
     pub kind: ResourceKind,
-    pub namespace: String,
+    pub namespace: Option<String>,
     pub name: String,
     pub uid: String,
 }
@@ -126,7 +144,11 @@ where
         + std::fmt::Debug,
 {
     let mut raw_logs: Vec<RawLog> = Vec::new();
-    let api = kube::Api::<K>::namespaced(client, &resource.namespace);
+    let Some(namespace) = &resource.namespace else {
+        return anyhow::bail!("invalid namespace or not found");
+    };
+
+    let api = kube::Api::<K>::namespaced(client, namespace);
     let logs = api.logs(&resource.name, log_params).await?;
     let lines: Vec<String> = logs.lines().map(String::from).collect();
     let last_ts = lines.last().and_then(|last| parse_ts(last));
@@ -153,7 +175,11 @@ where
         + serde::de::DeserializeOwned
         + std::fmt::Debug,
 {
-    let api = kube::Api::<K>::namespaced(client, &resource.namespace);
+    let Some(namespace) = &resource.namespace else {
+        return anyhow::bail!("invalid namespace or not found");
+    };
+
+    let api = kube::Api::<K>::namespaced(client, namespace);
     let logs = api.logs(&resource.name, log_params).await?;
     let mut raw_logs = Vec::new();
 

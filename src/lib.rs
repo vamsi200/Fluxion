@@ -3,5 +3,6 @@ pub mod activity;
 pub mod error;
 pub mod model;
 pub mod query;
+pub mod record_cmds;
 pub mod stream;
 pub mod ui;
