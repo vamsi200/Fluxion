@@ -1,34 +1,11 @@
-use crate::error::ConvertError;
 use crate::query::convert_time;
+use crate::{error::ConvertError, get_image_generic};
 use k8s_openapi::{
     api::core::v1::{NodeCondition, PodCondition},
     apimachinery::pkg::apis::meta::v1::Time,
 };
 use kube::ResourceExt;
 use std::collections::BTreeMap;
-
-macro_rules! get_image_generic {
-    ($fn_name:ident, $value:ty) => {
-        fn $fn_name(value: &$value) -> Vec<String> {
-            let containers = value
-                .spec
-                .as_ref()
-                .and_then(|s| s.template.spec.as_ref())
-                .and_then(|s| Some(s.containers.clone()));
-
-            let mut images = Vec::new();
-
-            if let Some(containers) = containers {
-                for container in containers {
-                    if let Some(image) = container.image {
-                        images.push(image);
-                    }
-                }
-            }
-            images
-        }
-    };
-}
 
 #[derive(Debug, Clone)]
 pub struct Node {
@@ -791,7 +768,7 @@ impl PersistentVolumeStatus {
 }
 
 #[derive(Debug, Clone)]
-pub struct PersistentVolumeClaims {
+pub struct PersistentVolumeClaim {
     pub uid: String,
     pub name: String,
     pub status: PersistentVolumeStatus,
@@ -800,7 +777,7 @@ pub struct PersistentVolumeClaims {
     pub volume: String,
 }
 
-impl TryFrom<k8s_openapi::api::core::v1::PersistentVolumeClaim> for PersistentVolumeClaims {
+impl TryFrom<k8s_openapi::api::core::v1::PersistentVolumeClaim> for PersistentVolumeClaim {
     type Error = ConvertError;
     fn try_from(
         value: k8s_openapi::api::core::v1::PersistentVolumeClaim,
@@ -912,7 +889,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::Role> for Role {
 }
 
 #[derive(Debug, Clone)]
-pub struct RoleBindings {
+pub struct RoleBinding {
     pub uid: String,
     pub name: String,
     pub role: String,
@@ -920,7 +897,7 @@ pub struct RoleBindings {
     pub age: String,
 }
 
-impl TryFrom<k8s_openapi::api::rbac::v1::RoleBinding> for RoleBindings {
+impl TryFrom<k8s_openapi::api::rbac::v1::RoleBinding> for RoleBinding {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::rbac::v1::RoleBinding) -> Result<Self, Self::Error> {
         let role = {

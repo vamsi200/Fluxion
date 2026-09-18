@@ -1,7 +1,6 @@
 #![allow(unused)]
 use std::time::Duration;
 
-use crate::fetch_names;
 use crate::query::{fetch_cluster_obj, fetch_ns_obj};
 use chrono::format::Numeric::Timestamp;
 use chrono::{DateTime, Utc};

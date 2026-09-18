@@ -5,7 +5,7 @@ use std::boxed;
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use kube::{Api, Client, ResourceExt, api::WatchParams};
 
-use crate::model::*;
+use crate::{impl_watch_template, model::*};
 
 #[derive(Debug, Clone)]
 pub enum Resource {
@@ -22,42 +22,6 @@ pub enum ResourceEvent {
     Added(Resource),
     Modified(Resource),
     Deleted(Resource),
-}
-
-macro_rules! impl_watch_template {
-    ($client:expr, $sender:expr, $exit:expr, $api_type:ty, $resource_name:ident) => {{
-        let watch_params = WatchParams::default();
-        let api = Api::<$api_type>::all($client);
-        let mut stream = api.watch(&watch_params, "0").await?.boxed();
-
-        loop {
-            tokio::select! {
-                _ = $exit.changed() => break,
-                Some(status) = stream.next() => {
-                    match status {
-                        Ok(kube::api::WatchEvent::Added(s)) => {
-                            $sender.send(ResourceEvent::Added(Resource::$resource_name(s.try_into()?))).await?;
-                        }
-                        Ok(kube::api::WatchEvent::Modified(s)) => {
-                            $sender.send(ResourceEvent::Modified(Resource::$resource_name(s.try_into()?))).await?;
-                        }
-                        Ok(kube::api::WatchEvent::Deleted(s)) => {
-                            $sender.send(ResourceEvent::Deleted(Resource::$resource_name(s.try_into()?))).await?;
-                        }
-                        Ok(kube::api::WatchEvent::Error(e)) => {
-                            eprintln!("watch error: {e:?}");
-                        }
-                        Err(e) => {
-                            eprintln!("stream error: {e:?}");
-                            break; // or propagate
-                        }
-
-                        _ => {continue}
-                    }
-                }
-            }
-        }
-    }};
 }
 
 pub async fn watch_nodes(

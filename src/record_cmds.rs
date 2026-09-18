@@ -1,12 +1,13 @@
 #![allow(unused)]
 use std::fmt;
 
-use crate::activity::ResourceRef;
+use crate::{activity::ResourceRef, kubectl_resources};
 use chrono::{DateTime, Duration, Utc};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy)]
-pub enum KubectlResource {
+kubectl_resources! {
+    Namespace,
+    Namespaces,
     Pods,
     Pod,
     Deployments,
@@ -17,26 +18,87 @@ pub enum KubectlResource {
     Service,
     Nodes,
     Node,
-    Events,
+    StatefulSet,
+    StatefulSets,
+    DaemonSet,
+    DaemonSets,
+    CronJob,
+    CronJobs,
+    Ingress,
+    Ingresses,
+    NetworkPolicies,
+    NetworkPolicy,
+    ConfigMap,
+    ConfigMaps,
+    Secret,
+    Secrets,
+    ServiceAccount,
+    ServiceAccounts,
+    PersistentVolume,
+    PersistentVolumes,
+    PersistentVolumeClaim,
+    PersistentVolumeClaims,
+    StorageClass,
+    StorageClasses,
+    Role,
+    Roles,
+    RoleBinding,
+    RoleBindings,
+    ClusterRole,
+    ClusterRoles,
+    ClusterRoleBinding,
+    ClusterRoleBindings,
 }
 
-impl fmt::Display for KubectlResource {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let value = match self {
-            Self::Pods => "pods",
-            Self::Pod => "pod",
-            Self::Deployments => "deployments",
-            Self::Deployment => "deployment",
-            Self::ReplicaSets => "replicasets",
-            Self::ReplicaSet => "replicaset",
-            Self::Services => "services",
-            Self::Service => "service",
-            Self::Nodes => "nodes",
-            Self::Node => "node",
-            Self::Events => "events",
-        };
+impl KubectlResource {
+    pub fn is_namespaced(&self) -> bool {
+        match self {
+            // Cluster-scoped
+            Self::Namespace
+            | Self::Namespaces
+            | Self::Node
+            | Self::Nodes
+            | Self::PersistentVolume
+            | Self::PersistentVolumes
+            | Self::StorageClass
+            | Self::StorageClasses
+            | Self::ClusterRole
+            | Self::ClusterRoles
+            | Self::ClusterRoleBinding
+            | Self::ClusterRoleBindings => false,
 
-        write!(f, "{value}")
+            // Namespace-scoped
+            Self::Pod
+            | Self::Pods
+            | Self::Deployment
+            | Self::Deployments
+            | Self::ReplicaSet
+            | Self::ReplicaSets
+            | Self::Service
+            | Self::Services
+            | Self::StatefulSet
+            | Self::StatefulSets
+            | Self::DaemonSet
+            | Self::DaemonSets
+            | Self::CronJob
+            | Self::CronJobs
+            | Self::Ingress
+            | Self::Ingresses
+            | Self::NetworkPolicy
+            | Self::NetworkPolicies
+            | Self::ConfigMap
+            | Self::ConfigMaps
+            | Self::Secret
+            | Self::Secrets
+            | Self::ServiceAccount
+            | Self::ServiceAccounts
+            | Self::PersistentVolumeClaim
+            | Self::PersistentVolumeClaims
+            | Self::Role
+            | Self::Roles
+            | Self::RoleBinding
+            | Self::RoleBindings => true,
+        }
     }
 }
 
@@ -113,6 +175,7 @@ impl Default for KubectlOptions {
     }
 }
 
+// just try to produce an equivalent, not that this command is being ran
 #[derive(Debug, Clone)]
 pub struct KubectlCommand {
     pub id: Uuid,
@@ -174,6 +237,20 @@ impl KubectlCommand {
         }
 
         args.join(" ")
+    }
+
+    pub fn get(resource: KubectlResource) -> Self {
+        Self {
+            id: Uuid::new_v4(),
+            timestamp: Utc::now(),
+            verb: KubectlVerb::Get,
+            resource,
+            name: None,
+            options: KubectlOptions {
+                all_namespaces: resource.is_namespaced(),
+                ..Default::default()
+            },
+        }
     }
 }
 
