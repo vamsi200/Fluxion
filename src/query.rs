@@ -2,6 +2,7 @@
 
 #![allow(unused)]
 use crate::record_cmds::KubectlResource::{self, *};
+use crate::state::Msg;
 use crate::{activity::ResourceKind, record_cmds::KubectlCommand};
 use crate::{
     cluster_owner, fetch_all, fetch_all_namespaced, fetch_by_name, impl_has_spec, namespaced_owner,
@@ -108,7 +109,7 @@ pub async fn fetch_nodes(
     ))
 }
 
-type Sender = tokio::sync::mpsc::Sender<KubectlCommand>;
+type CmdSender = tokio::sync::mpsc::Sender<KubectlCommand>;
 
 fetch_by_name!(fetch_node, fetch_nodes, crate::model::Node);
 

@@ -96,7 +96,7 @@ macro_rules! fetch_by_name {
     ($fn_name:ident, $fetch_fn:ident, $type:ty) => {
         pub async fn $fn_name(
             client: Client,
-            sender: Sender,
+            sender: CmdSender,
             name: &str,
         ) -> anyhow::Result<Option<$type>> {
             let items = $fetch_fn(client, &sender).await?;

@@ -7,7 +7,7 @@ use k8s_openapi::{
 use kube::ResourceExt;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub struct Node {
     pub uid: String,
     pub name: String,
@@ -137,7 +137,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub struct SysInfo {
     pub os: String,
     pub arch: String,
