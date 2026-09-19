@@ -1,6 +1,7 @@
 #![allow(unused)]
 use std::mem::swap;
 
+use ::Fluxion::state::Msg;
 use Fluxion::{
     activity::{RawLog, ResourceKind, ResourceRef, fetch_all_logs, fetch_logs},
     model::{Namespace, Node},
@@ -10,9 +11,14 @@ use Fluxion::{
         fetch_node_relaionships, fetch_nodes, fetch_ns_obj, fetch_pods, fetch_replicasets,
         fetch_services, fetch_spec, fetch_statefulsets,
     },
+    record_cmds::{KubectlCommand, KubectlOptions},
+    setup::get_kube_contexts,
+    state::ObjectType,
     stream::{ResourceEvent, watch_nodes},
     ui::{self, AppState},
 };
+use chrono::{DateTime, Local};
+use eframe::egui_wgpu::capture;
 use egui::TextBuffer;
 use futures::{StreamExt, TryStreamExt};
 use k8s_openapi::api::core::v1::Pod;
@@ -20,37 +26,92 @@ use kube::{
     Client,
     api::{Api, ApiResource, ListParams, LogParams, PostParams, ResourceExt},
 };
+use uuid::Uuid;
 
 pub fn append_suffix(mut s: String, suffix: &str) {
     let mut s = String::from("hi");
     let old = std::mem::take(&mut s);
 }
 
+async fn fetch_and_send<F, T>(
+    fetch: F,
+    msg_sender: &tokio::sync::mpsc::Sender<Msg>,
+    object_type: impl Fn(T) -> ObjectType,
+) where
+    F: Future<Output = anyhow::Result<T>>,
+    T: std::fmt::Debug,
+{
+    let result = fetch.await.unwrap();
+    msg_sender
+        .send(Msg::ObjectLoaded(object_type(result)))
+        .await
+        .unwrap();
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // let app_state = AppState { node: None };
-    //
-    // AppState::app();
+    // println!(
+    //     "{:?}",
+    //     get_kube_contexts(Fluxion::state::ConfigLoadType::Local).await?
+    // );
+    let mut fluxion = ui::App::default();
 
-    let (log_producer, mut log_consumer) = tokio::sync::mpsc::channel::<Vec<RawLog>>(1024);
-
-    let resource = ResourceRef {
-        kind: ResourceKind::Pod,
-        namespace: Some(String::from("kube-system")),
-        name: String::from("coredns-8db54c48d-65kn8"),
-        uid: String::new(),
-    };
+    let (msg_p, mut msg_r) = tokio::sync::mpsc::channel::<Msg>(1024);
+    let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
 
     let client = Client::try_default().await?;
-    let mut log_params = LogParams::default();
-    log_params.timestamps = true;
-    log_params.pretty = true;
+    //
+    // println!("{:#?}", client.list_api_groups().await.unwrap());
+    // tokio::task::spawn(async move {
+    //     tokio::join!(
+    //         fetch_and_send(
+    //             fetch_nodes(client.clone(), &producer),
+    //             &msg_p,
+    //             ObjectType::Nodes,
+    //         ),
+    //         fetch_and_send(
+    //             fetch_pods(client.clone(), &producer),
+    //             &msg_p,
+    //             ObjectType::Pods,
+    //         ),
+    //         fetch_and_send(
+    //             fetch_deployments(client.clone(), &producer),
+    //             &msg_p,
+    //             ObjectType::Deployments,
+    //         ),
+    //         fetch_and_send(
+    //             fetch_namespaces(client, &producer),
+    //             &msg_p,
+    //             ObjectType::Namespaces,
+    //         ),
+    //     );
+    // });
+    //
+    fluxion.app(msg_r);
 
+    // let (log_producer, mut log_consumer) = tokio::sync::mpsc::channel::<Vec<RawLog>>(1024);
+    //
+    // let resource = ResourceRef {
+    //     kind: ResourceKind::Pod,
+    //     namespace: Some(String::from("kube-system")),
+    //     name: String::from("coredns-8db54c48d-65kn8"),
+    //     uid: String::new(),
+    // };
+    //
+    // let mut log_params = LogParams::default();
+    // log_params.timestamps = true;
+    // log_params.pretty = true;
+    //
+    //
     // tokio::spawn(async move {
-    //     while let Some(logs) = log_consumer.recv().await {
-    //         println!("{logs:#?}");
+    //     while let Some(cmd) = consumer.recv().await {
+    //         println!("{}", cmd.render());
+    //         println!("{cmd:#?}");
     //     }
     // });
+    //
+    // fetch_deployments(client, &producer).await?;
+
     //
     // fetch_logs(client, &resource, &log_producer).await?;
 
@@ -72,12 +133,26 @@ async fn main() -> anyhow::Result<()> {
     //     fetch_namespace_relaionships(client, "kube-system").await?
     // );
 
-    let (producer, mut consumer) = tokio::sync::mpsc::channel::<ResourceEvent>(1024);
+    // let (producer, mut consumer) = tokio::sync::mpsc::channel::<ResourceEvent>(1024);
+    //
+    // let (watch_send, mut watch_recv) = tokio::sync::watch::channel(false);
+    //
+    // watch_nodes(client, producer, watch_recv).await?;
 
-    let (watch_send, mut watch_recv) = tokio::sync::watch::channel(false);
+    // let dt = Local::now();
+    // let naive_utc = dt.naive_utc();
+    // let offset = dt.offset().clone();
 
-    watch_nodes(client, producer, watch_recv).await?;
-
+    // let command = KubectlCommand {
+    //     id: Uuid::nil(),
+    //     timestamp,
+    //     verb: Fluxion::record_cmds::KubectlVerb::Get,
+    //     name: None,
+    //     resource: Fluxion::record_cmds::KubectlResource::Pods,
+    //     options: KubectlOptions::default(),
+    // };
+    //
+    // println!("{}", command.render());
     // println!("{:#?}", fetch_replicasets(client).await?);
     // println!("{:#?}", logs);
     // let namespaces = fetch_namespaces(client.clone()).await?;

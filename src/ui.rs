@@ -1,11 +1,14 @@
 #![allow(unused)]
 
-use eframe::NativeOptions;
-use egui::{Color32, RichText, Sense, Vec2};
+use std::sync::Arc;
+
+use eframe::{Frame, NativeOptions};
+use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui, Vec2, mutex::Mutex};
+use egui_extras::{Column, TableBuilder};
 
 use crate::{
-    model::{Namespace, Node},
-    state::{Msg, ObjectType},
+    model::{ConfigMap, Deployment, Namespace, Node, Pod, Secret, ServiceAccount},
+    state::{ConfigLoadType, Msg, ObjectType},
 };
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -33,9 +36,18 @@ pub struct Data {
     pub loading: bool,
 }
 
+#[derive(PartialEq, Clone, Copy, Default)]
+pub enum SetupView {
+    #[default]
+    ConfigSource,
+    ContextSelection,
+    Main,
+}
+
 pub struct AppState {
     pub data: Data,
     pub view_state: ViewState,
+    pub setup_view: SetupView,
 }
 
 impl AppState {}
@@ -50,6 +62,7 @@ impl Default for AppState {
                 loading: true,
             },
             view_state: ViewState::default(),
+            setup_view: SetupView::default(),
         }
     }
 }
@@ -176,6 +189,7 @@ pub fn sidebar(ui: &mut egui::Ui, state: &mut AppState, open: &mut GroupOpen, t:
                         let name = n.name.clone();
 
                         item(ui, t, "📁", &name, None, act, || {
+                            println!("clicked..");
                             state.view_state.selected_namespace = Some(name.clone());
                             state.view_state.view = View::Namespaces;
                         });
@@ -253,6 +267,593 @@ fn item(
     }
 }
 
+pub struct OvTheme {
+    pub card_bg: Color32,
+    pub card_border: Color32,
+    pub title: Color32,
+    pub key: Color32,
+    pub value: Color32,
+    pub muted: Color32,
+    pub ok: Color32,
+    pub warn: Color32,
+}
+
+impl Default for OvTheme {
+    fn default() -> Self {
+        Self {
+            card_bg: Color32::from_rgb(0x1f, 0x23, 0x2a),
+            card_border: Color32::from_rgb(0x2c, 0x32, 0x3d),
+            title: Color32::from_rgb(0xe6, 0xea, 0xf0),
+            key: Color32::from_rgb(0x8a, 0x93, 0xa5),
+            value: Color32::from_rgb(0xd4, 0xd8, 0xe0),
+            muted: Color32::from_rgb(0x6b, 0x74, 0x84),
+            ok: Color32::from_rgb(0x6c, 0xc9, 0x7a),
+            warn: Color32::from_rgb(0xe0, 0xa4, 0x5c),
+        }
+    }
+}
+
+fn card<R>(
+    ui: &mut egui::Ui,
+    t: &OvTheme,
+    title: &str,
+    body: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    egui::frame::Frame::NONE
+        .fill(t.card_bg)
+        .stroke(Stroke::new(1.0, t.card_border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_min_width(280.0);
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).color(t.title).size(13.0).strong());
+                ui.add_space(8.0);
+
+                ui.spacing_mut().item_spacing.y = 4.0;
+                body(ui)
+            })
+            .inner
+        })
+        .inner
+}
+
+fn row(ui: &mut egui::Ui, t: &OvTheme, k: &str, v: &str, v_color: Color32) {
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(
+            Vec2::new(110.0, 18.0),
+            egui::Layout::left_to_right(egui::Align::Center),
+            |ui| {
+                ui.label(RichText::new(k).color(t.key).size(12.0));
+            },
+        );
+        ui.label(RichText::new(v).color(v_color).size(12.0));
+    });
+}
+
+fn s<'a>(val: &'a Option<String>) -> &'a str {
+    val.as_deref().unwrap_or("-")
+}
+
+fn s_vec<'a>(val: &'a Option<Vec<String>>) -> &'a [String] {
+    val.as_deref().unwrap_or_default()
+}
+
+pub fn node_overview(ui: &mut egui::Ui, n: &Node, t: &OvTheme) {
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
+
+            let roles = s_vec(&n.roles);
+
+            card(ui, t, "Node", |ui| {
+                row(ui, t, "roles", &roles.join(", "), t.value);
+                row(ui, t, "kubernetes", s(&n.version), t.value);
+                row(ui, t, "OS", &n.sys_info.as_ref().unwrap().os, t.muted);
+                row(ui, t, "arch", &n.sys_info.as_ref().unwrap().arch, t.value);
+                row(
+                    ui,
+                    t,
+                    "internal IP",
+                    &n.internal_ip.as_ref().unwrap().join(", "),
+                    t.value,
+                );
+                // row(ui, t, "unschedulable", &n., t.value);
+            });
+
+            // card(ui, t, "Capacity / Allocatable", |ui| {
+            //     row(
+            //         ui,
+            //         t,
+            //         "cpu",
+            //         &format!("{} / {}", n.cpu.cap, n.cpu.alloc),
+            //         t.value,
+            //     );
+            //     row(
+            //         ui,
+            //         t,
+            //         "memory",
+            //         &format!("{} / {}", n.memory.cap, n.memory.alloc),
+            //         t.value,
+            //     );
+            //     row(
+            //         ui,
+            //         t,
+            //         "pods",
+            //         &format!("{} / {}", n.pods.cap, n.pods.alloc),
+            //         t.value,
+            //     );
+            // });
+
+            // card(ui, t, "Conditions", |ui| {
+            //     if n.conditions.is_empty() {
+            //         row(ui, t, "", "none", t.muted);
+            //     } else {
+            //         for c in &n.conditions {
+            //             let color = if c.status == "True" { t.ok } else { t.muted };
+            //             row(ui, t, &c.type_, &c.status, color);
+            //         }
+            //     }
+            // });
+            //
+            // card(ui, t, "Taints", |ui| {
+            //     if n.taints.is_empty() {
+            //         row(ui, t, "", "none", t.muted);
+            //     } else {
+            //         for tt in &n.taints {
+            //             let v = format!("{}:{}", tt.value, tt.effect);
+            //             row(ui, t, &tt.key, &v, t.warn);
+            //         }
+            //     }
+            // });
+        });
+    });
+}
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum Health {
+    Ok,
+    Warn,
+    Err,
+}
+
+impl Health {
+    fn color(self, t: &OvTheme) -> Color32 {
+        match self {
+            Health::Ok => t.ok,
+            Health::Warn => t.warn,
+            Health::Err => Color32::from_rgb(0xe0, 0x5c, 0x5c),
+        }
+    }
+}
+
+// fn pod_health(p: &Pod) -> (Health, &'static str) {
+//     match p.pod_condition.as_str() {
+//         "Running" if p.ready => (Health::Ok, "Running"),
+//         "Running" => (Health::Warn, "Running (not ready)"),
+//         "Succeeded" => (Health::Ok, "Succeeded"),
+//         "Pending" => (Health::Warn, "Pending"),
+//         "Failed" => (Health::Err, "Failed"),
+//         _ => (Health::Warn, "Unknown"),
+//     }
+// }
+
+fn view_head(ui: &mut egui::Ui, t: &OvTheme, kind: &str, name: &str, chip: Option<&str>) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(kind).color(t.muted).size(11.0).strong());
+        ui.label(RichText::new(name).color(t.title).size(16.0).strong());
+
+        if let Some(text) = chip {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let bg = t.card_bg;
+                egui::frame::Frame::NONE
+                    .fill(bg)
+                    .corner_radius(egui::CornerRadius::same(10))
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(text).color(t.key).size(11.0));
+                    });
+            });
+        }
+    });
+    ui.add_space(12.0);
+}
+
+pub fn namespace_view(
+    ui: &mut egui::Ui,
+    ns: &Namespace,
+    pods: &[Pod],
+    deployments: &[Deployment],
+    services: &[ServiceAccount],
+    configmaps: &[ConfigMap],
+    secrets: &[Secret],
+    t: &OvTheme,
+    on_nav: &mut dyn FnMut(&str, &str), // (kind, name) for row clicks
+) {
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        view_head(ui, t, "namespace", &ns.name, Some(&format!("age 0")));
+
+        let failing = pods.iter().filter(|p| true).count();
+        let running = pods.iter().filter(|p| false).count();
+        let degraded = deployments.iter().filter(|d| false).count();
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
+
+            card(ui, t, "Summary", |ui| {
+                row(ui, t, "pods", &pods.len().to_string(), t.value);
+                row(
+                    ui,
+                    t,
+                    "deployments",
+                    &deployments.len().to_string(),
+                    t.value,
+                );
+                row(ui, t, "services", &services.len().to_string(), t.value);
+                row(ui, t, "configmaps", &configmaps.len().to_string(), t.value);
+                row(ui, t, "secrets", &secrets.len().to_string(), t.value);
+            });
+
+            card(ui, t, "Health", |ui| {
+                row(ui, t, "pods running", &running.to_string(), t.ok);
+                let fail_color = if failing > 0 {
+                    Health::Err.color(t)
+                } else {
+                    t.muted
+                };
+                row(ui, t, "pods failing", &failing.to_string(), fail_color);
+                let deg_color = if degraded > 0 {
+                    Health::Err.color(t)
+                } else {
+                    t.muted
+                };
+                row(
+                    ui,
+                    t,
+                    "workloads degraded",
+                    &degraded.to_string(),
+                    deg_color,
+                );
+            });
+        });
+
+        ui.add_space(16.0);
+
+        collection_table(ui, t, pods, deployments, on_nav);
+    });
+}
+
+fn collection_table(
+    ui: &mut egui::Ui,
+    t: &OvTheme,
+    pods: &[Pod],
+    deployments: &[Deployment],
+    on_nav: &mut dyn FnMut(&str, &str),
+) {
+    let total = pods.len() + deployments.len();
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("resources in this namespace")
+                .color(t.muted)
+                .size(12.0),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new(format!("{} objects", total))
+                    .color(t.key)
+                    .size(12.0),
+            );
+        });
+    });
+    ui.add_space(6.0);
+
+    if total == 0 {
+        ui.label(RichText::new("no resources").color(t.muted).size(12.0));
+        return;
+    }
+
+    TableBuilder::new(ui)
+        .striped(true)
+        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+        .column(Column::exact(100.0)) // kind
+        .column(Column::remainder()) // name
+        .column(Column::exact(180.0)) // status
+        .column(Column::exact(80.0)) // age
+        .header(24.0, |mut header| {
+            for label in ["kind", "name", "status", "age"] {
+                header.col(|ui| {
+                    ui.label(RichText::new(label).color(t.key).size(11.0).strong());
+                });
+            }
+        })
+        .body(|body| {
+            body.rows(24.0, total, |mut r| {
+                let idx = r.index();
+
+                // let (kind, name, status_text, status_color, age): (
+                //     &str,
+                //     &str,
+                //     String,
+                //     Color32,
+                //     &str,
+                // ) = if idx < deployments.len() {
+                //     let d = &deployments[idx];
+                //     // let (h, label, frac) = workload_health(d);
+                //     (
+                //         "Deployment",
+                //         &d.name,
+                //         format!("{label} · {frac}"),
+                //         h.color(t),
+                //         &d.age,
+                //     )
+                // } else {
+                //     let p = &pods[idx - deployments.len()];
+                //     let (h, label) = pod_health(p);
+                //     ("Pod", &p.name, label.to_string(), h.color(t), &p.age)
+                // };
+
+                r.col(|ui| {
+                    ui.label(RichText::new("").color(t.muted).size(12.0));
+                });
+                r.col(|ui| {
+                    ui.label(RichText::new("").color(t.value).size(12.0));
+                });
+
+                let resp = r.response();
+                // if resp.clicked() {
+                //     let kind_key = if kind == "Deployment" {
+                //         "deployments"
+                //     } else {
+                //         "pods"
+                //     };
+                //     on_nav(kind_key, name);
+                // }
+            });
+        });
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Copy)]
+pub enum SelectedLogType {
+    Local,
+    LoadFromEnv,
+    LoadFromFile,
+    LoadFromYaml,
+}
+
+struct ConfigSourceApp {
+    selected: SelectedLogType,
+    file_path: String,
+    yaml_content: String,
+    result: Arc<Mutex<Option<ConfigLoadType>>>,
+}
+
+mod colors {
+    use eframe::egui::Color32;
+    pub const BG: Color32 = Color32::from_rgb(0x09, 0x09, 0x0b);
+    pub const BG_1: Color32 = Color32::from_rgb(0x0c, 0x0c, 0x0f);
+    pub const LINE: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x23);
+    pub const LINE_2: Color32 = Color32::from_rgb(0x27, 0x27, 0x2a);
+    pub const FG: Color32 = Color32::from_rgb(0xfa, 0xfa, 0xfa);
+    pub const FG_1: Color32 = Color32::from_rgb(0xa1, 0xa1, 0xaa);
+    pub const FG_2: Color32 = Color32::from_rgb(0x71, 0x71, 0x7a);
+    pub const FG_3: Color32 = Color32::from_rgb(0x52, 0x52, 0x5b);
+    pub const ACCENT: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd8);
+}
+
+impl ConfigSourceApp {
+    fn new(result: Arc<Mutex<Option<ConfigLoadType>>>) -> Self {
+        Self {
+            selected: SelectedLogType::Local,
+            file_path: String::new(),
+            yaml_content: String::new(),
+            result,
+        }
+    }
+
+    fn is_valid(&self) -> bool {
+        match self.selected {
+            SelectedLogType::Local | SelectedLogType::LoadFromEnv => true,
+            SelectedLogType::LoadFromFile => !self.file_path.trim().is_empty(),
+            SelectedLogType::LoadFromYaml => !self.yaml_content.trim().is_empty(),
+        }
+    }
+
+    fn build(&self) -> ConfigLoadType {
+        match self.selected {
+            SelectedLogType::Local => ConfigLoadType::Local,
+            SelectedLogType::LoadFromEnv => ConfigLoadType::LoadFromEnv,
+            SelectedLogType::LoadFromFile => {
+                ConfigLoadType::LoadFromFile(self.file_path.trim().to_string())
+            }
+            SelectedLogType::LoadFromYaml => {
+                ConfigLoadType::LoadFromYaml(self.yaml_content.trim().to_string())
+            }
+        }
+    }
+
+    fn status_text(&self) -> String {
+        match self.selected {
+            SelectedLogType::Local => "Reading from this machine's default kubeconfig".into(),
+            SelectedLogType::LoadFromEnv => "Reading from the path in $KUBECONFIG".into(),
+            SelectedLogType::LoadFromFile => {
+                if self.file_path.trim().is_empty() {
+                    "Enter a file path to continue".into()
+                } else {
+                    self.file_path.trim().to_string()
+                }
+            }
+            SelectedLogType::LoadFromYaml => {
+                if self.yaml_content.trim().is_empty() {
+                    "Paste kubeconfig YAML to continue".into()
+                } else {
+                    format!("Inline YAML · {} chars", self.yaml_content.trim().len())
+                }
+            }
+        }
+    }
+
+    fn row(
+        &mut self,
+        ui: &mut egui::Ui,
+        variant: SelectedLogType,
+        icon: &str,
+        name: &str,
+        desc: &str,
+    ) {
+        let selected = self.selected == variant;
+
+        egui::frame::Frame::NONE
+            .fill(if selected { colors::BG_1 } else { colors::BG })
+            .stroke(egui::Stroke::new(1.0, colors::LINE))
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                let row_resp = ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(2.0, 30.0), egui::Sense::hover());
+                    if selected {
+                        ui.painter().rect_filled(rect, 0.0, colors::ACCENT);
+                    }
+                    ui.add_space(10.0);
+
+                    egui::frame::Frame::NONE
+                        .stroke(egui::Stroke::new(1.0, colors::LINE_2))
+                        .inner_margin(egui::Margin::symmetric(6, 4))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(icon).monospace().color(if selected {
+                                colors::ACCENT
+                            } else {
+                                colors::FG_2
+                            }));
+                        });
+
+                    ui.add_space(10.0);
+
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(name).monospace().color(if selected {
+                            colors::FG
+                        } else {
+                            colors::FG_1
+                        }));
+                        ui.label(egui::RichText::new(desc).size(11.0).color(colors::FG_3));
+                    });
+                });
+
+                if ui
+                    .interact(
+                        row_resp.response.rect,
+                        ui.id().with(name),
+                        egui::Sense::click(),
+                    )
+                    .clicked()
+                {
+                    self.selected = variant;
+                    println!("{variant:?}");
+                }
+
+                if selected {
+                    match variant {
+                        SelectedLogType::LoadFromFile => {
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.file_path)
+                                    .hint_text("/home/vamsi/.kube/staging.yaml")
+                                    .desired_width(f32::INFINITY),
+                            );
+                        }
+                        SelectedLogType::LoadFromYaml => {
+                            ui.add_space(6.0);
+                            ui.add(
+                                egui::TextEdit::multiline(&mut self.yaml_content)
+                                    .hint_text("apiVersion: v1\nkind: Config\n...")
+                                    .desired_rows(4)
+                                    .desired_width(f32::INFINITY),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            });
+    }
+
+    fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState) {
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::NONE
+                    .fill(colors::BG)
+                    .inner_margin(egui::Margin::symmetric(60, 40)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new("Load configuration")
+                        .size(20.0)
+                        .strong()
+                        .color(colors::FG),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("Choose where Fluxion should read your kubeconfig from.")
+                        .color(colors::FG_1),
+                );
+                ui.add_space(20.0);
+
+                ui.label(egui::RichText::new("SOURCE").size(10.0).color(colors::FG_3));
+                ui.add_space(6.0);
+
+                self.row(
+                    ui,
+                    SelectedLogType::Local,
+                    "▣",
+                    "Local",
+                    "Default kubeconfig on this machine",
+                );
+                self.row(
+                    ui,
+                    SelectedLogType::LoadFromEnv,
+                    "$",
+                    "Environment",
+                    "Read the path from $KUBECONFIG",
+                );
+                self.row(
+                    ui,
+                    SelectedLogType::LoadFromFile,
+                    "▤",
+                    "File path",
+                    "Point to a specific kubeconfig file",
+                );
+                self.row(
+                    ui,
+                    SelectedLogType::LoadFromYaml,
+                    "{ }",
+                    "Inline YAML",
+                    "Paste kubeconfig contents directly",
+                );
+
+                ui.add_space(20.0);
+
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(self.status_text())
+                            .monospace()
+                            .size(11.0)
+                            .color(colors::FG_2),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let valid = self.is_valid();
+                        if ui
+                            .add_enabled(valid, egui::Button::new("Continue"))
+                            .clicked()
+                        {
+                            *self.result.lock() = Some(self.build());
+                            app_state.setup_view = SetupView::ContextSelection;
+                        }
+                    });
+                });
+            });
+    }
+}
+
 pub struct App {
     pub state: AppState,
     pub open: GroupOpen,
@@ -276,39 +877,79 @@ impl App {
             ..Default::default()
         };
 
+        let mut result = Arc::new(Mutex::new(None));
+        let mut config_source_app = ConfigSourceApp::new(result);
+
         eframe::run_ui_native("App", options, move |ctx, _frame| {
-            while let Ok(msg) = msg.try_recv() {
-                match msg {
-                    Msg::ObjectLoaded(obj) => match obj {
-                        ObjectType::Nodes(nodes) => {
-                            self.state.data.node_data = Some(nodes);
-                            self.state.data.loading = false;
-                            self.state.data.error = None;
-                        }
-                        ObjectType::Namespaces(namespaces) => {
-                            self.state.data.namespace_data = Some(namespaces);
-                            self.state.data.loading = false;
-                            self.state.data.error = None;
-                        }
-                        _ => {}
-                    },
-                    Msg::ObjectFailed(err) => {
-                        self.state.data.error = Some(err);
-                        self.state.data.loading = false;
-                    }
+            match self.state.setup_view {
+                SetupView::ConfigSource => {
+                    config_source_app.update(ctx, &mut self.state);
                 }
+                _ => ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             }
 
-            if self.state.data.loading {
-                ctx.request_repaint();
-            }
-
-            egui::containers::panel::Panel::left("left")
-                .resizable(true)
-                .default_size(240.0)
-                .show(ctx, |ui| {
-                    sidebar(ui, &mut self.state, &mut self.open, &self.theme);
-                });
+            //     while let Ok(msg) = msg.try_recv() {
+            //         match msg {
+            //             Msg::ObjectLoaded(obj) => match obj {
+            //                 ObjectType::Nodes(nodes) => {
+            //                     self.state.data.node_data = Some(nodes);
+            //                     self.state.data.loading = false;
+            //                     self.state.data.error = None;
+            //                 }
+            //                 ObjectType::Namespaces(namespaces) => {
+            //                     self.state.data.namespace_data = Some(namespaces);
+            //                     self.state.data.loading = false;
+            //                     self.state.data.error = None;
+            //                 }
+            //                 _ => {}
+            //             },
+            //             Msg::ObjectFailed(err) => {
+            //                 self.state.data.error = Some(err);
+            //                 self.state.data.loading = false;
+            //             }
+            //         }
+            //     }
+            //
+            ctx.request_repaint();
+            //
+            //     egui::containers::panel::Panel::left("left")
+            //         .resizable(true)
+            //         .default_size(240.0)
+            //         .show(ctx, |ui| {
+            //             sidebar(ui, &mut self.state, &mut self.open, &self.theme);
+            //         });
+            //
+            //     let central_panel = egui::containers::panel::CentralPanel::default();
+            //
+            //     if self.state.view_state.selected_node.is_some() {
+            //         central_panel.show(ctx, |ui| {
+            //             if let Some(nodes) = &self.state.data.node_data {
+            //                 for node in nodes {
+            //                     node_overview(ui, node, &OvTheme::default());
+            //                 }
+            //             }
+            //         });
+            //     }
+            //
+            //     if self.state.view_state.selected_namespace.is_some() {
+            //         // central_panel.show(ctx, |ui| {
+            //         //     if let Some(namespaces) = &self.state.data.namespace_data {
+            //         //         for namespace in namespaces {
+            //         //             namespace_view(
+            //         //                 ui,
+            //         //                 ns,
+            //         //                 pods,
+            //         //                 deployments,
+            //         //                 services,
+            //         //                 configmaps,
+            //         //                 secrets,
+            //         //                 t,
+            //         //                 on_nav,
+            //         //             );
+            //         //         }
+            //         //     }
+            //         // });
+            //     }
         })
     }
 }

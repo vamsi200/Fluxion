@@ -31,3 +31,11 @@ pub enum Msg {
     ObjectLoaded(ObjectType),
     ObjectFailed(String),
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConfigLoadType {
+    Local,
+    LoadFromEnv,
+    LoadFromFile(String),
+    LoadFromYaml(String),
+}
