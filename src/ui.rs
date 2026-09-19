@@ -7,8 +7,7 @@ use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui, Vec2, mut
 use egui_extras::{Column, TableBuilder};
 
 use crate::{
-    model::{ConfigMap, Deployment, Namespace, Node, Pod, Secret, ServiceAccount},
-    state::{ConfigLoadType, Msg, ObjectType},
+    model::{ConfigMap, Deployment, Namespace, Node, Pod, Secret, ServiceAccount}, setup::{InitConfig, build_init_config, get_kube_contexts}, state::{ConfigLoadType, Msg, ObjectType},
 };
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -44,28 +43,15 @@ pub enum SetupView {
     Main,
 }
 
+#[derive(Default)]
 pub struct AppState {
     pub data: Data,
+    pub msg: Option<Msg>,
     pub view_state: ViewState,
     pub setup_view: SetupView,
 }
 
 impl AppState {}
-
-impl Default for AppState {
-    fn default() -> Self {
-        Self {
-            data: Data {
-                node_data: None,
-                namespace_data: None,
-                error: None,
-                loading: true,
-            },
-            view_state: ViewState::default(),
-            setup_view: SetupView::default(),
-        }
-    }
-}
 
 pub struct Theme {
     bg: Color32,
@@ -613,6 +599,234 @@ fn collection_table(
         });
 }
 
+#[derive(Debug, Clone)]
+pub enum ContextSelectionResult {
+    Continue { context_index: usize },
+    Back,
+}
+
+struct ContextSelectionApp {
+    selected: usize,
+    result: Option<ContextSelectionResult>,
+}
+
+impl ContextSelectionApp {
+    fn new(result: Option<ContextSelectionResult>) -> Self {
+        Self {
+            selected: 0,
+            result,
+        }
+    }
+
+  
+    fn machine_path(config: &InitConfig) -> String {
+        if config.config_paths.is_empty() {
+            "~/.kube/config".to_string()
+        } else {
+            config.config_paths.join(", ")
+        }
+    }
+
+
+    fn pill(
+        ui: &mut egui::Ui,
+        text: &str,
+        fg: egui::Color32,
+        bg: egui::Color32,
+        border: egui::Color32,
+    ) {
+        egui::Frame::NONE
+            .fill(bg)
+            .stroke(egui::Stroke::new(1.0, border))
+            .inner_margin(egui::Margin::symmetric(7, 1))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(text)
+                        .monospace()
+                        .size(10.5)
+                        .strong()
+                        .color(fg),
+                );
+            });
+    }
+
+    fn context_row(&mut self, ui: &mut egui::Ui, config: &InitConfig, index: usize) {
+        let selected = self.selected == index;
+        let name = &config.context_names[index];
+        let version = config.versions.get(index).cloned().unwrap_or_default();
+
+        egui::Frame::NONE
+            .fill(if selected { colors::BG_1 } else { colors::BG })
+            .stroke(egui::Stroke::new(1.0, colors::LINE))
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                let row_resp = ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(2.0, 26.0), egui::Sense::hover());
+                    if selected {
+                        ui.painter().rect_filled(rect, 0.0, colors::ACCENT);
+                    }
+                    ui.add_space(12.0);
+
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(name).monospace().color(if selected {
+                            colors::FG
+                        } else {
+                            colors::FG_1
+                        }));
+                        ui.label(
+                            egui::RichText::new(format!("Kubernetes {version}"))
+                                .monospace()
+                                .size(11.0)
+                                .color(colors::FG_3),
+                        );
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if selected {
+                            Self::pill(
+                                ui,
+                                "selected",
+                                colors::GREEN,
+                                colors::GREEN_BG,
+                                egui::Color32::from_rgb(0x34, 0x46, 0x2f),
+                            );
+                        }
+                    });
+                });
+
+                if ui
+                    .interact(
+                        row_resp.response.rect,
+                        ui.id().with(("ctx-row", index)),
+                        egui::Sense::click(),
+                    )
+                    .clicked()
+                {
+                    self.selected = index;
+                }
+            });
+    }
+
+    fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(colors::BG).inner_margin(egui::Margin::symmetric(60, 40)))
+            .show(ctx, |ui| {
+
+                let config = match &app_state.msg
+                {
+                    Some(msg) => match msg {
+                        Msg::ConfigLoaded(config) => config,
+                        Msg::ConfigFailed(failed) => {
+                        ui.add_space(6.0);
+                        if ui
+                            .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(colors::FG_2)).sense(egui::Sense::click()))
+                            .clicked()
+                        {
+                            self.result = Some(ContextSelectionResult::Back);
+                            app_state.setup_view = SetupView::ConfigSource;
+                        }
+                        ui.label(egui::RichText::new(failed).color(colors::FG_1));
+                        return;
+                    }
+                        _ => return
+                    },
+                    None => {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Reading kubeconfig…").color(colors::FG_1));
+                        // ctx.request_repaint();
+                        return;
+                    }
+                };
+
+                // brand
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("◆").color(colors::ACCENT));
+                    ui.label(egui::RichText::new("fluxion").strong().color(colors::FG));
+                });
+                ui.add_space(14.0);
+ 
+                // back link
+                if ui
+                    .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(colors::FG_2)).sense(egui::Sense::click()))
+                    .clicked()
+                {
+                    self.result = Some(ContextSelectionResult::Back);
+                    app_state.setup_view = SetupView::ConfigSource;
+                }
+                ui.add_space(14.0);
+ 
+                // intro
+                ui.label(egui::RichText::new("Start exploring").size(20.0).strong().color(colors::FG));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Fluxion read the kubeconfig below. Nothing is registered or connected to a Fluxion server.",
+                    )
+                    .color(colors::FG_1),
+                );
+                ui.add_space(20.0);
+ 
+                // machine card
+                egui::Frame::NONE
+                    .fill(colors::BG_1)
+                    .stroke(egui::Stroke::new(1.0, colors::LINE))
+                    .inner_margin(egui::Margin::symmetric(16, 12))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            egui::Frame::NONE
+                                .stroke(egui::Stroke::new(1.0, colors::LINE_2))
+                                .inner_margin(egui::Margin::symmetric(6, 4))
+                                .show(ui, |ui| {
+                                    ui.label(egui::RichText::new("▣").monospace().color(colors::FG_2));
+                                });
+                            ui.add_space(12.0);
+ 
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new("This machine").color(colors::FG));
+                                ui.label(egui::RichText::new(Self::machine_path(&config)).monospace().size(11.0).color(colors::FG_3));
+                            });
+ 
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                Self::pill(ui, "local", colors::FG_2, colors::BG_1, colors::LINE_2);
+                            });
+                        });
+                    });
+ 
+                ui.add_space(20.0);
+ 
+                // contexts
+                ui.label(egui::RichText::new("CONTEXTS").size(10.0).color(colors::FG_3));
+                ui.add_space(6.0);
+ 
+                for i in 0..config.context_names.len() {
+                    self.context_row(ui, &config, i);
+                }
+ 
+                ui.add_space(20.0);
+ 
+                // footer
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{} contexts found", config.context_names.len()))
+                            .monospace()
+                            .size(11.0)
+                            .color(colors::FG_2),
+                    );
+ 
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Continue").clicked() {
+                            self.result=
+                                Some(ContextSelectionResult::Continue { context_index: self.selected });
+                            // ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                });
+            });
+    }
+
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Copy)]
 pub enum SelectedLogType {
     Local,
@@ -625,7 +839,7 @@ struct ConfigSourceApp {
     selected: SelectedLogType,
     file_path: String,
     yaml_content: String,
-    result: Arc<Mutex<Option<ConfigLoadType>>>,
+    result: Option<ConfigLoadType>,
 }
 
 mod colors {
@@ -639,10 +853,12 @@ mod colors {
     pub const FG_2: Color32 = Color32::from_rgb(0x71, 0x71, 0x7a);
     pub const FG_3: Color32 = Color32::from_rgb(0x52, 0x52, 0x5b);
     pub const ACCENT: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd8);
+    pub const GREEN: Color32 = Color32::from_rgb(0x4a, 0xde, 0x80);
+    pub const GREEN_BG: Color32 = Color32::from_rgb(0x0f, 0x1e, 0x14);
 }
 
 impl ConfigSourceApp {
-    fn new(result: Arc<Mutex<Option<ConfigLoadType>>>) -> Self {
+    fn new(result: Option<ConfigLoadType>) -> Self {
         Self {
             selected: SelectedLogType::Local,
             file_path: String::new(),
@@ -845,7 +1061,7 @@ impl ConfigSourceApp {
                             .add_enabled(valid, egui::Button::new("Continue"))
                             .clicked()
                         {
-                            *self.result.lock() = Some(self.build());
+                            self.result = Some(self.build());
                             app_state.setup_view = SetupView::ContextSelection;
                         }
                     });
@@ -870,20 +1086,70 @@ impl Default for App {
     }
 }
 
+fn spawn_config_worker(
+    mut rx: tokio::sync::mpsc::Receiver<ConfigLoadType>,
+    tx: tokio::sync::mpsc::Sender<Msg>,
+) {
+    tokio::spawn(async move {
+        while let Some(config_type) = rx.recv().await {
+            match get_kube_contexts(config_type).await {
+                Ok(config) => {
+                    let _ = tx.send(Msg::ConfigLoaded(config)).await;
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::ConfigFailed(e.to_string())).await;
+                }
+            }
+        }
+    });
+}
+
 impl App {
-    pub fn app(mut self, mut msg: tokio::sync::mpsc::Receiver<Msg>) -> eframe::Result<()> {
+    pub async fn app(mut self, mut msg: tokio::sync::mpsc::Receiver<Msg>) -> eframe::Result<()> {
         let options = eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         };
 
-        let mut result = Arc::new(Mutex::new(None));
-        let mut config_source_app = ConfigSourceApp::new(result);
+        let (config_tx, mut config_rx) =
+            tokio::sync::mpsc::channel::<ConfigLoadType>(1);
+
+        let (result_tx, mut result_rx) =
+            tokio::sync::mpsc::channel::<Msg>(1);
+
+        spawn_config_worker(config_rx, result_tx);
+
+        let mut result = None;
+        let mut config_source_app = ConfigSourceApp::new(result.clone());
+
+        let selection_result = None;
+        let mut context_selection_app = ContextSelectionApp::new(selection_result);
 
         eframe::run_ui_native("App", options, move |ctx, _frame| {
+            while let Ok(msg) = result_rx.try_recv() {
+                match msg {
+                    Msg::ConfigLoaded(config) => {
+                        self.state.msg = Some(Msg::ConfigLoaded(config));
+                    }
+                    Msg::ConfigFailed(failed_msg) => {
+                        self.state.msg = Some(Msg::ConfigFailed(failed_msg));
+                    }
+
+                    _ => {}
+                }
+                self.state.setup_view = SetupView::ContextSelection;
+            }
+
             match self.state.setup_view {
                 SetupView::ConfigSource => {
                     config_source_app.update(ctx, &mut self.state);
+                    if let Some(config_type) = config_source_app.result.take(){
+                        let _ = config_tx.try_send(config_type);
+                        self.state.msg = None;
+                    }
+                }
+                SetupView::ContextSelection => {
+                    context_selection_app.update(ctx, &mut self.state);
                 }
                 _ => ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             }

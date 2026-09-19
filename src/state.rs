@@ -1,7 +1,10 @@
-use crate::model::{
-    ClusterRole, ClusterRoleBinding, ConfigMap, CronJob, DaemonStatus, Deployment, Ingress,
-    Namespace, NetworkPolicy, Node, PersistentVolume, Pod, ReplicaSet, Role, RoleBinding, Secret,
-    ServiceAccount, StatefulSet, StorageClass,
+use crate::{
+    model::{
+        ClusterRole, ClusterRoleBinding, ConfigMap, CronJob, DaemonStatus, Deployment, Ingress,
+        Namespace, NetworkPolicy, Node, PersistentVolume, Pod, ReplicaSet, Role, RoleBinding,
+        Secret, ServiceAccount, StatefulSet, StorageClass,
+    },
+    setup::InitConfig,
 };
 
 #[derive(Debug, Clone)]
@@ -30,6 +33,9 @@ pub enum ObjectType {
 pub enum Msg {
     ObjectLoaded(ObjectType),
     ObjectFailed(String),
+
+    ConfigLoaded(InitConfig),
+    ConfigFailed(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

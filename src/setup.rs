@@ -96,7 +96,7 @@ pub async fn get_kube_contexts(config_load_type: ConfigLoadType) -> anyhow::Resu
 
             paths.push(path);
 
-            build_init_config(&config, &mut init_config);
+            build_init_config(&config, &mut init_config).await?;
             init_config.config_paths = paths;
 
             init_config

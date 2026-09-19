@@ -13,7 +13,7 @@ use Fluxion::{
     },
     record_cmds::{KubectlCommand, KubectlOptions},
     setup::get_kube_contexts,
-    state::ObjectType,
+    state::{ConfigLoadType, ObjectType},
     stream::{ResourceEvent, watch_nodes},
     ui::{self, AppState},
 };
@@ -87,7 +87,8 @@ async fn main() -> anyhow::Result<()> {
     //     );
     // });
     //
-    fluxion.app(msg_r);
+
+    fluxion.app(msg_r).await.unwrap();
 
     // let (log_producer, mut log_consumer) = tokio::sync::mpsc::channel::<Vec<RawLog>>(1024);
     //
