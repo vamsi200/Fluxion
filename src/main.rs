@@ -1,5 +1,5 @@
 #![allow(unused)]
-use std::mem::swap;
+use std::{mem::swap, ops::Deref};
 
 use ::Fluxion::state::Msg;
 use Fluxion::{
@@ -12,10 +12,13 @@ use Fluxion::{
         fetch_services, fetch_spec, fetch_statefulsets,
     },
     record_cmds::{KubectlCommand, KubectlOptions},
-    setup::get_kube_contexts,
-    state::{ConfigLoadType, ObjectType},
+    setup::{
+        InitConfig, PROJECT_NAME, connect_to_cluster, get_config_dir, get_init_config,
+        get_kube_contexts, load_resources, write_init_config,
+    },
+    state::{ConfigLoadType, ConfigState, ObjectType},
     stream::{ResourceEvent, watch_nodes},
-    ui::{self, AppState},
+    ui::{self, AppState, ClusterConfigInfo},
 };
 use chrono::{DateTime, Local};
 use eframe::egui_wgpu::capture;
@@ -33,19 +36,25 @@ pub fn append_suffix(mut s: String, suffix: &str) {
     let old = std::mem::take(&mut s);
 }
 
-async fn fetch_and_send<F, T>(
-    fetch: F,
-    msg_sender: &tokio::sync::mpsc::Sender<Msg>,
-    object_type: impl Fn(T) -> ObjectType,
-) where
-    F: Future<Output = anyhow::Result<T>>,
-    T: std::fmt::Debug,
-{
-    let result = fetch.await.unwrap();
-    msg_sender
-        .send(Msg::ObjectLoaded(object_type(result)))
+fn spawn_cluster_fetcher(
+    context_name: String,
+    config_state_tx: tokio::sync::mpsc::Sender<ConfigState>,
+    msg_tx: tokio::sync::mpsc::Sender<Msg>,
+    producer: tokio::sync::mpsc::Sender<KubectlCommand>,
+) {
+    tokio::spawn(async move {
+        let cluster = connect_to_cluster(context_name, &config_state_tx.clone())
+            .await
+            .unwrap();
+        load_resources(
+            cluster.client,
+            msg_tx.clone(),
+            config_state_tx.clone(),
+            producer.clone(),
+        )
         .await
         .unwrap();
+    });
 }
 
 #[tokio::main]
@@ -54,12 +63,49 @@ async fn main() -> anyhow::Result<()> {
     //     "{:?}",
     //     get_kube_contexts(Fluxion::state::ConfigLoadType::Local).await?
     // );
+    //
+
+    // let config = Fluxion::setup::Config {
+    //     config: InitConfig::default(),
+    // };
+
+    // let config = get_kube_contexts(ConfigLoadType::Local).await?;
+    // println!("{config:?}");
+    // let mut ac = Fluxion::setup::Config::default();
+    //
+    // let init_config = get_kube_contexts(ConfigLoadType::Local).await?;
+    // ac.config.contexts = init_config.init.context_names;
+    //
+    // let clusters = ac.clusters().await?;
+    // for cluster in clusters {
+    //     println!("{}", cluster.context);
+    // }
+
+    //let kube_config = kube::Config::from_custom_kubeconfig(kubeconfig, options);
+
+    // write_init_config(&config)?;
+    // println!("{:?}", get_init_config()?);
+
     let mut fluxion = ui::App::default();
+    // //
+
+    let (config_tx, mut config_rx) = tokio::sync::mpsc::channel::<ClusterConfigInfo>(1);
 
     let (msg_p, mut msg_r) = tokio::sync::mpsc::channel::<Msg>(1024);
     let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
 
-    let client = Client::try_default().await?;
+    let (config_state_tx, mut config_state_rx) = tokio::sync::mpsc::channel::<ConfigState>(1024);
+    spawn_cluster_fetcher(
+        String::from("k3d-fluxion-test"),
+        config_state_tx,
+        msg_p,
+        producer,
+    );
+    fluxion.state.msg_recv_channel = Some(msg_r);
+    fluxion.state.config_channel = Some(config_tx);
+    fluxion.state.config_state_channel = Some(config_state_rx);
+    // //
+    // let client = Client::try_default().await?;
     //
     // println!("{:#?}", client.list_api_groups().await.unwrap());
     // tokio::task::spawn(async move {
@@ -88,7 +134,7 @@ async fn main() -> anyhow::Result<()> {
     // });
     //
 
-    fluxion.app(msg_r).await.unwrap();
+    fluxion.app().await.unwrap();
 
     // let (log_producer, mut log_consumer) = tokio::sync::mpsc::channel::<Vec<RawLog>>(1024);
     //

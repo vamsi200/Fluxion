@@ -1,13 +1,14 @@
 #![allow(unused)]
 
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc, thread::sleep, time::{Duration, Instant}};
 
 use eframe::{Frame, NativeOptions};
 use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui, Vec2, mutex::Mutex};
 use egui_extras::{Column, TableBuilder};
+use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::{
-    model::{ConfigMap, Deployment, Namespace, Node, Pod, Secret, ServiceAccount}, setup::{InitConfig, build_init_config, get_kube_contexts}, state::{ConfigLoadType, Msg, ObjectType},
+    model::{ConfigMap, Deployment, Namespace, Node, Pod, Secret, ServiceAccount}, setup::{CONFIG_DIR, Config, DiscoveredConfig, InitConfig, build_init_config, connect_to_cluster, construct_config, get_init_config, get_kube_contexts, load_resources, write_init_config}, state::{ConfigLoadType, ConfigState, Msg, ObjectType},
 };
 
 #[derive(PartialEq, Clone, Copy, Default)]
@@ -38,6 +39,7 @@ pub struct Data {
 #[derive(PartialEq, Clone, Copy, Default)]
 pub enum SetupView {
     #[default]
+    Boot,
     ConfigSource,
     ContextSelection,
     Main,
@@ -49,6 +51,9 @@ pub struct AppState {
     pub msg: Option<Msg>,
     pub view_state: ViewState,
     pub setup_view: SetupView,
+    pub config_state_channel: Option<tokio::sync::mpsc::Receiver<ConfigState>>,
+    pub config_channel: Option<tokio::sync::mpsc::Sender<ClusterConfigInfo>>,
+    pub msg_recv_channel: Option<tokio::sync::mpsc::Receiver<Msg>>
 }
 
 impl AppState {}
@@ -90,7 +95,7 @@ pub struct GroupOpen {
 }
 
 impl GroupOpen {
-    fn all_open() -> Self {
+ fn all_open() -> Self {
         Self {
             nodes: false,
             namespaces: false,
@@ -611,19 +616,18 @@ struct ContextSelectionApp {
 }
 
 impl ContextSelectionApp {
-    fn new(result: Option<ContextSelectionResult>) -> Self {
+    fn new() -> Self {
         Self {
             selected: 0,
-            result,
+            result: None,
         }
     }
 
-  
-    fn machine_path(config: &InitConfig) -> String {
-        if config.config_paths.is_empty() {
+    fn machine_path(config: &DiscoveredConfig) -> String {
+        if config.init.config_paths.is_empty() {
             "~/.kube/config".to_string()
         } else {
-            config.config_paths.join(", ")
+            config.init.config_paths.join(", ")
         }
     }
 
@@ -708,12 +712,12 @@ impl ContextSelectionApp {
             });
     }
 
-    fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState) {
+    fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState){
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(colors::BG).inner_margin(egui::Margin::symmetric(60, 40)))
             .show(ctx, |ui| {
 
-                let config = match &app_state.msg
+                let discovered_config = match &app_state.msg
                 {
                     Some(msg) => match msg {
                         Msg::ConfigLoaded(config) => config,
@@ -728,12 +732,12 @@ impl ContextSelectionApp {
                         }
                         ui.label(egui::RichText::new(failed).color(colors::FG_1));
                         return;
-                    }
+                        }
                         _ => return
                     },
                     None => {
                         ui.add_space(6.0);
-                        ui.label(egui::RichText::new("Reading kubeconfig…").color(colors::FG_1));
+                        ui.label(egui::RichText::new("Reading kubeconfig...").color(colors::FG_1));
                         // ctx.request_repaint();
                         return;
                     }
@@ -784,7 +788,7 @@ impl ContextSelectionApp {
  
                             ui.vertical(|ui| {
                                 ui.label(egui::RichText::new("This machine").color(colors::FG));
-                                ui.label(egui::RichText::new(Self::machine_path(&config)).monospace().size(11.0).color(colors::FG_3));
+                                ui.label(egui::RichText::new(Self::machine_path(&discovered_config)).monospace().size(11.0).color(colors::FG_3));
                             });
  
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -799,8 +803,8 @@ impl ContextSelectionApp {
                 ui.label(egui::RichText::new("CONTEXTS").size(10.0).color(colors::FG_3));
                 ui.add_space(6.0);
  
-                for i in 0..config.context_names.len() {
-                    self.context_row(ui, &config, i);
+                for i in 0..discovered_config.init.context_names.len() {
+                    self.context_row(ui, &discovered_config.init, i);
                 }
  
                 ui.add_space(20.0);
@@ -808,7 +812,7 @@ impl ContextSelectionApp {
                 // footer
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(format!("{} contexts found", config.context_names.len()))
+                        egui::RichText::new(format!("{} contexts found", discovered_config.init.context_names.len()))
                             .monospace()
                             .size(11.0)
                             .color(colors::FG_2),
@@ -816,13 +820,33 @@ impl ContextSelectionApp {
  
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Continue").clicked() {
-                            self.result=
-                                Some(ContextSelectionResult::Continue { context_index: self.selected });
+
+                            if let Ok(config) = construct_config(discovered_config.clone()) {
+                                if write_init_config(&config).is_err() {
+                                    eprintln!("failed to write to {}, returning...", CONFIG_DIR.as_path().display());
+                                    return;
+                                }
+
+                                let cluster_config = ClusterConfigInfo {
+                                    context: discovered_config.init.context_names.get(self.selected).unwrap().clone(),
+                                    config: config.clone(),
+                                };
+
+                                // if app_state.config_channel.as_mut().unwrap().try_send(cluster_config).is_err() {
+                                //     eprintln!("Failed to send Config");
+                                // }
+
+                            } else {
+                                eprintln!("Failed to construct config, returning...");
+                                return;
+                            }
+
                             // ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     });
                 });
             });
+
     }
 
 }
@@ -855,6 +879,7 @@ mod colors {
     pub const ACCENT: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd8);
     pub const GREEN: Color32 = Color32::from_rgb(0x4a, 0xde, 0x80);
     pub const GREEN_BG: Color32 = Color32::from_rgb(0x0f, 0x1e, 0x14);
+    pub const RED: Color32 = Color32::from_rgb(0xf8, 0x71, 0x71);
 }
 
 impl ConfigSourceApp {
@@ -1070,6 +1095,215 @@ impl ConfigSourceApp {
     }
 }
 
+const LINE_WIDTH: usize = 29; // label + dots pad out to this many chars
+ 
+#[derive(Clone, PartialEq)]
+enum LineState {
+    Pending,
+    Ok,
+    Fail,
+}
+ 
+#[derive(Clone, Copy, PartialEq)]
+enum BootStep {
+    Kubeconfig,
+    Cluster,
+    Resources,
+    Done,
+}
+ 
+pub struct BootApp {
+    step: BootStep,
+    step_rendered: bool,
+ 
+    kubeconfig_state: LineState,
+    cluster_state: LineState,
+    resources_state: LineState,
+ 
+    config: Option<Config>,
+    done_at: Option<Instant>,
+    start: Instant,
+ 
+    result: Option<Config>,
+}
+
+impl BootApp {
+    pub fn new(result: Option<Config>) -> Self {
+        Self {
+            step: BootStep::Kubeconfig,
+            step_rendered: false,
+            kubeconfig_state: LineState::Pending,
+            cluster_state: LineState::Pending,
+            resources_state: LineState::Pending,
+            config: None,
+            done_at: None,
+            start: Instant::now(),
+            result,
+        }
+    }
+
+
+    fn status(&self) -> (&'static str, egui::Color32, bool) {
+        match self.step {
+            BootStep::Kubeconfig => {
+                if self.kubeconfig_state == LineState::Fail {
+                    ("Failed to load kubeconfig", colors::RED, true)
+                } else {
+                    ("Loading kubeconfig", colors::FG_1, false)
+                }
+            }
+            BootStep::Cluster => {
+                if self.cluster_state == LineState::Fail {
+                    ("Failed to connect to cluster", colors::RED, true)
+                } else {
+                    ("Connecting to cluster", colors::FG_1, false)
+                }
+            }
+            BootStep::Resources => {
+                if self.resources_state == LineState::Fail {
+                    ("Failed to load resources", colors::RED, true)
+                } else {
+                    ("Loading resources", colors::FG_1, false)
+                }
+            }
+            BootStep::Done => ("Ready", colors::FG_3, false),
+        }
+    }
+
+
+    fn progress(&self) -> f32 {
+        let completed = [
+            self.kubeconfig_state == LineState::Ok,
+            self.cluster_state == LineState::Ok,
+            self.resources_state == LineState::Ok,
+        ]
+        .into_iter()
+        .filter(|ok| *ok)
+        .count();
+ 
+        completed as f32 / 3.0
+    }
+ 
+
+    fn update(&mut self, ctx: &mut egui::Ui, app_state: &mut AppState) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(colors::BG).inner_margin(egui::Margin::symmetric(28, 26)))
+           .show(ctx, |ui| {
+                let content_height = 90.0;
+                ui.add_space(((ui.available_height() - content_height) / 2.0).max(0.0));
+
+                ui.vertical_centered(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("◆").color(colors::FG));
+                        ui.label(egui::RichText::new("fluxion").strong().color(colors::FG));
+                    });
+
+                    ui.add_space(28.0);
+
+                    let (status_text, status_color, failed) = self.status();
+                    let progress = self.progress();
+
+                    ui.label(egui::RichText::new(status_text).size(12.0).color(status_color));
+                    ui.add_space(10.0);
+
+                    let (bar_rect, _) = ui.allocate_exact_size(egui::vec2(220.0, 4.0), egui::Sense::hover());
+                    ui.painter().rect_filled(bar_rect, 2.0, colors::BG_1);
+
+                    let fill_width = bar_rect.width() * progress.clamp(0.0, 1.0);
+                    if fill_width > 0.0 {
+                        let fill_rect = egui::Rect::from_min_size(bar_rect.min, egui::vec2(fill_width, bar_rect.height()));
+                        ui.painter().rect_filled(fill_rect, 2.0, if failed { colors::RED } else { colors::FG });
+                    }
+                });
+            });
+
+            match self.step {
+                BootStep::Kubeconfig => {
+                    if !self.step_rendered {
+                        self.step_rendered = true;
+                        ctx.request_repaint();
+                    } else {
+                        // sleep(Duration::from_secs(1));
+                        match get_init_config() {
+                            Ok(config) => {
+                                self.kubeconfig_state = LineState::Ok;
+                                self.config = Some(config);
+                                self.step = BootStep::Cluster;
+                                self.step_rendered = false;
+                                // TODO: do something here
+                            }
+                            Err(_e) => {
+                                self.kubeconfig_state = LineState::Fail;
+                                app_state.setup_view = SetupView::ConfigSource;
+                            }
+                        }
+                    }
+                }
+
+                BootStep::Cluster => {
+                    if !self.step_rendered {
+                        self.step_rendered = true;
+                        ctx.request_repaint();
+                    } else {
+                        // sleep(Duration::from_secs(1));
+                        let config = self.config.as_ref().expect("kubeconfig step must succeed first");
+                        match app_state.config_state_channel.as_mut().unwrap().try_recv() { // unwrap is fine here
+                            Ok(state) => match state {
+                                    ConfigState::ClusterFound => {
+                                    self.cluster_state = LineState::Ok;
+                                    self.step = BootStep::Resources;
+                                    self.step_rendered = false;
+                                    }
+                                    _ => {}
+                            }
+                                _ => {}
+                            Err(TryRecvError::Empty) => {
+                                return;
+                            }
+                            Err(TryRecvError::Disconnected) => {
+                                self.cluster_state = LineState::Fail;
+                            }
+                        }
+                    }
+                }
+
+               BootStep::Resources => {
+                    if !self.step_rendered {
+                        self.step_rendered = true;
+                        ctx.request_repaint();
+                    } else {
+                        // sleep(Duration::from_secs(1));
+                        let _config = self.config.as_ref().expect("kubeconfig step must succeed first");
+                        match app_state.config_state_channel.as_mut().unwrap().try_recv() {
+                            Ok(ConfigState::LoadedClusterResources) => {
+                                self.resources_state = LineState::Ok;
+                                self.step = BootStep::Done;
+                                self.done_at = Some(Instant::now());
+                            }
+                            Ok(_) => {}
+                            Err(TryRecvError::Empty) => {
+                                return;
+                            }
+                            Err(TryRecvError::Disconnected) => {
+                                self.resources_state = LineState::Fail;
+                            }
+                        }
+                    }
+                }
+
+                BootStep::Done => {
+                    ctx.request_repaint();
+                    if self.done_at.unwrap().elapsed() >= Duration::from_millis(400) {
+                        self.result = self.config.take();
+                        app_state.setup_view = SetupView::Main;
+                    }
+                }
+            }
+    }
+
+}
+
+
 pub struct App {
     pub state: AppState,
     pub open: GroupOpen,
@@ -1104,28 +1338,37 @@ fn spawn_config_worker(
     });
 }
 
+#[derive(Debug)]
+pub struct ClusterConfigInfo {
+    pub context: String,
+    pub config: Config,
+}
+
+
 impl App {
-    pub async fn app(mut self, mut msg: tokio::sync::mpsc::Receiver<Msg>) -> eframe::Result<()> {
+    pub async fn app(mut self) -> eframe::Result<()> {
         let options = eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         };
 
-        let (config_tx, mut config_rx) =
+        let (config_load_type_tx, mut config_load_type_rx) =
             tokio::sync::mpsc::channel::<ConfigLoadType>(1);
 
         let (result_tx, mut result_rx) =
             tokio::sync::mpsc::channel::<Msg>(1);
 
-        spawn_config_worker(config_rx, result_tx);
+        spawn_config_worker(config_load_type_rx, result_tx);
 
         let mut result = None;
         let mut config_source_app = ConfigSourceApp::new(result.clone());
+        let mut context_selection_app = ContextSelectionApp::new();
 
-        let selection_result = None;
-        let mut context_selection_app = ContextSelectionApp::new(selection_result);
+        let mut get_config_result = None;
+        let mut boot_app = BootApp::new(get_config_result);
 
-        eframe::run_ui_native("App", options, move |ctx, _frame| {
+
+            eframe::run_ui_native("App", options, move |ctx, _frame| {
             while let Ok(msg) = result_rx.try_recv() {
                 match msg {
                     Msg::ConfigLoaded(config) => {
@@ -1140,82 +1383,72 @@ impl App {
                 self.state.setup_view = SetupView::ContextSelection;
             }
 
+        while let Ok(msg) = self.state.msg_recv_channel.as_mut().unwrap().try_recv(){
+            match msg {
+                Msg::ObjectLoaded(obj) => match obj {
+                    ObjectType::Nodes(nodes) => {
+                        self.state.data.node_data = Some(nodes);
+                        self.state.data.loading = false;
+                        self.state.data.error = None;
+                    }
+                    ObjectType::Namespaces(namespaces) => {
+                        self.state.data.namespace_data = Some(namespaces);
+                        self.state.data.loading = false;
+                        self.state.data.error = None;
+                    }
+                    _ => {}
+                },
+                Msg::ObjectFailed(err) => {
+                    self.state.data.error = Some(err);
+                    self.state.data.loading = false;
+                }
+                _ => {}
+                }
+
+        }
+
             match self.state.setup_view {
+                SetupView::Boot => {
+                        boot_app.update(ctx, &mut self.state);
+                }
                 SetupView::ConfigSource => {
                     config_source_app.update(ctx, &mut self.state);
                     if let Some(config_type) = config_source_app.result.take(){
-                        let _ = config_tx.try_send(config_type);
+                        let _ = config_load_type_tx.try_send(config_type);
                         self.state.msg = None;
                     }
                 }
                 SetupView::ContextSelection => {
                     context_selection_app.update(ctx, &mut self.state);
                 }
+                SetupView::Main => {
+
+                     egui::containers::panel::Panel::left("left")
+                    .resizable(true)
+                    .default_size(240.0)
+                    .show(ctx, |ui| {
+                        sidebar(ui, &mut self.state, &mut self.open, &self.theme);
+                    });
+
+                let central_panel = egui::containers::panel::CentralPanel::default();
+
+                if self.state.view_state.selected_node.is_some() {
+                    central_panel.show(ctx, |ui| {
+                        if let Some(nodes) = &self.state.data.node_data {
+                            for node in nodes {
+                                node_overview(ui, node, &OvTheme::default());
+                            }
+                        }
+                    });
+                }
+
+                }
                 _ => ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             }
 
-            //     while let Ok(msg) = msg.try_recv() {
-            //         match msg {
-            //             Msg::ObjectLoaded(obj) => match obj {
-            //                 ObjectType::Nodes(nodes) => {
-            //                     self.state.data.node_data = Some(nodes);
-            //                     self.state.data.loading = false;
-            //                     self.state.data.error = None;
-            //                 }
-            //                 ObjectType::Namespaces(namespaces) => {
-            //                     self.state.data.namespace_data = Some(namespaces);
-            //                     self.state.data.loading = false;
-            //                     self.state.data.error = None;
-            //                 }
-            //                 _ => {}
-            //             },
-            //             Msg::ObjectFailed(err) => {
-            //                 self.state.data.error = Some(err);
-            //                 self.state.data.loading = false;
-            //             }
-            //         }
-            //     }
             //
             ctx.request_repaint();
             //
-            //     egui::containers::panel::Panel::left("left")
-            //         .resizable(true)
-            //         .default_size(240.0)
-            //         .show(ctx, |ui| {
-            //             sidebar(ui, &mut self.state, &mut self.open, &self.theme);
-            //         });
-            //
-            //     let central_panel = egui::containers::panel::CentralPanel::default();
-            //
-            //     if self.state.view_state.selected_node.is_some() {
-            //         central_panel.show(ctx, |ui| {
-            //             if let Some(nodes) = &self.state.data.node_data {
-            //                 for node in nodes {
-            //                     node_overview(ui, node, &OvTheme::default());
-            //                 }
-            //             }
-            //         });
-            //     }
-            //
-            //     if self.state.view_state.selected_namespace.is_some() {
-            //         // central_panel.show(ctx, |ui| {
-            //         //     if let Some(namespaces) = &self.state.data.namespace_data {
-            //         //         for namespace in namespaces {
-            //         //             namespace_view(
-            //         //                 ui,
-            //         //                 ns,
-            //         //                 pods,
-            //         //                 deployments,
-            //         //                 services,
-            //         //                 configmaps,
-            //         //                 secrets,
-            //         //                 t,
-            //         //                 on_nav,
-            //         //             );
-            //         //         }
-            //         //     }
-            //         // });
-            //     }
         })
     }
 }

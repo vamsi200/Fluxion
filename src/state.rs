@@ -4,7 +4,8 @@ use crate::{
         Namespace, NetworkPolicy, Node, PersistentVolume, Pod, ReplicaSet, Role, RoleBinding,
         Secret, ServiceAccount, StatefulSet, StorageClass,
     },
-    setup::InitConfig,
+    setup::DiscoveredConfig,
+    ui::ContextSelectionResult,
 };
 
 #[derive(Debug, Clone)]
@@ -34,8 +35,12 @@ pub enum Msg {
     ObjectLoaded(ObjectType),
     ObjectFailed(String),
 
-    ConfigLoaded(InitConfig),
+    ConfigLoaded(DiscoveredConfig),
     ConfigFailed(String),
+
+    ContextSelection(ContextSelectionResult),
+
+    ConfigState(ConfigState),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -44,4 +49,12 @@ pub enum ConfigLoadType {
     LoadFromEnv,
     LoadFromFile(String),
     LoadFromYaml(String),
+}
+
+// upon selection of a certain context
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConfigState {
+    ClusterFound,
+    LoadingClusterResources,
+    LoadedClusterResources,
 }
