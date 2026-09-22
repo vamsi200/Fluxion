@@ -72,25 +72,32 @@ pub fn get_init_config() -> anyhow::Result<Config> {
     Ok(config)
 }
 
-pub fn construct_config(discovered_config: DiscoveredConfig) -> anyhow::Result<Config> {
+pub fn construct_config(
+    discovered_config: DiscoveredConfig,
+    selected_context: &str,
+) -> anyhow::Result<Config> {
     Ok(Config {
         config: ClusterConfig {
             source: discovered_config.source,
             contexts: discovered_config.init.context_names,
+            selected_context: Some(selected_context.to_string()),
         },
     })
 }
 
 pub async fn connect_to_cluster(
-    context_name: String,
     tx: &tokio::sync::mpsc::Sender<ConfigState>,
 ) -> anyhow::Result<Cluster> {
+    log::info!("reading config..");
     let config = get_init_config()?;
     let clusters = config.clusters().await?;
+    let context_name = config.config.selected_context.unwrap();
+
     let out = clusters
         .iter()
         .find(|&x| x.context == context_name)
         .cloned();
+
     if out.is_none() {
         anyhow::bail!("failed to find context: {context_name}");
     }
@@ -219,6 +226,7 @@ pub struct Cluster {
 pub struct ClusterConfig {
     pub source: ConfigSource,
     pub contexts: Vec<String>,
+    pub selected_context: Option<String>,
 }
 
 impl From<ConfigLoadType> for ConfigSource {
@@ -234,12 +242,6 @@ impl From<ConfigLoadType> for ConfigSource {
 
             ConfigLoadType::LoadFromYaml(kubeconfig) => ConfigSource::Inline { kubeconfig },
         }
-    }
-}
-
-impl ClusterConfig {
-    pub fn new(source: ConfigSource, contexts: Vec<String>) -> Self {
-        Self { source, contexts }
     }
 }
 

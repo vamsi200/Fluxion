@@ -1,5 +1,9 @@
 #![allow(unused)]
-use std::{mem::swap, ops::Deref};
+use std::{
+    mem::swap,
+    ops::Deref,
+    sync::{Arc, Condvar, Mutex},
+};
 
 use ::Fluxion::state::Msg;
 use Fluxion::{
@@ -29,6 +33,7 @@ use kube::{
     Client,
     api::{Api, ApiResource, ListParams, LogParams, PostParams, ResourceExt},
 };
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 pub fn append_suffix(mut s: String, suffix: &str) {
@@ -37,15 +42,16 @@ pub fn append_suffix(mut s: String, suffix: &str) {
 }
 
 fn spawn_cluster_fetcher(
-    context_name: String,
+    do_fetch: Arc<Notify>,
     config_state_tx: tokio::sync::mpsc::Sender<ConfigState>,
     msg_tx: tokio::sync::mpsc::Sender<Msg>,
     producer: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) {
     tokio::spawn(async move {
-        let cluster = connect_to_cluster(context_name, &config_state_tx.clone())
-            .await
-            .unwrap();
+        do_fetch.notified().await;
+        log::info!("received fetch notify, fetching cluster information..");
+
+        let cluster = connect_to_cluster(&config_state_tx).await.unwrap();
         load_resources(
             cluster.client,
             msg_tx.clone(),
@@ -59,6 +65,8 @@ fn spawn_cluster_fetcher(
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    env_logger::init();
+
     // println!(
     //     "{:?}",
     //     get_kube_contexts(Fluxion::state::ConfigLoadType::Local).await?
@@ -95,15 +103,15 @@ async fn main() -> anyhow::Result<()> {
     let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
 
     let (config_state_tx, mut config_state_rx) = tokio::sync::mpsc::channel::<ConfigState>(1024);
-    spawn_cluster_fetcher(
-        String::from("k3d-fluxion-test"),
-        config_state_tx,
-        msg_p,
-        producer,
-    );
+
+    let notify = Arc::new(Notify::new());
+    let n_clone = Arc::clone(&notify);
+
+    spawn_cluster_fetcher(n_clone, config_state_tx, msg_p, producer);
     fluxion.state.msg_recv_channel = Some(msg_r);
     fluxion.state.config_channel = Some(config_tx);
     fluxion.state.config_state_channel = Some(config_state_rx);
+    fluxion.state.do_fetch = notify;
     // //
     // let client = Client::try_default().await?;
     //
