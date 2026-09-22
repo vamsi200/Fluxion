@@ -1,4 +1,4 @@
-#[derive(PartialEq, Clone, Copy, Default)]
+#[derive(Debug, PartialEq, Clone, Copy, Default)]
 pub enum SetupView {
     #[default]
     Boot,
@@ -21,13 +21,6 @@ pub enum ConfigLoadType {
     LoadFromEnv,
     LoadFromFile(String),
     LoadFromYaml(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ConfigState {
-    ClusterFound,
-    LoadingClusterResources,
-    LoadedClusterResources,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Copy)]

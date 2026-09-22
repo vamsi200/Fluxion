@@ -5,24 +5,14 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-use ::Fluxion::state::Msg;
 use Fluxion::{
-    activity::{RawLog, ResourceKind, ResourceRef, fetch_all_logs, fetch_logs},
-    model::{Namespace, Node},
-    query::{
-        convert_object_info, fetch_cluster_obj, fetch_cluster_role_bindings, fetch_cronjobs,
-        fetch_daemonsets, fetch_deployments, fetch_namespace_relaionships, fetch_namespaces,
-        fetch_node_relaionships, fetch_nodes, fetch_ns_obj, fetch_pods, fetch_replicasets,
-        fetch_services, fetch_spec, fetch_statefulsets,
+    app::{
+        app::{App, BackendHandle, ClusterConfigInfo},
+        state::{AppEvent, BackendCommand},
     },
-    record_cmds::{KubectlCommand, KubectlOptions},
-    setup::{
-        InitConfig, PROJECT_NAME, connect_to_cluster, get_config_dir, get_init_config,
-        get_kube_contexts, load_resources, write_init_config,
-    },
-    state::{ConfigLoadType, ConfigState, ObjectType},
-    stream::{ResourceEvent, watch_nodes},
-    ui::{self, AppState, ClusterConfigInfo},
+    cluster::fetch::{connect_to_cluster, load_resources},
+    record_cmds::KubectlCommand,
+    setup::Cluster,
 };
 use chrono::{DateTime, Local};
 use eframe::egui_wgpu::capture;
@@ -42,24 +32,42 @@ pub fn append_suffix(mut s: String, suffix: &str) {
 }
 
 fn spawn_cluster_fetcher(
-    do_fetch: Arc<Notify>,
-    config_state_tx: tokio::sync::mpsc::Sender<ConfigState>,
-    msg_tx: tokio::sync::mpsc::Sender<Msg>,
+    tx: tokio::sync::mpsc::Sender<AppEvent>,
+    mut rx: tokio::sync::mpsc::Receiver<BackendCommand>,
     producer: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) {
     tokio::spawn(async move {
-        do_fetch.notified().await;
-        log::info!("received fetch notify, fetching cluster information..");
+        let mut cluster: Option<Cluster> = None;
 
-        let cluster = connect_to_cluster(&config_state_tx).await.unwrap();
-        load_resources(
-            cluster.client,
-            msg_tx.clone(),
-            config_state_tx.clone(),
-            producer.clone(),
-        )
-        .await
-        .unwrap();
+        while let Some(command) = rx.recv().await {
+            match command {
+                BackendCommand::ConnectCluster => match connect_to_cluster(&tx).await {
+                    Ok(c) => cluster = Some(c),
+                    Err(e) => {
+                        let _ = tx
+                            .send(AppEvent::ClusterConnectionFailed(e.to_string()))
+                            .await;
+                    }
+                },
+
+                BackendCommand::LoadResources => {
+                    log::info!("BACKEND: received LoadResources");
+                    if let Some(cluster) = &cluster {
+                        if let Err(e) =
+                            load_resources(cluster.client.clone(), tx.clone(), producer.clone())
+                        {
+                            let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                        }
+                    }
+                }
+
+                BackendCommand::WatchResources => {}
+
+                BackendCommand::LoadConfig(config) => {}
+            }
+        }
+
+        log::info!("backend command channel closed");
     });
 }
 
@@ -94,24 +102,22 @@ async fn main() -> anyhow::Result<()> {
     // write_init_config(&config)?;
     // println!("{:?}", get_init_config()?);
 
-    let mut fluxion = ui::App::default();
-    // //
-
+    let mut fluxion = App::default();
     let (config_tx, mut config_rx) = tokio::sync::mpsc::channel::<ClusterConfigInfo>(1);
 
-    let (msg_p, mut msg_r) = tokio::sync::mpsc::channel::<Msg>(1024);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
     let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
 
-    let (config_state_tx, mut config_state_rx) = tokio::sync::mpsc::channel::<ConfigState>(1024);
+    let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
 
-    let notify = Arc::new(Notify::new());
-    let n_clone = Arc::clone(&notify);
+    spawn_cluster_fetcher(tx, bc_rx, producer);
+    let backend_handle = BackendHandle {
+        commands: bc_tx,
+        events: rx,
+    };
 
-    spawn_cluster_fetcher(n_clone, config_state_tx, msg_p, producer);
-    fluxion.state.msg_recv_channel = Some(msg_r);
-    fluxion.state.config_channel = Some(config_tx);
-    fluxion.state.config_state_channel = Some(config_state_rx);
-    fluxion.state.do_fetch = notify;
+    fluxion.state.backend_handle = Some(backend_handle);
+
     // //
     // let client = Client::try_default().await?;
     //

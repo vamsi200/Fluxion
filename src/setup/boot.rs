@@ -4,10 +4,12 @@ use egui::{RichText, Ui};
 use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::{
-    setup::{
-        Config, ConfigLoadType, ConfigState, SetupView, get_init_config, state::SelectedLogType,
+    app::{
+        app::AppState,
+        state::{AppEvent, BackendCommand, SetupPhase},
     },
-    ui::{AppState, Button, colors},
+    setup::{Config, ConfigLoadType, SetupView, get_init_config, state::SelectedLogType},
+    ui::{Button, colors},
 };
 
 #[derive(Clone, PartialEq)]
@@ -216,31 +218,32 @@ impl BootApp {
             BootStep::Cluster => {
                 if !self.step_rendered {
                     self.step_rendered = true;
+                    app_state
+                        .backend_handle
+                        .as_ref()
+                        .unwrap()
+                        .commands
+                        .try_send(BackendCommand::ConnectCluster);
+
                     ctx.request_repaint();
                 } else {
-                    app_state.do_fetch.notify_one();
-
                     let _config = self
                         .config
                         .as_ref()
                         .expect("kubeconfig step must succeed first");
 
-                    match app_state.config_state_channel.as_mut().unwrap().try_recv() {
-                        Ok(state) => {
-                            if state == ConfigState::ClusterFound {
-                                self.cluster_state = LineState::Ok;
-                                self.step = BootStep::Resources;
-                                self.step_rendered = false;
-                            }
+                    match app_state.setup.phase {
+                        SetupPhase::ClusterConnected => {
+                            self.cluster_state = LineState::Ok;
+                            self.step = BootStep::Resources;
+                            self.step_rendered = false;
                         }
-
-                        Err(TryRecvError::Empty) => {
+                        SetupPhase::Failed => {
+                            self.cluster_state = LineState::Fail;
+                        }
+                        _ => {
                             ctx.request_repaint();
                             return;
-                        }
-
-                        Err(TryRecvError::Disconnected) => {
-                            self.cluster_state = LineState::Fail;
                         }
                     }
                 }
@@ -249,6 +252,13 @@ impl BootApp {
             BootStep::Resources => {
                 if !self.step_rendered {
                     self.step_rendered = true;
+                    app_state
+                        .backend_handle
+                        .as_ref()
+                        .unwrap()
+                        .commands
+                        .try_send(BackendCommand::LoadResources);
+
                     ctx.request_repaint();
                 } else {
                     let _config = self
@@ -256,22 +266,18 @@ impl BootApp {
                         .as_ref()
                         .expect("kubeconfig step must succeed first");
 
-                    match app_state.config_state_channel.as_mut().unwrap().try_recv() {
-                        Ok(ConfigState::LoadedClusterResources) => {
+                    match app_state.setup.phase {
+                        SetupPhase::ResourcesLoaded | SetupPhase::Ready => {
                             self.resources_state = LineState::Ok;
                             self.step = BootStep::Done;
                             self.done_at = Some(Instant::now());
                         }
-
-                        Ok(_) => {}
-
-                        Err(TryRecvError::Empty) => {
+                        SetupPhase::Failed => {
+                            self.resources_state = LineState::Fail;
+                        }
+                        _ => {
                             ctx.request_repaint();
                             return;
-                        }
-
-                        Err(TryRecvError::Disconnected) => {
-                            self.resources_state = LineState::Fail;
                         }
                     }
                 }

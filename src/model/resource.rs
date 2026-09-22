@@ -169,7 +169,7 @@ impl NodeStatus {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Namespace {
     pub uid: String,
     pub name: String,
@@ -195,7 +195,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Namespace> for Namespace {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Pod {
     pub uid: String,
     pub name: String,
@@ -226,7 +226,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Deployment {
     pub uid: String,
     pub namespace: String,
@@ -275,7 +275,7 @@ impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployment {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StatefulSet {
     pub uid: String,
     pub name: String,
@@ -305,7 +305,7 @@ impl TryFrom<k8s_openapi::api::apps::v1::StatefulSet> for StatefulSet {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DaemonSet {
     pub uid: String,
     pub name: String,
@@ -314,7 +314,7 @@ pub struct DaemonSet {
     pub status: Option<DaemonStatus>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct DaemonStatus {
     pub current_num_scheduled: i32,
     pub desired_num_scheduled: i32,
@@ -356,7 +356,7 @@ impl TryFrom<k8s_openapi::api::apps::v1::DaemonSet> for DaemonSet {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CronJob {
     pub uid: String,
     pub namespace: String,
@@ -404,7 +404,7 @@ impl TryFrom<k8s_openapi::api::batch::v1::CronJob> for CronJob {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NetworkService {
     pub uid: String,
     pub name: String,
@@ -457,7 +457,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Service> for NetworkService {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Ingress {
     pub uid: String,
     pub name: String,
@@ -523,7 +523,7 @@ impl TryFrom<k8s_openapi::api::networking::v1::Ingress> for Ingress {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct NetworkPolicy {
     pub uid: String,
     pub name: String,
@@ -578,7 +578,7 @@ impl TryFrom<k8s_openapi::api::networking::v1::NetworkPolicy> for NetworkPolicy 
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ConfigMap {
     pub uid: String,
     pub name: String,
@@ -616,7 +616,7 @@ impl TryFrom<k8s_openapi::api::core::v1::ConfigMap> for ConfigMap {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Secret {
     pub uid: String,
     pub name: String,
@@ -657,7 +657,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Secret> for Secret {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ServiceAccount {
     pub uid: String,
     pub name: String,
@@ -687,7 +687,7 @@ impl TryFrom<k8s_openapi::api::core::v1::ServiceAccount> for ServiceAccount {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PersistentVolume {
     pub uid: String,
     pub name: String,
@@ -776,7 +776,7 @@ impl PersistentVolumeStatus {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PersistentVolumeClaim {
     pub uid: String,
     pub name: String,
@@ -827,7 +827,7 @@ impl TryFrom<k8s_openapi::api::core::v1::PersistentVolumeClaim> for PersistentVo
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct StorageClass {
     pub uid: String,
     pub name: String,
@@ -865,7 +865,7 @@ impl TryFrom<k8s_openapi::api::storage::v1::StorageClass> for StorageClass {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Role {
     pub uid: String,
     pub name: String,
@@ -897,7 +897,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::Role> for Role {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RoleBinding {
     pub uid: String,
     pub name: String,
@@ -947,7 +947,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::RoleBinding> for RoleBinding {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClusterRole {
     pub uid: String,
     pub name: String,
@@ -979,7 +979,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRole> for ClusterRole {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClusterRoleBinding {
     pub uid: String,
     pub name: String,
@@ -1029,7 +1029,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRoleBinding> for ClusterRoleBind
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReplicaSet {
     pub uid: String,
     pub name: String,
@@ -1037,7 +1037,7 @@ pub struct ReplicaSet {
     pub age: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ReplicateSetsStatus {
     pub desired: i32,
     pub available: i32,

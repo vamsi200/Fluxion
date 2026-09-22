@@ -9,18 +9,18 @@ use kube::{Api, Client, api::ListParams};
 
 use crate::{
     activity::{ResourceKind, ResourceRef},
+    app::state::{AppEvent, BackendCommand, ObjectType},
     cluster_owner, fetch_all, fetch_all_namespaced, fetch_by_name, impl_has_spec,
     model::resource::*,
     namespaced_owner,
     record_cmds::KubectlCommand,
-    setup::{Cluster, ConfigState, get_init_config},
-    state::{Msg, ObjectType},
+    setup::{Cluster, get_init_config},
 };
 
 pub async fn connect_to_cluster(
-    tx: &tokio::sync::mpsc::Sender<ConfigState>,
+    tx: &tokio::sync::mpsc::Sender<AppEvent>,
 ) -> anyhow::Result<Cluster> {
-    log::info!("reading config..");
+    tx.send(AppEvent::ClusterConnected).await?;
     let config = get_init_config()?;
     let clusters = config.clusters().await?;
     let context_name = config.config.selected_context.unwrap();
@@ -31,17 +31,15 @@ pub async fn connect_to_cluster(
         .cloned();
 
     if out.is_none() {
-        anyhow::bail!("failed to find context: {context_name}");
+        anyhow::bail!("failed to find context");
     }
-
-    tx.send(ConfigState::ClusterFound).await?;
 
     Ok(out.unwrap())
 }
 
 async fn fetch_and_send<F, T>(
     fetch: F,
-    msg_sender: &tokio::sync::mpsc::Sender<Msg>,
+    msg_sender: &tokio::sync::mpsc::Sender<AppEvent>,
     object_type: impl Fn(T) -> ObjectType,
 ) where
     F: Future<Output = anyhow::Result<T>>,
@@ -49,49 +47,37 @@ async fn fetch_and_send<F, T>(
 {
     let result = fetch.await.unwrap();
     msg_sender
-        .send(Msg::ObjectLoaded(object_type(result)))
+        .send(AppEvent::ObjectLoaded(object_type(result)))
         .await
         .unwrap();
 }
 
-pub async fn load_resources(
+pub fn load_resources(
     client: Client,
-    msg_p: tokio::sync::mpsc::Sender<Msg>,
-    config_state_tx: tokio::sync::mpsc::Sender<ConfigState>,
+    tx: tokio::sync::mpsc::Sender<AppEvent>,
     producer: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) -> anyhow::Result<()> {
     tokio::task::spawn(async move {
-        config_state_tx
-            .send(ConfigState::LoadingClusterResources)
-            .await
-            .unwrap();
         tokio::join!(
             fetch_and_send(
                 fetch_nodes(client.clone(), &producer),
-                &msg_p,
+                &tx,
                 ObjectType::Nodes,
             ),
-            fetch_and_send(
-                fetch_pods(client.clone(), &producer),
-                &msg_p,
-                ObjectType::Pods,
-            ),
+            fetch_and_send(fetch_pods(client.clone(), &producer), &tx, ObjectType::Pods,),
             fetch_and_send(
                 fetch_deployments(client.clone(), &producer),
-                &msg_p,
+                &tx,
                 ObjectType::Deployments,
             ),
             fetch_and_send(
                 fetch_namespaces(client, &producer),
-                &msg_p,
+                &tx,
                 ObjectType::Namespaces,
             ),
         );
 
-        config_state_tx
-            .send(ConfigState::LoadedClusterResources)
-            .await
-            .unwrap();
+        tx.send(AppEvent::ResourcesLoaded).await.unwrap();
 
         println!("sent the things..");
     });

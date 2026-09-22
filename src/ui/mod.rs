@@ -5,10 +5,12 @@ use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use tokio::sync::Notify;
 
 use crate::{
-    app::app::ClusterConfigInfo,
+    app::{
+        app::{AppState, ClusterConfigInfo},
+        state::AppEvent,
+    },
     model::resource::*,
-    setup::{ConfigState, SetupView},
-    state::Msg,
+    setup::SetupView,
 };
 
 pub mod namespaces;
@@ -132,28 +134,6 @@ pub struct ViewState {
     pub selected_namespace: Option<String>,
     pub selected_pod: Option<String>,
 }
-
-#[derive(Default)]
-pub struct Data {
-    pub node_data: Option<Vec<Node>>,
-    pub namespace_data: Option<Vec<Namespace>>,
-    pub error: Option<String>,
-    pub loading: bool,
-}
-
-#[derive(Default)]
-pub struct AppState {
-    pub data: Data,
-    pub msg: Option<Msg>,
-    pub view_state: ViewState,
-    pub setup_view: SetupView,
-    pub config_state_channel: Option<tokio::sync::mpsc::Receiver<ConfigState>>,
-    pub config_channel: Option<tokio::sync::mpsc::Sender<ClusterConfigInfo>>,
-    pub msg_recv_channel: Option<tokio::sync::mpsc::Receiver<Msg>>,
-    pub do_fetch: Arc<Notify>,
-}
-
-impl AppState {}
 
 pub struct Theme {
     bg: Color32,

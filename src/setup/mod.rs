@@ -16,8 +16,8 @@ use project_dirs::{ProjectDirs, dir_utils::home_dir};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    app::state::{AppEvent, ObjectType},
     record_cmds::KubectlCommand,
-    state::{Msg, ObjectType},
 };
 
 mod boot;
@@ -28,7 +28,7 @@ pub mod state;
 pub use boot::BootApp;
 pub use config_source::ConfigSourceApp;
 pub use context_selection::{ContextSelectionApp, ContextSelectionResult};
-pub use state::{BootStep, ConfigLoadType, ConfigState, SetupView};
+pub use state::{BootStep, ConfigLoadType, SetupView};
 
 pub static PROJECT_NAME: LazyLock<String> =
     LazyLock::new(|| env!("CARGO_CRATE_NAME").to_uppercase().to_string());
@@ -93,7 +93,7 @@ pub fn construct_config(
     })
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InitConfig {
     pub config_paths: Vec<String>,
     pub context_names: Vec<String>,
@@ -172,13 +172,13 @@ impl From<ConfigLoadType> for ConfigSource {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct DiscoveredConfig {
     pub source: ConfigSource,
     pub init: InitConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ConfigSource {
     #[default]
     Local,

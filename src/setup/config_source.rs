@@ -1,8 +1,9 @@
 use egui::{RichText, Ui};
 
 use crate::{
+    app::app::AppState,
     setup::{ConfigLoadType, SetupView, state::SelectedLogType},
-    ui::{AppState, Button, colors},
+    ui::{Button, colors},
 };
 
 pub struct ConfigSourceApp {

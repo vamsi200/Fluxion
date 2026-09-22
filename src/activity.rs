@@ -1,7 +1,6 @@
 #![allow(unused)]
 use std::time::Duration;
 
-use crate::query::{fetch_cluster_obj, fetch_ns_obj};
 use chrono::format::Numeric::Timestamp;
 use chrono::{DateTime, Utc};
 use futures::AsyncBufReadExt;

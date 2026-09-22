@@ -4,15 +4,18 @@ use egui::{RichText, Ui};
 use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::{
+    app::{
+        app::AppState,
+        state::{AppEvent, BackendCommand, SetupPhase, SetupState},
+    },
     setup::{
-        CONFIG_DIR, Config, ConfigLoadType, ConfigState, DiscoveredConfig, InitConfig, SetupView,
+        CONFIG_DIR, Config, ConfigLoadType, DiscoveredConfig, InitConfig, SetupView,
         construct_config, get_init_config, state::SelectedLogType, write_init_config,
     },
-    state::Msg,
-    ui::{AppState, Button, colors},
+    ui::{Button, colors},
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ContextSelectionResult {
     Continue { context_index: usize },
     Back,
@@ -124,11 +127,8 @@ impl ContextSelectionApp {
             .frame(egui::Frame::NONE.fill(colors::BG).inner_margin(egui::Margin::symmetric(60, 40)))
             .show(ctx, |ui| {
 
-                let discovered_config = match &app_state.msg
-                {
-                    Some(msg) => match msg {
-                        Msg::ConfigLoaded(config) => config,
-                        Msg::ConfigFailed(failed) => {
+                let discovered_config = match &app_state.setup.phase {
+                    SetupPhase::Failed => {
                         ui.add_space(6.0);
                         if ui
                             .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(colors::FG_2)).sense(egui::Sense::click()))
@@ -137,15 +137,20 @@ impl ContextSelectionApp {
                             self.result = Some(ContextSelectionResult::Back);
                             app_state.setup_view = SetupView::ConfigSource;
                         }
-                        ui.label(egui::RichText::new(failed).color(colors::FG_1));
+                        ui.label(egui::RichText::new("failed").color(colors::FG_1));
                         return;
-                        }
-                        _ => return
-                    },
-                    None => {
+
+                    }
+                    SetupPhase::ConfigLoaded =>  {
+                        if let Some(config) = &app_state.setup.config {
+                            config.clone()
+                        }else {
                         ui.add_space(6.0);
                         ui.label(egui::RichText::new("Reading kubeconfig...").color(colors::FG_1));
-                        // ctx.request_repaint();
+                            return;
+                        }
+                    }
+                    _ => {
                         return;
                     }
                 };
@@ -233,7 +238,7 @@ impl ContextSelectionApp {
                                     eprintln!("failed to write to {}, returning...", CONFIG_DIR.as_path().display());
                                     return;
                                 }
-                                app_state.do_fetch.notify_one();
+                                app_state.backend_handle.as_ref().unwrap().commands.send(BackendCommand::LoadResources);
                                 log::info!("notified..");
                                 app_state.setup_view = SetupView::Main;
 
