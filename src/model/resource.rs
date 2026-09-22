@@ -1,5 +1,4 @@
-use crate::query::convert_time;
-use crate::{error::ConvertError, get_image_generic};
+use crate::{cluster::fetch::convert_time, error::ConvertError, get_image_generic};
 use k8s_openapi::{
     api::core::v1::{NodeCondition, PodCondition},
     apimachinery::pkg::apis::meta::v1::Time,

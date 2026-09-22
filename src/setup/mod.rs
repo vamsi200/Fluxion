@@ -16,11 +16,19 @@ use project_dirs::{ProjectDirs, dir_utils::home_dir};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    query::{fetch_deployments, fetch_namespaces, fetch_nodes, fetch_pods},
     record_cmds::KubectlCommand,
-    state::{ConfigLoadType, ConfigState, Msg, ObjectType},
-    ui::ContextSelectionResult,
+    state::{Msg, ObjectType},
 };
+
+mod boot;
+mod config_source;
+mod context_selection;
+pub mod state;
+
+pub use boot::BootApp;
+pub use config_source::ConfigSourceApp;
+pub use context_selection::{ContextSelectionApp, ContextSelectionResult};
+pub use state::{BootStep, ConfigLoadType, ConfigState, SetupView};
 
 pub static PROJECT_NAME: LazyLock<String> =
     LazyLock::new(|| env!("CARGO_CRATE_NAME").to_uppercase().to_string());
@@ -83,88 +91,6 @@ pub fn construct_config(
             selected_context: Some(selected_context.to_string()),
         },
     })
-}
-
-pub async fn connect_to_cluster(
-    tx: &tokio::sync::mpsc::Sender<ConfigState>,
-) -> anyhow::Result<Cluster> {
-    log::info!("reading config..");
-    let config = get_init_config()?;
-    let clusters = config.clusters().await?;
-    let context_name = config.config.selected_context.unwrap();
-
-    let out = clusters
-        .iter()
-        .find(|&x| x.context == context_name)
-        .cloned();
-
-    if out.is_none() {
-        anyhow::bail!("failed to find context: {context_name}");
-    }
-
-    tx.send(ConfigState::ClusterFound).await?;
-
-    Ok(out.unwrap())
-}
-
-async fn fetch_and_send<F, T>(
-    fetch: F,
-    msg_sender: &tokio::sync::mpsc::Sender<Msg>,
-    object_type: impl Fn(T) -> ObjectType,
-) where
-    F: Future<Output = anyhow::Result<T>>,
-    T: std::fmt::Debug,
-{
-    let result = fetch.await.unwrap();
-    msg_sender
-        .send(Msg::ObjectLoaded(object_type(result)))
-        .await
-        .unwrap();
-}
-
-pub async fn load_resources(
-    client: Client,
-    msg_p: tokio::sync::mpsc::Sender<Msg>,
-    config_state_tx: tokio::sync::mpsc::Sender<ConfigState>,
-    producer: tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<()> {
-    tokio::task::spawn(async move {
-        config_state_tx
-            .send(ConfigState::LoadingClusterResources)
-            .await
-            .unwrap();
-        tokio::join!(
-            fetch_and_send(
-                fetch_nodes(client.clone(), &producer),
-                &msg_p,
-                ObjectType::Nodes,
-            ),
-            fetch_and_send(
-                fetch_pods(client.clone(), &producer),
-                &msg_p,
-                ObjectType::Pods,
-            ),
-            fetch_and_send(
-                fetch_deployments(client.clone(), &producer),
-                &msg_p,
-                ObjectType::Deployments,
-            ),
-            fetch_and_send(
-                fetch_namespaces(client, &producer),
-                &msg_p,
-                ObjectType::Namespaces,
-            ),
-        );
-
-        config_state_tx
-            .send(ConfigState::LoadedClusterResources)
-            .await
-            .unwrap();
-
-        println!("sent the things..");
-    });
-
-    Ok(())
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

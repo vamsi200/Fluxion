@@ -1,11 +1,11 @@
 #![allow(unused)]
-
-use std::boxed;
-
 use futures::{FutureExt, StreamExt, TryStreamExt};
 use kube::{Api, Client, ResourceExt, api::WatchParams};
 
-use crate::{impl_watch_template, model::*};
+use crate::{
+    impl_watch_template,
+    model::resource::{Deployment, Namespace, Node, Pod, ReplicaSet, ServiceAccount},
+};
 
 #[derive(Debug, Clone)]
 pub enum Resource {

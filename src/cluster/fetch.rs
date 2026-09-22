@@ -1,29 +1,103 @@
-// This file should be fetching the things and make relationships
-
 #![allow(unused)]
-use crate::record_cmds::KubectlResource::{self, *};
-use crate::state::Msg;
-use crate::{activity::ResourceKind, record_cmds::KubectlCommand};
-use crate::{
-    cluster_owner, fetch_all, fetch_all_namespaced, fetch_by_name, impl_has_spec, namespaced_owner,
-};
-use anyhow::Error;
-use chrono::{DateTime, Local, Timelike, Utc};
-use k8s_openapi::{
-    ClusterResourceScope, NamespaceResourceScope, Resource,
-    api::{core::v1::PodCondition, networking::v1::Ingress},
-    apimachinery::pkg::apis::meta::v1::{OwnerReference, Time},
-    jiff::{self, Span, Timestamp, ToSpan},
-    serde::{self, de::DeserializeOwned},
-};
-use kube::{
-    Api, Client,
-    api::{ApiResource, DynamicObject, ListParams},
-    core::Duration,
-};
-use std::ops::Deref;
 
-use crate::activity::ResourceRef;
+use k8s_openapi::{
+    ClusterResourceScope, NamespaceResourceScope,
+    apimachinery::pkg::apis::meta::v1::{OwnerReference, Time},
+    jiff::{self, Timestamp},
+};
+use kube::{Api, Client, api::ListParams};
+
+use crate::{
+    activity::{ResourceKind, ResourceRef},
+    cluster_owner, fetch_all, fetch_all_namespaced, fetch_by_name, impl_has_spec,
+    model::resource::*,
+    namespaced_owner,
+    record_cmds::KubectlCommand,
+    setup::{Cluster, ConfigState, get_init_config},
+    state::{Msg, ObjectType},
+};
+
+pub async fn connect_to_cluster(
+    tx: &tokio::sync::mpsc::Sender<ConfigState>,
+) -> anyhow::Result<Cluster> {
+    log::info!("reading config..");
+    let config = get_init_config()?;
+    let clusters = config.clusters().await?;
+    let context_name = config.config.selected_context.unwrap();
+
+    let out = clusters
+        .iter()
+        .find(|&x| x.context == context_name)
+        .cloned();
+
+    if out.is_none() {
+        anyhow::bail!("failed to find context: {context_name}");
+    }
+
+    tx.send(ConfigState::ClusterFound).await?;
+
+    Ok(out.unwrap())
+}
+
+async fn fetch_and_send<F, T>(
+    fetch: F,
+    msg_sender: &tokio::sync::mpsc::Sender<Msg>,
+    object_type: impl Fn(T) -> ObjectType,
+) where
+    F: Future<Output = anyhow::Result<T>>,
+    T: std::fmt::Debug,
+{
+    let result = fetch.await.unwrap();
+    msg_sender
+        .send(Msg::ObjectLoaded(object_type(result)))
+        .await
+        .unwrap();
+}
+
+pub async fn load_resources(
+    client: Client,
+    msg_p: tokio::sync::mpsc::Sender<Msg>,
+    config_state_tx: tokio::sync::mpsc::Sender<ConfigState>,
+    producer: tokio::sync::mpsc::Sender<KubectlCommand>,
+) -> anyhow::Result<()> {
+    tokio::task::spawn(async move {
+        config_state_tx
+            .send(ConfigState::LoadingClusterResources)
+            .await
+            .unwrap();
+        tokio::join!(
+            fetch_and_send(
+                fetch_nodes(client.clone(), &producer),
+                &msg_p,
+                ObjectType::Nodes,
+            ),
+            fetch_and_send(
+                fetch_pods(client.clone(), &producer),
+                &msg_p,
+                ObjectType::Pods,
+            ),
+            fetch_and_send(
+                fetch_deployments(client.clone(), &producer),
+                &msg_p,
+                ObjectType::Deployments,
+            ),
+            fetch_and_send(
+                fetch_namespaces(client, &producer),
+                &msg_p,
+                ObjectType::Namespaces,
+            ),
+        );
+
+        config_state_tx
+            .send(ConfigState::LoadedClusterResources)
+            .await
+            .unwrap();
+
+        println!("sent the things..");
+    });
+
+    Ok(())
+}
 
 pub trait HasSpec {
     type Spec;
@@ -99,19 +173,19 @@ impl_has_spec!(direct k8s_openapi::api::rbac::v1::ClusterRoleBinding);
 pub async fn fetch_nodes(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::Node>> {
+) -> anyhow::Result<Vec<Node>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::core::v1::Node,
-        KubectlResource::Nodes,
-        crate::model::Node
+        crate::record_cmds::KubectlResource::Nodes,
+        Node
     ))
 }
 
 type CmdSender = tokio::sync::mpsc::Sender<KubectlCommand>;
 
-fetch_by_name!(fetch_node, fetch_nodes, crate::model::Node);
+fetch_by_name!(fetch_node, fetch_nodes, Node);
 
 pub fn convert_time(time: Time) -> anyhow::Result<String> {
     let duration = Timestamp::now() - time.0;
@@ -141,35 +215,35 @@ pub fn convert_time(time: Time) -> anyhow::Result<String> {
 pub async fn fetch_namespaces(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::Namespace>> {
+) -> anyhow::Result<Vec<Namespace>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::core::v1::Namespace,
-        KubectlResource::Namespaces,
-        crate::model::Namespace
+        crate::record_cmds::KubectlResource::Namespaces,
+        Namespace
     ))
 }
 
-fetch_by_name!(fetch_namespace, fetch_namespaces, crate::model::Namespace);
+fetch_by_name!(fetch_namespace, fetch_namespaces, Namespace);
 
 pub async fn fetch_pods(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::Pod>> {
+) -> anyhow::Result<Vec<Pod>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::core::v1::Pod,
-        KubectlResource::Pods,
-        crate::model::Pod
+        crate::record_cmds::KubectlResource::Pods,
+        Pod
     ))
 }
 
 pub async fn fetch_pods_with_namespace(
     client: Client,
     namespace: &str,
-) -> anyhow::Result<Vec<crate::model::Pod>> {
+) -> anyhow::Result<Vec<Pod>> {
     //TODO: add cmd here
     let pods = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
     let list = pods.list(&ListParams::default()).await?;
@@ -177,240 +251,240 @@ pub async fn fetch_pods_with_namespace(
     Ok(list
         .into_iter()
         .map(|v| v.try_into())
-        .collect::<anyhow::Result<Vec<crate::model::Pod>, _>>()?)
+        .collect::<anyhow::Result<Vec<Pod>, _>>()?)
 }
 
 pub async fn fetch_deployments(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::Deployment>> {
+) -> anyhow::Result<Vec<Deployment>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::apps::v1::Deployment,
-        KubectlResource::Deployments,
-        crate::model::Deployment
+        crate::record_cmds::KubectlResource::Deployments,
+        Deployment
     ))
 }
 
 pub async fn fetch_statefulsets(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::StatefulSet>> {
+) -> anyhow::Result<Vec<StatefulSet>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::apps::v1::StatefulSet,
-        KubectlResource::StatefulSets,
-        crate::model::StatefulSet
+        crate::record_cmds::KubectlResource::StatefulSets,
+        StatefulSet
     ))
 }
 
 pub async fn fetch_daemonsets(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::DaemonSet>> {
+) -> anyhow::Result<Vec<DaemonSet>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::apps::v1::DaemonSet,
-        KubectlResource::DaemonSets,
-        crate::model::DaemonSet
+        crate::record_cmds::KubectlResource::DaemonSets,
+        DaemonSet
     ))
 }
 
 pub async fn fetch_cronjobs(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::CronJob>> {
+) -> anyhow::Result<Vec<CronJob>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::batch::v1::CronJob,
-        KubectlResource::CronJobs,
-        crate::model::CronJob
+        crate::record_cmds::KubectlResource::CronJobs,
+        CronJob
     ))
 }
 
 pub async fn fetch_services(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::NetworkService>> {
+) -> anyhow::Result<Vec<NetworkService>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::core::v1::Service,
-        KubectlResource::Services,
-        crate::model::NetworkService
+        crate::record_cmds::KubectlResource::Services,
+        NetworkService
     ))
 }
 
 pub async fn fetch_ingresses(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::Ingress>> {
+) -> anyhow::Result<Vec<Ingress>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::networking::v1::Ingress,
-        KubectlResource::Ingresses,
-        crate::model::Ingress
+        crate::record_cmds::KubectlResource::Ingresses,
+        Ingress
     ))
 }
 
 pub async fn fetch_network_policies(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::NetworkPolicy>> {
+) -> anyhow::Result<Vec<NetworkPolicy>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::networking::v1::NetworkPolicy,
-        KubectlResource::NetworkPolicies,
-        crate::model::NetworkPolicy
+        crate::record_cmds::KubectlResource::NetworkPolicies,
+        NetworkPolicy
     ))
 }
 
 pub async fn fetch_config_maps(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::ConfigMap>> {
+) -> anyhow::Result<Vec<ConfigMap>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::core::v1::ConfigMap,
-        KubectlResource::ConfigMaps,
-        crate::model::ConfigMap
+        crate::record_cmds::KubectlResource::ConfigMaps,
+        ConfigMap
     ))
 }
 
 pub async fn fetch_secrets(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::Secret>> {
+) -> anyhow::Result<Vec<Secret>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::core::v1::Secret,
-        KubectlResource::Secrets,
-        crate::model::Secret
+        crate::record_cmds::KubectlResource::Secrets,
+        Secret
     ))
 }
 
 pub async fn fetch_service_accounts(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::ServiceAccount>> {
+) -> anyhow::Result<Vec<ServiceAccount>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::core::v1::ServiceAccount,
-        KubectlResource::ServiceAccounts,
-        crate::model::ServiceAccount
+        crate::record_cmds::KubectlResource::ServiceAccounts,
+        ServiceAccount
     ))
 }
 
 pub async fn fetch_persistent_volumes(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::PersistentVolume>> {
+) -> anyhow::Result<Vec<PersistentVolume>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::core::v1::PersistentVolume,
-        KubectlResource::PersistentVolumes,
-        crate::model::PersistentVolume
+        crate::record_cmds::KubectlResource::PersistentVolumes,
+        PersistentVolume
     ))
 }
 
 pub async fn fetch_persistent_volume_claims(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::PersistentVolumeClaim>> {
+) -> anyhow::Result<Vec<PersistentVolumeClaim>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::core::v1::PersistentVolumeClaim,
-        KubectlResource::PersistentVolumeClaims,
-        crate::model::PersistentVolumeClaim
+        crate::record_cmds::KubectlResource::PersistentVolumeClaims,
+        PersistentVolumeClaim
     ))
 }
 
 pub async fn fetch_storage_classes(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::StorageClass>> {
+) -> anyhow::Result<Vec<StorageClass>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::storage::v1::StorageClass,
-        KubectlResource::StorageClasses,
-        crate::model::StorageClass
+        crate::record_cmds::KubectlResource::StorageClasses,
+        StorageClass
     ))
 }
 
 pub async fn fetch_roles(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::Role>> {
+) -> anyhow::Result<Vec<Role>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::rbac::v1::Role,
-        KubectlResource::Roles,
-        crate::model::Role
+        crate::record_cmds::KubectlResource::Roles,
+        Role
     ))
 }
 
 pub async fn fetch_role_bindings(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::RoleBinding>> {
+) -> anyhow::Result<Vec<RoleBinding>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::rbac::v1::RoleBinding,
-        KubectlResource::RoleBindings,
-        crate::model::RoleBinding
+        crate::record_cmds::KubectlResource::RoleBindings,
+        RoleBinding
     ))
 }
 
 pub async fn fetch_cluster_roles(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::ClusterRole>> {
+) -> anyhow::Result<Vec<ClusterRole>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::rbac::v1::ClusterRole,
-        KubectlResource::ClusterRoles,
-        crate::model::ClusterRole
+        crate::record_cmds::KubectlResource::ClusterRoles,
+        ClusterRole
     ))
 }
 
 pub async fn fetch_cluster_role_bindings(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::ClusterRoleBinding>> {
+) -> anyhow::Result<Vec<ClusterRoleBinding>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::rbac::v1::ClusterRoleBinding,
-        KubectlResource::ClusterRoleBindings,
-        crate::model::ClusterRoleBinding
+        crate::record_cmds::KubectlResource::ClusterRoleBindings,
+        ClusterRoleBinding
     ))
 }
 
 pub async fn fetch_replicasets(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<crate::model::ReplicaSet>> {
+) -> anyhow::Result<Vec<ReplicaSet>> {
     Ok(fetch_all!(
         client,
         sender,
         k8s_openapi::api::apps::v1::ReplicaSet,
-        KubectlResource::ReplicaSets,
-        crate::model::ReplicaSet
+        crate::record_cmds::KubectlResource::ReplicaSets,
+        ReplicaSet
     ))
 }
 
@@ -663,7 +737,7 @@ pub async fn fetch_namespace_relaionships(
     let replica_sets = fetch_all_namespaced!(
         client,
         k8s_openapi::api::apps::v1::ReplicaSet,
-        crate::model::ReplicaSet,
+        ReplicaSet,
         namespace
     );
 

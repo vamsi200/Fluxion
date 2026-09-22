@@ -1,0 +1,251 @@
+use std::time::{Duration, Instant};
+
+use egui::{RichText, Ui};
+use tokio::sync::mpsc::error::TryRecvError;
+
+use crate::{
+    setup::{
+        CONFIG_DIR, Config, ConfigLoadType, ConfigState, DiscoveredConfig, InitConfig, SetupView,
+        construct_config, get_init_config, state::SelectedLogType, write_init_config,
+    },
+    state::Msg,
+    ui::{AppState, Button, colors},
+};
+
+#[derive(Debug, Clone)]
+pub enum ContextSelectionResult {
+    Continue { context_index: usize },
+    Back,
+}
+
+pub struct ContextSelectionApp {
+    selected: usize,
+    result: Option<ContextSelectionResult>,
+}
+
+impl ContextSelectionApp {
+    pub fn new() -> Self {
+        Self {
+            selected: 0,
+            result: None,
+        }
+    }
+
+    fn machine_path(config: &DiscoveredConfig) -> String {
+        if config.init.config_paths.is_empty() {
+            "~/.kube/config".to_string()
+        } else {
+            config.init.config_paths.join(", ")
+        }
+    }
+
+    fn pill(
+        ui: &mut egui::Ui,
+        text: &str,
+        fg: egui::Color32,
+        bg: egui::Color32,
+        border: egui::Color32,
+    ) {
+        egui::Frame::NONE
+            .fill(bg)
+            .stroke(egui::Stroke::new(1.0, border))
+            .inner_margin(egui::Margin::symmetric(7, 1))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new(text)
+                        .monospace()
+                        .size(10.5)
+                        .strong()
+                        .color(fg),
+                );
+            });
+    }
+
+    fn context_row(&mut self, ui: &mut egui::Ui, config: &InitConfig, index: usize) {
+        let selected = self.selected == index;
+        let name = &config.context_names[index];
+        let version = config.versions.get(index).cloned().unwrap_or_default();
+
+        egui::Frame::NONE
+            .fill(if selected { colors::BG_1 } else { colors::BG })
+            .stroke(egui::Stroke::new(1.0, colors::LINE))
+            .inner_margin(egui::Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                let row_resp = ui.horizontal(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(2.0, 26.0), egui::Sense::hover());
+                    if selected {
+                        ui.painter().rect_filled(rect, 0.0, colors::ACCENT);
+                    }
+                    ui.add_space(12.0);
+
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new(name).monospace().color(if selected {
+                            colors::FG
+                        } else {
+                            colors::FG_1
+                        }));
+                        ui.label(
+                            egui::RichText::new(format!("Kubernetes {version}"))
+                                .monospace()
+                                .size(11.0)
+                                .color(colors::FG_3),
+                        );
+                    });
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if selected {
+                            Self::pill(
+                                ui,
+                                "selected",
+                                colors::GREEN,
+                                colors::GREEN_BG,
+                                egui::Color32::from_rgb(0x34, 0x46, 0x2f),
+                            );
+                        }
+                    });
+                });
+
+                if ui
+                    .interact(
+                        row_resp.response.rect,
+                        ui.id().with(("ctx-row", index)),
+                        egui::Sense::click(),
+                    )
+                    .clicked()
+                {
+                    self.selected = index;
+                }
+            });
+    }
+
+    pub fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(colors::BG).inner_margin(egui::Margin::symmetric(60, 40)))
+            .show(ctx, |ui| {
+
+                let discovered_config = match &app_state.msg
+                {
+                    Some(msg) => match msg {
+                        Msg::ConfigLoaded(config) => config,
+                        Msg::ConfigFailed(failed) => {
+                        ui.add_space(6.0);
+                        if ui
+                            .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(colors::FG_2)).sense(egui::Sense::click()))
+                            .clicked()
+                        {
+                            self.result = Some(ContextSelectionResult::Back);
+                            app_state.setup_view = SetupView::ConfigSource;
+                        }
+                        ui.label(egui::RichText::new(failed).color(colors::FG_1));
+                        return;
+                        }
+                        _ => return
+                    },
+                    None => {
+                        ui.add_space(6.0);
+                        ui.label(egui::RichText::new("Reading kubeconfig...").color(colors::FG_1));
+                        // ctx.request_repaint();
+                        return;
+                    }
+                };
+
+                // brand
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("◆").color(colors::ACCENT));
+                    ui.label(egui::RichText::new("fluxion").strong().color(colors::FG));
+                });
+                ui.add_space(14.0);
+
+                // back link
+                if ui
+                    .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(colors::FG_2)).sense(egui::Sense::click()))
+                    .clicked()
+                {
+                    self.result = Some(ContextSelectionResult::Back);
+                    app_state.setup_view = SetupView::ConfigSource;
+                }
+                ui.add_space(14.0);
+
+                // intro
+                ui.label(egui::RichText::new("Start exploring").size(20.0).strong().color(colors::FG));
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Fluxion read the kubeconfig below. Nothing is registered or connected to a Fluxion server.",
+                    )
+                    .color(colors::FG_1),
+                );
+                ui.add_space(20.0);
+
+                // machine card
+                egui::Frame::NONE
+                    .fill(colors::BG_1)
+                    .stroke(egui::Stroke::new(1.0, colors::LINE))
+                    .inner_margin(egui::Margin::symmetric(16, 12))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            egui::Frame::NONE
+                                .stroke(egui::Stroke::new(1.0, colors::LINE_2))
+                                .inner_margin(egui::Margin::symmetric(6, 4))
+                                .show(ui, |ui| {
+                                    ui.label(egui::RichText::new("▣").monospace().color(colors::FG_2));
+                                });
+                            ui.add_space(12.0);
+
+                            ui.vertical(|ui| {
+                                ui.label(egui::RichText::new("This machine").color(colors::FG));
+                                ui.label(egui::RichText::new(Self::machine_path(&discovered_config)).monospace().size(11.0).color(colors::FG_3));
+                            });
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                Self::pill(ui, "local", colors::FG_2, colors::BG_1, colors::LINE_2);
+                            });
+                        });
+                    });
+
+                ui.add_space(20.0);
+
+                // contexts
+                ui.label(egui::RichText::new("CONTEXTS").size(10.0).color(colors::FG_3));
+                ui.add_space(6.0);
+
+                for i in 0..discovered_config.init.context_names.len() {
+                    self.context_row(ui, &discovered_config.init, i);
+                }
+
+                ui.add_space(20.0);
+
+                // footer
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("{} contexts found", discovered_config.init.context_names.len()))
+                            .monospace()
+                            .size(11.0)
+                            .color(colors::FG_2),
+                    );
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(Button::new("Continue")).clicked(){
+                            if let Ok(config) = construct_config(discovered_config.clone(), discovered_config.init.context_names.get(self.selected).unwrap()) {
+                                log::info!("writing config..");
+                                if write_init_config(&config).is_err() {
+                                    eprintln!("failed to write to {}, returning...", CONFIG_DIR.as_path().display());
+                                    return;
+                                }
+                                app_state.do_fetch.notify_one();
+                                log::info!("notified..");
+                                app_state.setup_view = SetupView::Main;
+
+                            } else {
+                                eprintln!("Failed to construct config, returning...");
+                                return;
+                            }
+
+                            // ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    });
+                });
+            });
+    }
+}
