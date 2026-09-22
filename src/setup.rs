@@ -160,7 +160,8 @@ pub async fn load_resources(
             .send(ConfigState::LoadedClusterResources)
             .await
             .unwrap();
-        println!("sent the thinigs..");
+
+        println!("sent the things..");
     });
 
     Ok(())

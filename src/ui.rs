@@ -13,7 +13,8 @@ use egui_extras::{Column, TableBuilder};
 use tokio::sync::{Notify, mpsc::error::TryRecvError};
 
 use crate::{
-    model::{ConfigMap, Deployment, Namespace, Node, Pod, Secret, ServiceAccount},
+    model::{ConfigMap, Deployment, Namespace, Node, NodeStatus, Pod, Secret, ServiceAccount},
+    query::convert_time,
     setup::{
         CONFIG_DIR, Config, DiscoveredConfig, InitConfig, build_init_config, connect_to_cluster,
         construct_config, get_init_config, get_kube_contexts, load_resources, write_init_config,
@@ -116,7 +117,6 @@ impl GroupOpen {
 
 fn group(
     ui: &mut egui::Ui,
-    t: &Theme,
     open: &mut bool,
     label: &str,
     add_contents: impl FnOnce(&mut egui::Ui),
@@ -124,61 +124,66 @@ fn group(
     ui.add_space(6.0);
 
     let arrow = if *open { "▼" } else { "▶" };
-    let label_resp = ui
+    let resp = ui
         .horizontal(|ui| {
             ui.add_space(6.0);
-            let resp = ui.add(
+            ui.add(
                 egui::Label::new(
-                    RichText::new(format!("{arrow}  {label}"))
-                        .color(t.group_label)
-                        .size(11.0)
-                        .strong(),
+                    RichText::new(format!("{arrow} {}", label.to_uppercase()))
+                        .monospace()
+                        .color(colors::FG_3)
+                        .size(10.0),
                 )
                 .sense(Sense::click())
                 .selectable(false),
-            );
-            if resp.clicked() {
-                *open = !*open;
-            }
+            )
         })
-        .response;
+        .inner;
+
+    if resp.clicked() {
+        *open = !*open;
+    }
 
     if *open {
         ui.indent(label, |ui| {
             add_contents(ui);
         });
     }
-    let _ = label_resp;
 }
 
-pub fn sidebar(ui: &mut egui::Ui, state: &mut AppState, open: &mut GroupOpen, t: &Theme) {
+pub fn sidebar(ui: &mut egui::Ui, state: &mut AppState, open: &mut GroupOpen) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
             ui.spacing_mut().indent = 14.0;
 
-            group(ui, t, &mut open.nodes, "Nodes", |ui| {
-                let ns_active = state.view_state.view == View::Nodes;
-                if let Some(nodes) = &state.data.node_data {
-                    for n in nodes {
-                        let act = if let Some(name) = state.view_state.selected_node.as_ref() {
-                            &n.name == name && ns_active
-                        } else {
-                            false
-                        };
+            let nodes_active = state.view_state.view == View::Nodes;
+            let resp = ui
+                .horizontal(|ui| {
+                    ui.add_space(12.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("NODES")
+                                .monospace()
+                                .color(if nodes_active {
+                                    colors::FG
+                                } else {
+                                    colors::FG_3
+                                })
+                                .size(10.0),
+                        )
+                        .sense(Sense::click())
+                        .selectable(false),
+                    )
+                })
+                .inner;
 
-                        let name = n.name.clone();
+            if resp.clicked() {
+                state.view_state.view = View::Nodes;
+            }
 
-                        item(ui, t, "📁", &name, None, act, || {
-                            state.view_state.selected_node = Some(name.clone());
-                            state.view_state.view = View::Nodes;
-                        });
-                    }
-                }
-            });
-
-            group(ui, t, &mut open.namespaces, "Namespaces", |ui| {
+            group(ui, &mut open.namespaces, "Namespaces", |ui| {
                 let ns_active = state.view_state.view == View::Namespaces;
                 if let Some(namespaces) = &state.data.namespace_data {
                     for n in namespaces {
@@ -190,8 +195,7 @@ pub fn sidebar(ui: &mut egui::Ui, state: &mut AppState, open: &mut GroupOpen, t:
 
                         let name = n.name.clone();
 
-                        item(ui, t, "📁", &name, None, act, || {
-                            println!("clicked..");
+                        item(ui, "▪", &name, None, act, || {
                             state.view_state.selected_namespace = Some(name.clone());
                             state.view_state.view = View::Namespaces;
                         });
@@ -203,28 +207,23 @@ pub fn sidebar(ui: &mut egui::Ui, state: &mut AppState, open: &mut GroupOpen, t:
 
 fn item(
     ui: &mut egui::Ui,
-    t: &Theme,
     icon: &str,
     label: &str,
     badge: Option<usize>,
     active: bool,
     on_click: impl FnOnce(),
 ) {
-    let bg = if active {
-        t.item_active
-    } else {
-        Color32::TRANSPARENT
-    };
-    let fg = if active { t.active_fg } else { t.item_fg };
+    let fg = if active { colors::FG } else { colors::FG_1 };
 
     let desired = Vec2::new(ui.available_width(), 26.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
 
-    if resp.hovered() && !active {
-        ui.painter().rect_filled(rect, 4.0, t.item_hover);
-    }
     if active {
-        ui.painter().rect_filled(rect, 4.0, bg);
+        ui.painter().rect_filled(rect, 0, colors::BG_1);
+        let rail = egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height()));
+        ui.painter().rect_filled(rail, 0, colors::ACCENT);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 0, colors::BG_1);
     }
 
     // icon
@@ -233,8 +232,8 @@ fn item(
         icon_pos,
         egui::Align2::CENTER_CENTER,
         icon,
-        egui::FontId::proportional(13.0),
-        if active { t.active_fg } else { t.ico },
+        egui::FontId::monospace(11.0),
+        if active { colors::ACCENT } else { colors::FG_3 },
     );
 
     // label
@@ -243,24 +242,33 @@ fn item(
         text_pos,
         egui::Align2::LEFT_CENTER,
         label,
-        egui::FontId::proportional(13.0),
+        egui::FontId::monospace(12.5),
         fg,
     );
 
-    // badge
     if let Some(n) = badge {
         let txt = n.to_string();
+        let badge_size = Vec2::new(26.0, 16.0);
         let badge_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - 34.0, rect.center().y - 9.0),
-            Vec2::new(28.0, 18.0),
+            egui::pos2(
+                rect.right() - badge_size.x - 8.0,
+                rect.center().y - badge_size.y / 2.0,
+            ),
+            badge_size,
         );
-        ui.painter().rect_filled(badge_rect, 9.0, t.badge_bg);
+        ui.painter().rect_filled(badge_rect, 2, colors::BG_1);
+        ui.painter().rect_stroke(
+            badge_rect,
+            2,
+            egui::Stroke::new(1.0, colors::LINE_2),
+            egui::StrokeKind::Inside,
+        );
         ui.painter().text(
             badge_rect.center(),
             egui::Align2::CENTER_CENTER,
             txt,
-            egui::FontId::proportional(11.0),
-            t.badge_fg,
+            egui::FontId::monospace(10.0),
+            colors::FG_2,
         );
     }
 
@@ -829,7 +837,7 @@ impl ContextSelectionApp {
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Continue").clicked() {
+                        if ui.add(Button::new("Continue")).clicked(){
                             if let Ok(config) = construct_config(discovered_config.clone(), discovered_config.init.context_names.get(self.selected).unwrap()) {
                                 log::info!("writing config..");
                                 if write_init_config(&config).is_err() {
@@ -1539,6 +1547,233 @@ impl BootApp {
     }
 }
 
+const PAD: f32 = 14.0;
+const NAME_W: f32 = 190.0;
+const STATUS_W: f32 = 80.0;
+const ROLES_W: f32 = 150.0;
+const VERSION_W: f32 = 90.0;
+const CPU_W: f32 = 50.0;
+const MEM_W: f32 = 70.0;
+
+struct NodeRow<'a> {
+    name: &'a str,
+    status: &'a str,
+    roles: &'a [String],
+    version: &'a str,
+    cpu: &'a str,
+    memory: &'a str,
+    age: &'a str,
+}
+
+fn pill(
+    ui: &mut egui::Ui,
+    pos: egui::Pos2,
+    text: &str,
+    fg: egui::Color32,
+    bg: egui::Color32,
+    border: egui::Color32,
+) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), egui::FontId::monospace(10.5), fg);
+    let size = galley.size() + Vec2::new(14.0, 4.0);
+    let rect = egui::Rect::from_min_size(pos, size);
+
+    ui.painter().rect_filled(rect, 2, bg);
+    ui.painter().rect_stroke(
+        rect,
+        2,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        text,
+        egui::FontId::monospace(10.5),
+        fg,
+    );
+}
+
+fn header_row(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 24.0), Sense::hover());
+    ui.painter().rect_filled(rect, 0, colors::BG_1);
+    ui.painter().line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        egui::Stroke::new(1.0, colors::LINE_2),
+    );
+
+    let cols: [(&str, f32); 7] = [
+        ("NAME", 0.0),
+        ("STATUS", NAME_W),
+        ("ROLES", NAME_W + STATUS_W),
+        ("VERSION", NAME_W + STATUS_W + ROLES_W),
+        ("CPU", NAME_W + STATUS_W + ROLES_W + VERSION_W),
+        ("MEMORY", NAME_W + STATUS_W + ROLES_W + VERSION_W + CPU_W),
+        (
+            "AGE",
+            NAME_W + STATUS_W + ROLES_W + VERSION_W + CPU_W + MEM_W,
+        ),
+    ];
+
+    for (label, x_off) in cols {
+        ui.painter().text(
+            rect.left_center() + Vec2::new(PAD + x_off, 0.0),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::monospace(10.0),
+            colors::FG_3,
+        );
+    }
+}
+
+fn data_row(ui: &mut egui::Ui, row: &NodeRow, selected: bool, on_click: impl FnOnce()) {
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
+
+    if selected {
+        ui.painter().rect_filled(rect, 0, colors::BG_1);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 0, colors::BG_1);
+    }
+    ui.painter().line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        egui::Stroke::new(1.0, colors::LINE),
+    );
+
+    let y = rect.left_center();
+    let text = |ui: &mut egui::Ui, s: &str, x_off: f32, color: egui::Color32| {
+        ui.painter().text(
+            y + Vec2::new(PAD + x_off, 0.0),
+            egui::Align2::LEFT_CENTER,
+            s,
+            egui::FontId::monospace(12.0),
+            color,
+        );
+    };
+
+    text(ui, row.name, 0.0, colors::FG);
+
+    let (status_fg, status_bg, status_border) = if row.status == "Ready" {
+        (
+            colors::GREEN,
+            colors::GREEN_BG,
+            egui::Color32::from_rgb(0x34, 0x46, 0x2f),
+        )
+    } else {
+        (
+            colors::RED,
+            colors::RED, // change this
+            egui::Color32::from_rgb(0x4a, 0x2c, 0x28),
+        )
+    };
+    pill(
+        ui,
+        y + Vec2::new(PAD + NAME_W, -9.0),
+        row.status,
+        status_fg,
+        status_bg,
+        status_border,
+    );
+
+    text(ui, &row.roles.join(", "), NAME_W + STATUS_W, colors::FG_1);
+    text(ui, row.version, NAME_W + STATUS_W + ROLES_W, colors::FG_1);
+    text(
+        ui,
+        &row.cpu.to_string(),
+        NAME_W + STATUS_W + ROLES_W + VERSION_W,
+        colors::FG_1,
+    );
+    text(
+        ui,
+        row.memory,
+        NAME_W + STATUS_W + ROLES_W + VERSION_W + CPU_W,
+        colors::FG_1,
+    );
+    text(
+        ui,
+        row.age,
+        NAME_W + STATUS_W + ROLES_W + VERSION_W + CPU_W + MEM_W,
+        colors::FG_3,
+    );
+
+    if resp.clicked() {
+        on_click();
+    }
+}
+
+pub fn nodes_collection(ui: &mut egui::Ui, state: &mut AppState) {
+    let nodes = state.data.node_data.clone().unwrap_or_default();
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Nodes")
+                .monospace()
+                .size(15.0)
+                .strong()
+                .color(colors::FG),
+        );
+        ui.add_space(10.0);
+        let scope_pos = ui.cursor().left_top();
+        pill(
+            ui,
+            scope_pos,
+            "all namespaces",
+            colors::FG_2,
+            colors::BG_1,
+            colors::LINE_2,
+        );
+        ui.add_space(120.0);
+    });
+
+    ui.add_space(10.0);
+
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new(format!("{} objects", nodes.len()))
+                .monospace()
+                .size(11.0)
+                .color(colors::FG_1),
+        );
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(
+                RichText::new("click any row to investigate")
+                    .monospace()
+                    .size(11.0)
+                    .color(colors::FG_3),
+            );
+        });
+    });
+
+    ui.add_space(10.0);
+
+    header_row(ui);
+
+    for n in nodes {
+        let row = NodeRow {
+            name: &n.name,
+            status: n.status.as_ref(),
+            roles: &n.roles.unwrap_or_default(),
+            version: &n.version.unwrap_or_default(),
+            cpu: &n.cpu.unwrap_or_default(),
+            memory: &n.memory.unwrap_or_default(),
+            age: &n
+                .creation_time
+                .map(convert_time)
+                .transpose()
+                .unwrap()
+                .unwrap(),
+        };
+
+        let selected = state.view_state.selected_node.as_deref() == Some(n.name.as_str());
+
+        data_row(ui, &row, selected, || {
+            state.view_state.selected_node = Some(n.name.clone());
+            // TODO: switch state.view_state.view
+        });
+    }
+}
+
 pub struct App {
     pub state: AppState,
     pub open: GroupOpen,
@@ -1654,23 +1889,34 @@ impl App {
                 }
                 SetupView::Main => {
                     egui::containers::panel::Panel::left("left")
+                        .frame(egui::Frame::NONE.fill(colors::BG))
                         .resizable(true)
                         .default_size(240.0)
                         .show(ctx, |ui| {
-                            sidebar(ui, &mut self.state, &mut self.open, &self.theme);
+                            sidebar(ui, &mut self.state, &mut self.open);
                         });
 
-                    let central_panel = egui::containers::panel::CentralPanel::default();
+                    let central_panel = egui::containers::panel::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(colors::BG));
 
-                    if self.state.view_state.selected_node.is_some() {
+                    if self.state.view_state.view == View::Nodes {
                         central_panel.show(ctx, |ui| {
-                            if let Some(nodes) = &self.state.data.node_data {
-                                for node in nodes {
-                                    node_overview(ui, node, &OvTheme::default());
-                                }
-                            }
+                            nodes_collection(ui, &mut self.state);
+                            // if let Some(nodes) = &self.state.data.node_data {
+                            //     for node in nodes {
+                            //         node_overview(ui, node, &OvTheme::default());
+                            //     }
                         });
                     }
+                    // if self.state.view_state.selected_namespace.is_some() {
+                    //     central_panel.show(ctx, |ui| {
+                    //         if let Some(namespaces) = &self.state.data.namespace_data {
+                    //             for namespace in namespaces {
+                    //                 namespace_view(ui, namespace, &OvTheme::default());
+                    //             }
+                    //         }
+                    //     });
+                    // }
                 }
                 _ => ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             }

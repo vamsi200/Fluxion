@@ -150,8 +150,18 @@ pub enum NodeStatus {
     Unknown,
 }
 
+impl AsRef<str> for NodeStatus {
+    fn as_ref(&self) -> &str {
+        match self {
+            NodeStatus::NotReady => "NotReady",
+            NodeStatus::Ready => "Ready",
+            _ => "Unknown",
+        }
+    }
+}
+
 impl NodeStatus {
-    fn try_convert(value: &str) -> Self {
+    pub fn try_convert(value: &str) -> Self {
         match value {
             "Ready" => NodeStatus::Ready,
             "NotReady" => NodeStatus::NotReady,
