@@ -17,12 +17,13 @@ enum LineState {
     Pending,
     Ok,
     Fail,
+    NotFound,
 }
 
 #[derive(Clone, Copy, PartialEq)]
 enum BootStep {
     Kubeconfig,
-    Cluster,
+    Context,
     Resources,
     Done,
 }
@@ -32,7 +33,8 @@ pub struct BootApp {
     step_rendered: bool,
 
     kubeconfig_state: LineState,
-    cluster_state: LineState,
+    context_state: LineState,
+    pending_source_change: bool,
     resources_state: LineState,
 
     config: Option<Config>,
@@ -48,7 +50,8 @@ impl BootApp {
             step: BootStep::Kubeconfig,
             step_rendered: false,
             kubeconfig_state: LineState::Pending,
-            cluster_state: LineState::Pending,
+            context_state: LineState::Pending,
+            pending_source_change: false,
             resources_state: LineState::Pending,
             config: None,
             done_at: None,
@@ -66,11 +69,13 @@ impl BootApp {
                     ("Loading kubeconfig", colors::FG_1, false)
                 }
             }
-            BootStep::Cluster => {
-                if self.cluster_state == LineState::Fail {
-                    ("Failed to connect to cluster", colors::RED, true)
+            BootStep::Context => {
+                if self.context_state == LineState::Fail {
+                    ("Failed to connect to context", colors::RED, true)
+                } else if self.context_state == LineState::NotFound {
+                    ("Context not found", colors::RED, true)
                 } else {
-                    ("Connecting to cluster", colors::FG_1, false)
+                    ("Connecting to context", colors::FG_1, false)
                 }
             }
             BootStep::Resources => {
@@ -87,7 +92,7 @@ impl BootApp {
     fn progress(&self) -> f32 {
         let completed = [
             self.kubeconfig_state == LineState::Ok,
-            self.cluster_state == LineState::Ok,
+            self.context_state == LineState::Ok,
             self.resources_state == LineState::Ok,
         ]
         .into_iter()
@@ -99,6 +104,9 @@ impl BootApp {
 
     pub fn update(&mut self, ctx: &mut egui::Ui, app_state: &mut AppState) {
         let mut configure_clicked = false;
+        let mut confirm_source_change = false;
+        let mut retry_clicked = false;
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
@@ -167,25 +175,51 @@ impl BootApp {
                         ui.add_space(10.0);
 
                         let bar_h = 4.0;
-
                         let (bar_rect, _) = ui.allocate_exact_size(
                             egui::vec2(content_w, bar_h),
                             egui::Sense::hover(),
                         );
-
                         ui.painter().rect_filled(bar_rect, 2.0, colors::BG_1);
 
                         let fill_w = bar_rect.width() * progress;
-
                         if fill_w > 0.0 {
                             let fill_rect =
                                 egui::Rect::from_min_size(bar_rect.min, egui::vec2(fill_w, bar_h));
-
                             ui.painter().rect_filled(
                                 fill_rect,
                                 2.0,
                                 if failed { colors::RED } else { colors::FG },
                             );
+                        }
+
+                        if self.pending_source_change {
+                            ui.add_space(16.0);
+
+                            ui.label(
+                                RichText::new("Couldn't connect to this cluster.")
+                                    .size(12.5)
+                                    .color(colors::FG_1),
+                            );
+
+                            ui.add_space(10.0);
+
+                            ui.horizontal(|ui| {
+                                let offset = ((content_w - 200.0) / 2.0).max(0.0);
+                                ui.add_space(offset);
+
+                                if ui
+                                    .add_sized([110.0, 30.0], Button::new("Change source"))
+                                    .clicked()
+                                {
+                                    confirm_source_change = true;
+                                }
+
+                                ui.add_space(8.0);
+
+                                if ui.add_sized([80.0, 30.0], Button::new("Retry")).clicked() {
+                                    retry_clicked = true;
+                                }
+                            });
                         }
                     }
                 });
@@ -193,6 +227,17 @@ impl BootApp {
 
         if configure_clicked {
             app_state.setup_view = SetupView::ConfigSource;
+        }
+
+        if confirm_source_change {
+            self.pending_source_change = false;
+            app_state.setup_view = SetupView::ConfigSource;
+        }
+
+        if retry_clicked {
+            self.pending_source_change = false;
+            self.context_state = LineState::Pending;
+            self.step_rendered = false;
         }
 
         match self.step {
@@ -205,7 +250,7 @@ impl BootApp {
                         Ok(config) => {
                             self.kubeconfig_state = LineState::Ok;
                             self.config = Some(config);
-                            self.step = BootStep::Cluster;
+                            self.step = BootStep::Context;
                             self.step_rendered = false;
                         }
                         Err(_e) => {
@@ -215,7 +260,7 @@ impl BootApp {
                 }
             }
 
-            BootStep::Cluster => {
+            BootStep::Context => {
                 if !self.step_rendered {
                     self.step_rendered = true;
                     app_state
@@ -224,7 +269,6 @@ impl BootApp {
                         .unwrap()
                         .commands
                         .try_send(BackendCommand::ConnectCluster);
-
                     ctx.request_repaint();
                 } else {
                     let _config = self
@@ -233,13 +277,27 @@ impl BootApp {
                         .expect("kubeconfig step must succeed first");
 
                     match app_state.setup.phase {
-                        SetupPhase::ClusterConnected => {
-                            self.cluster_state = LineState::Ok;
+                        SetupPhase::ContextConnected => {
+                            self.context_state = LineState::Ok;
                             self.step = BootStep::Resources;
                             self.step_rendered = false;
                         }
-                        SetupPhase::Failed => {
-                            self.cluster_state = LineState::Fail;
+                        SetupPhase::ConnectionFailed => {
+                            if !self.pending_source_change {
+                                self.context_state = LineState::Fail;
+                                self.pending_source_change = true;
+                                log::info!(
+                                    "connection failed, awaiting confirmation to change source"
+                                );
+                            }
+                        }
+                        SetupPhase::ContextNotFound => {
+                            self.context_state = LineState::Fail;
+                        }
+                        SetupPhase::ConfigLoading => {
+                            self.context_state = LineState::Pending;
+                            ctx.request_repaint();
+                            return;
                         }
                         _ => {
                             ctx.request_repaint();
@@ -272,8 +330,11 @@ impl BootApp {
                             self.step = BootStep::Done;
                             self.done_at = Some(Instant::now());
                         }
-                        SetupPhase::Failed => {
+                        SetupPhase::ResourcesFailed => {
                             self.resources_state = LineState::Fail;
+                        }
+                        SetupPhase::ResourcesLoading => {
+                            self.resources_state = LineState::Pending;
                         }
                         _ => {
                             ctx.request_repaint();

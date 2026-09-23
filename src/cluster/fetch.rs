@@ -20,7 +20,6 @@ use crate::{
 pub async fn connect_to_cluster(
     tx: &tokio::sync::mpsc::Sender<AppEvent>,
 ) -> anyhow::Result<Cluster> {
-    tx.send(AppEvent::ClusterConnected).await?;
     let config = get_init_config()?;
     let clusters = config.clusters().await?;
     let context_name = config.config.selected_context.unwrap();
@@ -32,6 +31,23 @@ pub async fn connect_to_cluster(
 
     if out.is_none() {
         anyhow::bail!("failed to find context");
+        tx.send(AppEvent::ContextNotFound).await?;
+    }
+
+    if out
+        .as_ref()
+        .unwrap()
+        .client
+        .apiserver_version()
+        .await
+        .is_ok()
+    {
+        tx.send(AppEvent::ContextConnected).await?;
+    } else {
+        tx.send(AppEvent::ContextConnectionFailed(format!(
+            "Failed to connect to context: {context_name}"
+        )))
+        .await?;
     }
 
     Ok(out.unwrap())
@@ -41,15 +57,16 @@ async fn fetch_and_send<F, T>(
     fetch: F,
     msg_sender: &tokio::sync::mpsc::Sender<AppEvent>,
     object_type: impl Fn(T) -> ObjectType,
-) where
+) -> anyhow::Result<()>
+where
     F: Future<Output = anyhow::Result<T>>,
     T: std::fmt::Debug,
 {
-    let result = fetch.await.unwrap();
+    let result = fetch.await?;
     msg_sender
         .send(AppEvent::ObjectLoaded(object_type(result)))
-        .await
-        .unwrap();
+        .await?;
+    Ok(())
 }
 
 pub fn load_resources(
@@ -58,7 +75,7 @@ pub fn load_resources(
     producer: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) -> anyhow::Result<()> {
     tokio::task::spawn(async move {
-        tokio::join!(
+        let (nodes, pods, deployments, namespaces) = tokio::join!(
             fetch_and_send(
                 fetch_nodes(client.clone(), &producer),
                 &tx,
@@ -77,9 +94,42 @@ pub fn load_resources(
             ),
         );
 
-        tx.send(AppEvent::ResourcesLoaded).await.unwrap();
+        if let Err(e) = nodes {
+            tx.send(AppEvent::ResourcesFailed(String::from(
+                "Failed to load nodes",
+            )))
+            .await
+            .unwrap();
+            eprintln!("Failed to load nodes: {e}");
+        }
 
-        println!("sent the things..");
+        if let Err(e) = pods {
+            tx.send(AppEvent::ResourcesFailed(String::from(
+                "Failed to load pods",
+            )))
+            .await
+            .unwrap();
+            eprintln!("Failed to load pods: {e}");
+        }
+
+        if let Err(e) = deployments {
+            tx.send(AppEvent::ResourcesFailed(String::from(
+                "Failed to load deployments",
+            )))
+            .await
+            .unwrap();
+            eprintln!("Failed to load deployments: {e}");
+        }
+
+        if let Err(e) = namespaces {
+            tx.send(AppEvent::ResourcesFailed(String::from(
+                "Failed to load namespaces",
+            )))
+            .await
+            .unwrap();
+
+            eprintln!("Failed to load namespaces: {e}");
+        }
     });
 
     Ok(())

@@ -13,6 +13,7 @@ use crate::{
     },
     ui::{nodes::nodes_collection, *},
 };
+use log::info;
 use std::sync::Arc;
 use tokio::sync::{
     Notify,
@@ -56,7 +57,11 @@ impl App {
             }
             AppEvent::ConfigFailed(err) => {
                 self.state.setup.error = err;
-                self.state.setup.phase = super::state::SetupPhase::Failed;
+                self.state.setup.phase = super::state::SetupPhase::ConfigFailed;
+            }
+            AppEvent::ContextConnectionFailed(err) => {
+                self.state.setup.phase = super::state::SetupPhase::ConnectionFailed;
+                self.state.setup.error = err;
             }
             AppEvent::ContextSelected(context) => match context {
                 ContextSelectionResult::Continue { context_index } => {
@@ -64,14 +69,17 @@ impl App {
                 }
                 _ => {}
             },
-            AppEvent::ClusterConnected => {
-                self.state.setup.phase = super::state::SetupPhase::ClusterConnected
+            AppEvent::ContextConnected => {
+                self.state.setup.phase = super::state::SetupPhase::ContextConnected
+            }
+            AppEvent::ContextNotFound => {
+                self.state.setup.phase = super::state::SetupPhase::ContextNotFound
             }
             AppEvent::ResourcesLoaded => {
                 self.state.setup.phase = ResourcesLoaded;
                 self.state.setup.phase = Ready;
             }
-            AppEvent::ResourcesFailed(err) => self.state.setup.phase = SetupPhase::Failed,
+            AppEvent::ResourcesFailed(err) => self.state.setup.phase = SetupPhase::ResourcesFailed,
             AppEvent::ObjectLoaded(obj) => match obj {
                 ObjectType::Nodes(nodes) => {
                     self.state.data.node_data = Some(nodes);
@@ -106,24 +114,6 @@ impl Default for App {
     }
 }
 
-fn spawn_config_worker(
-    mut rx: tokio::sync::mpsc::Receiver<ConfigLoadType>,
-    tx: tokio::sync::mpsc::Sender<AppEvent>,
-) {
-    tokio::spawn(async move {
-        while let Some(config_type) = rx.recv().await {
-            match get_kube_contexts(config_type).await {
-                Ok(config) => {
-                    let _ = tx.send(AppEvent::ConfigLoaded(config)).await;
-                }
-                Err(e) => {
-                    let _ = tx.send(AppEvent::ConfigFailed(e.to_string())).await;
-                }
-            }
-        }
-    });
-}
-
 #[derive(Debug)]
 pub struct ClusterConfigInfo {
     pub context: String,
@@ -137,13 +127,6 @@ impl App {
             ..Default::default()
         };
 
-        let (config_load_type_tx, mut config_load_type_rx) =
-            tokio::sync::mpsc::channel::<ConfigLoadType>(1);
-
-        let (result_tx, mut result_rx) = tokio::sync::mpsc::channel::<AppEvent>(1);
-
-        spawn_config_worker(config_load_type_rx, result_tx);
-
         let mut result = None;
         let mut config_source_app = ConfigSourceApp::new(result.clone());
         let mut context_selection_app = ContextSelectionApp::new();
@@ -152,11 +135,6 @@ impl App {
         let mut boot_app = BootApp::new(get_config_result);
 
         eframe::run_ui_native("App", options, move |ctx, _frame| {
-            while let Ok(event) = result_rx.try_recv() {
-                self.handle_event(event);
-                self.state.setup_view = SetupView::ContextSelection;
-            }
-
             while let Ok(msg) = self
                 .state
                 .backend_handle
@@ -166,26 +144,6 @@ impl App {
                 .try_recv()
             {
                 self.handle_event(msg);
-                // match msg {
-                //     AppEvent::ObjectLoaded(obj) => match obj {
-                //         ObjectType::Nodes(nodes) => {
-                //             self.state.data.node_data = Some(nodes);
-                //             self.state.data.loading = false;
-                //             self.state.data.error = None;
-                //         }
-                //         ObjectType::Namespaces(namespaces) => {
-                //             self.state.data.namespace_data = Some(namespaces);
-                //             self.state.data.loading = false;
-                //             self.state.data.error = None;
-                //         }
-                //         _ => {}
-                //     },
-                //     AppEvent::ObjectFailed(err) => {
-                //         self.state.data.error = Some(err);
-                //         self.state.data.loading = false;
-                //     }
-                //     _ => {}
-                // }
             }
 
             match self.state.setup_view {
@@ -194,10 +152,6 @@ impl App {
                 }
                 SetupView::ConfigSource => {
                     config_source_app.update(ctx, &mut self.state);
-                    if let Some(config_type) = config_source_app.result.take() {
-                        let _ = config_load_type_tx.try_send(config_type);
-                        // self.state.msg = None;
-                    }
                 }
                 SetupView::ContextSelection => {
                     context_selection_app.update(ctx, &mut self.state);

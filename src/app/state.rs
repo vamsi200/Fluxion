@@ -1,5 +1,4 @@
 use crate::{
-    app::app::ClusterConfigInfo,
     model::resource::*,
     setup::{ConfigLoadType, ContextSelectionResult, DiscoveredConfig, SetupView},
 };
@@ -36,9 +35,9 @@ pub enum AppEvent {
     ContextSelected(ContextSelectionResult),
 
     //setup
-    ClusterFound,
-    ClusterConnected,
-    ClusterConnectionFailed(String),
+    ContextConnected,
+    ContextNotFound,
+    ContextConnectionFailed(String),
 
     ObjectLoaded(ObjectType),
     ObjectFailed(String),
@@ -49,20 +48,32 @@ pub enum AppEvent {
 
 // UI to backend communication
 pub enum BackendCommand {
-    LoadConfig(ClusterConfigInfo),
+    LoadConfig(ConfigLoadType),
     ConnectCluster,
     LoadResources,
+    ReloadConfig,
     WatchResources,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum SetupPhase {
     #[default]
+    ConfigLoading,
     ConfigLoaded,
-    ClusterConnected,
+
+    ContextFound,
+    ContextConnecting,
+    ContextConnected,
+
+    ResourcesLoading,
     ResourcesLoaded,
+
     Ready,
-    Failed,
+
+    ConfigFailed,
+    ContextNotFound,
+    ConnectionFailed,
+    ResourcesFailed,
 }
 
 #[derive(Debug, Clone, Default)]

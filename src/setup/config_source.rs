@@ -1,7 +1,7 @@
 use egui::{RichText, Ui};
 
 use crate::{
-    app::app::AppState,
+    app::{app::AppState, state::BackendCommand},
     setup::{ConfigLoadType, SetupView, state::SelectedLogType},
     ui::{Button, colors},
 };
@@ -291,6 +291,16 @@ impl ConfigSourceApp {
                                                 .clicked()
                                             {
                                                 self.result = Some(self.build());
+                                                  if let Ok(_) = app_state
+                                                    .backend_handle
+                                                    .as_ref()
+                                                    .unwrap()
+                                                    .commands
+                                                    .try_send(BackendCommand::LoadConfig((self.result.take().unwrap())))
+                                                {
+                                                    log::info!("sent config_type and changing context to ContextSelection");
+                                                };
+
                                                 app_state.setup_view = SetupView::ContextSelection;
                                             }
                                         },

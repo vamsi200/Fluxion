@@ -62,6 +62,7 @@ pub fn write_init_config(config: &Config) -> anyhow::Result<()> {
         .create(true)
         .read(true)
         .write(true)
+        .truncate(true)
         .open(config_path)?;
 
     file.write_all(value.as_bytes())?;
@@ -84,10 +85,17 @@ pub fn construct_config(
     discovered_config: DiscoveredConfig,
     selected_context: &str,
 ) -> anyhow::Result<Config> {
+    let mut contexts = Vec::new();
+    discovered_config
+        .init
+        .contexts
+        .iter()
+        .for_each(|ci| contexts.push(ci.name.clone()));
+
     Ok(Config {
         config: ClusterConfig {
             source: discovered_config.source,
-            contexts: discovered_config.init.context_names,
+            contexts,
             selected_context: Some(selected_context.to_string()),
         },
     })
@@ -96,8 +104,19 @@ pub fn construct_config(
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct InitConfig {
     pub config_paths: Vec<String>,
-    pub context_names: Vec<String>,
-    pub versions: Vec<String>,
+    pub contexts: Vec<ContextInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ContextInfo {
+    pub name: String,
+    pub context_status: ContextStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ContextStatus {
+    Connected { version: String },
+    Unreachable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -191,12 +210,8 @@ pub enum ConfigSource {
     },
 }
 
-pub async fn build_init_config(
-    config: &Kubeconfig,
-    init_config: &mut InitConfig,
-) -> anyhow::Result<()> {
-    let mut context_names = Vec::new();
-    let mut versions = Vec::new();
+async fn build_context_info(config: &Kubeconfig) -> anyhow::Result<Vec<ContextInfo>> {
+    let mut contexts = Vec::with_capacity(config.contexts.len());
 
     for context in &config.contexts {
         let options = KubeConfigOptions {
@@ -204,27 +219,32 @@ pub async fn build_init_config(
             ..Default::default()
         };
 
-        let config = kube::Config::from_custom_kubeconfig(config.clone(), &options).await?;
-        let client = Client::try_from(config)?;
-        let version = client.apiserver_version().await?.git_version;
+        let kube_config = kube::Config::from_custom_kubeconfig(config.clone(), &options).await?;
 
-        context_names.push(context.name.clone());
-        versions.push(version);
+        let client = Client::try_from(kube_config)?;
+
+        let context_status = match client.apiserver_version().await {
+            Ok(info) => ContextStatus::Connected {
+                version: info.git_version,
+            },
+            Err(_) => ContextStatus::Unreachable,
+        };
+
+        contexts.push(ContextInfo {
+            name: context.name.clone(),
+            context_status,
+        });
     }
 
-    init_config.context_names = context_names;
-    init_config.versions = versions;
-
-    Ok(())
+    Ok(contexts)
 }
 
 pub async fn get_kube_contexts(
     config_load_type: ConfigLoadType,
 ) -> anyhow::Result<DiscoveredConfig> {
     let source = config_load_type.clone().into();
-    let mut init_config = InitConfig::default();
 
-    match config_load_type {
+    let (config, config_paths) = match config_load_type {
         ConfigLoadType::Local => {
             let config = Kubeconfig::read()?;
 
@@ -232,47 +252,43 @@ pub async fn get_kube_contexts(
 
             let path = home.join(".kube").join("config");
 
-            init_config
-                .config_paths
-                .push(path.to_string_lossy().to_string());
-
-            build_init_config(&config, &mut init_config).await?;
+            (config, vec![path.to_string_lossy().into_owned()])
         }
 
         ConfigLoadType::LoadFromEnv => {
-            let config = Kubeconfig::from_env()?;
+            let config = Kubeconfig::from_env()?
+                .ok_or_else(|| anyhow::anyhow!("No kubeconfig found in KUBECONFIG"))?;
 
             let value = std::env::var("KUBECONFIG")?;
 
             let paths = std::env::split_paths(&value)
                 .filter(|p| !p.as_os_str().is_empty())
-                .map(|p| p.to_string_lossy().to_string())
-                .collect::<Vec<_>>();
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect();
 
-            init_config.config_paths = paths;
-
-            if let Some(config) = config {
-                build_init_config(&config, &mut init_config).await?;
-            }
+            (config, paths)
         }
 
         ConfigLoadType::LoadFromFile(path) => {
             let config = Kubeconfig::read_from(&path)?;
 
-            init_config.config_paths.push(path);
-
-            build_init_config(&config, &mut init_config).await?;
+            (config, vec![path])
         }
 
         ConfigLoadType::LoadFromYaml(text) => {
             let config = Kubeconfig::from_yaml(&text)?;
 
-            build_init_config(&config, &mut init_config).await?;
+            (config, Vec::new())
         }
-    }
+    };
+
+    let contexts = build_context_info(&config).await?;
 
     Ok(DiscoveredConfig {
         source,
-        init: init_config,
+        init: InitConfig {
+            config_paths,
+            contexts,
+        },
     })
 }

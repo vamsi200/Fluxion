@@ -12,7 +12,7 @@ use Fluxion::{
     },
     cluster::fetch::{connect_to_cluster, load_resources},
     record_cmds::KubectlCommand,
-    setup::Cluster,
+    setup::{Cluster, get_kube_contexts},
 };
 use chrono::{DateTime, Local};
 use eframe::egui_wgpu::capture;
@@ -25,11 +25,6 @@ use kube::{
 };
 use tokio::sync::Notify;
 use uuid::Uuid;
-
-pub fn append_suffix(mut s: String, suffix: &str) {
-    let mut s = String::from("hi");
-    let old = std::mem::take(&mut s);
-}
 
 fn spawn_cluster_fetcher(
     tx: tokio::sync::mpsc::Sender<AppEvent>,
@@ -45,25 +40,54 @@ fn spawn_cluster_fetcher(
                     Ok(c) => cluster = Some(c),
                     Err(e) => {
                         let _ = tx
-                            .send(AppEvent::ClusterConnectionFailed(e.to_string()))
+                            .send(AppEvent::ContextConnectionFailed(e.to_string()))
                             .await;
                     }
                 },
 
                 BackendCommand::LoadResources => {
-                    log::info!("BACKEND: received LoadResources");
                     if let Some(cluster) = &cluster {
                         if let Err(e) =
                             load_resources(cluster.client.clone(), tx.clone(), producer.clone())
                         {
                             let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                        } else {
+                            tx.send(AppEvent::ResourcesLoaded).await.unwrap();
+                            log::info!("resources sent..");
                         }
                     }
                 }
 
                 BackendCommand::WatchResources => {}
 
-                BackendCommand::LoadConfig(config) => {}
+                BackendCommand::LoadConfig(config) => match get_kube_contexts(config).await {
+                    Ok(config) => {
+                        let _ = tx.send(AppEvent::ConfigLoaded(config)).await;
+                        log::info!("sending DiscoveredConfig..");
+                    }
+                    Err(e) => {
+                        log::info!("failed here..");
+                        let _ = tx.send(AppEvent::ConfigFailed(e.to_string())).await;
+                    }
+                },
+                BackendCommand::ReloadConfig => {
+                    let cluster = match connect_to_cluster(&tx).await {
+                        Ok(cluster) => cluster,
+                        Err(e) => {
+                            let _ = tx
+                                .send(AppEvent::ContextConnectionFailed(e.to_string()))
+                                .await;
+                            continue;
+                        }
+                    };
+
+                    if let Err(e) =
+                        load_resources(cluster.client.clone(), tx.clone(), producer.clone())
+                    {
+                        let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                        continue;
+                    }
+                }
             }
         }
 
@@ -103,7 +127,6 @@ async fn main() -> anyhow::Result<()> {
     // println!("{:?}", get_init_config()?);
 
     let mut fluxion = App::default();
-    let (config_tx, mut config_rx) = tokio::sync::mpsc::channel::<ClusterConfigInfo>(1);
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
     let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
