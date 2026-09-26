@@ -20,6 +20,7 @@ use crate::{
         *,
     },
 };
+use egui::ThemePreference;
 use log::info;
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{
@@ -120,8 +121,8 @@ impl App {
                             ObjectType::Deployments(deployments) => {
                                 resources.deployments = deployments;
                             }
-                            ObjectType::ServiceAccounts(sa) => {
-                                resources.services = sa;
+                            ObjectType::NetworkServices(ns) => {
+                                resources.network_services = ns;
                             }
                             ObjectType::ConfigMaps(cm) => {
                                 resources.configmaps = cm;
@@ -268,7 +269,7 @@ impl App {
                                         namespace,
                                         &resources.pods,
                                         &resources.deployments,
-                                        &resources.services,
+                                        &resources.network_services,
                                         &resources.configmaps,
                                         &resources.secrets,
                                         &OvTheme::default(),

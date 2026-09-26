@@ -23,6 +23,7 @@ pub enum ObjectType {
     ConfigMaps(Vec<ConfigMap>),
     Secrets(Vec<Secret>),
     ServiceAccounts(Vec<ServiceAccount>),
+    NetworkServices(Vec<NetworkService>),
     PersistentVolumes(Vec<PersistentVolume>),
     StorageClasses(Vec<StorageClass>),
     Roles(Vec<Role>),

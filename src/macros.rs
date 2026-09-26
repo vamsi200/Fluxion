@@ -227,3 +227,15 @@ macro_rules! object_taints {
         }
     };
 }
+
+#[macro_export]
+macro_rules! impl_age {
+    () => {
+        pub fn age(&self) -> String {
+            self.creation_time
+                .as_ref()
+                .and_then(|time| convert_time(time).ok())
+                .unwrap_or_default()
+        }
+    };
+}

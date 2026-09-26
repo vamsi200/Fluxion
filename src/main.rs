@@ -130,7 +130,7 @@ async fn main() -> anyhow::Result<()> {
 
     // let pods = fetch_deployments(client, &producer).await.unwrap();
     // for pod in pods {
-    //     println!("{}", pod.desired());
+    //     println!("{:?}", pod.rollout);
     // }
 
     // println!(

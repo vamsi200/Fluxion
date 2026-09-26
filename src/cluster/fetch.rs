@@ -306,7 +306,7 @@ type CmdSender = tokio::sync::mpsc::Sender<KubectlCommand>;
 
 fetch_by_name!(fetch_node, fetch_nodes, Node);
 
-pub fn convert_time(time: Time) -> anyhow::Result<String> {
+pub fn convert_time(time: &Time) -> anyhow::Result<String> {
     let duration = Timestamp::now() - time.0;
     let secs = duration.total(jiff::Unit::Second)?;
 

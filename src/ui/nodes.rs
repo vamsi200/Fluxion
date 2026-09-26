@@ -219,14 +219,7 @@ pub fn nodes_collection(ui: &mut egui::Ui, selected_node: &mut Option<String>, n
             version: &n.version.as_ref().cloned().unwrap_or_default(),
             cpu: &n.node_capacity.cpu.alloc,
             memory: &n.node_capacity.memory.alloc,
-            age: &n
-                .creation_time
-                .as_ref()
-                .cloned()
-                .map(convert_time)
-                .transpose()
-                .unwrap()
-                .unwrap(),
+            age: &n.age(),
         };
         let selected = selected_node.as_deref() == Some(n.name.as_str());
         if data_row(ui, &row, selected) {

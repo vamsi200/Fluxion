@@ -1,6 +1,6 @@
 use crate::{
-    cluster::fetch::convert_time, error::ConvertError, get_image_generic, object_condition,
-    object_taints,
+    cluster::fetch::convert_time, error::ConvertError, get_image_generic, impl_age,
+    object_condition, object_taints,
 };
 use k8s_openapi::{
     api::core::v1::{NodeCondition, PodCondition},
@@ -169,6 +169,7 @@ impl Node {
         }
     }
 
+    impl_age!();
     object_condition!(k8s_openapi::api::core::v1::Node);
     object_taints!(k8s_openapi::api::core::v1::Node);
 }
@@ -273,7 +274,7 @@ impl NodeStatus {
 pub struct NamespaceResources {
     pub pods: Vec<Pod>,
     pub deployments: Vec<Deployment>,
-    pub services: Vec<ServiceAccount>,
+    pub network_services: Vec<NetworkService>,
     pub configmaps: Vec<ConfigMap>,
     pub secrets: Vec<Secret>,
 }
@@ -286,6 +287,9 @@ pub struct Namespace {
     pub creation_time: Option<Time>,
 }
 
+impl Namespace {
+    impl_age!();
+}
 impl TryFrom<k8s_openapi::api::core::v1::Namespace> for Namespace {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Namespace) -> Result<Self, Self::Error> {
@@ -322,15 +326,7 @@ impl Pod {
             .unwrap_or(false)
     }
 
-    pub fn age(&self) -> String {
-        self.creation_time
-            .clone()
-            .map(convert_time)
-            .transpose()
-            .unwrap_or_default()
-            .unwrap_or_default()
-    }
-
+    impl_age!();
     object_condition!(k8s_openapi::api::core::v1::Node);
 }
 
@@ -364,6 +360,30 @@ pub enum DeploymentHealth {
     Unknown,
 }
 
+#[derive(PartialEq, Debug, Clone)]
+pub struct ReplicaStatus {
+    pub desired: i32,
+    pub current: i32,
+    pub ready: i32,
+    pub updated: i32,
+    pub available: i32,
+    pub unavailable: i32,
+}
+
+#[derive(PartialEq, Debug, Clone)]
+pub enum DeploymentStrategy {
+    RollingUpdate,
+    Recreate,
+}
+
+#[derive(PartialEq, Debug, Clone)]
+pub struct Rollout {
+    pub status: DeploymentHealth,
+    pub strategy: DeploymentStrategy,
+    pub revision: Option<String>,
+    pub selector: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deployment {
     pub uid: String,
@@ -371,12 +391,50 @@ pub struct Deployment {
     pub name: String,
     pub creation_time: Option<Time>,
     pub images: Vec<String>,
-    pub revision: Option<String>,
-    pub deployment_health: DeploymentHealth,
-    pub deployment_ready: (i32, i32),
+    pub rollout: Rollout,
+    pub replica_status: ReplicaStatus,
 }
 
 impl Deployment {
+    fn deployment_strategy(
+        deployment: &k8s_openapi::api::apps::v1::Deployment,
+    ) -> DeploymentStrategy {
+        deployment
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.strategy.as_ref())
+            .and_then(|strategy| strategy.type_.as_deref())
+            .map(|strategy| match strategy {
+                "Recreate" => DeploymentStrategy::Recreate,
+                _ => DeploymentStrategy::RollingUpdate,
+            })
+            .unwrap_or(DeploymentStrategy::RollingUpdate)
+    }
+
+    fn get_selector(deployment: &k8s_openapi::api::apps::v1::Deployment) -> String {
+        deployment
+            .spec
+            .as_ref()
+            .and_then(|x| x.selector.match_labels.as_ref())
+            .map(|labels| {
+                labels
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .unwrap_or_else(|| "<none>".into())
+    }
+
+    fn rollout(deployment: &k8s_openapi::api::apps::v1::Deployment) -> Rollout {
+        Rollout {
+            selector: Self::get_selector(deployment),
+            status: Self::deployment_health(deployment),
+            strategy: Self::deployment_strategy(deployment),
+            revision: Self::get_revision(deployment),
+        }
+    }
+
     get_image_generic!(get_image, k8s_openapi::api::apps::v1::Deployment);
 
     fn get_revision(deployment: &k8s_openapi::api::apps::v1::Deployment) -> Option<String> {
@@ -392,29 +450,39 @@ impl Deployment {
         }
     }
 
-    pub fn age(&self) -> String {
-        self.creation_time
-            .clone()
-            .map(convert_time)
-            .transpose()
-            .unwrap_or_default()
-            .unwrap_or_default()
-    }
-
-    pub fn deployment_ready(deployment: &k8s_openapi::api::apps::v1::Deployment) -> (i32, i32) {
+    fn replica_status(deployment: &k8s_openapi::api::apps::v1::Deployment) -> ReplicaStatus {
         let desired = deployment
             .spec
             .as_ref()
             .and_then(|spec| spec.replicas)
             .unwrap_or(1);
 
-        let ready = deployment
-            .status
-            .as_ref()
-            .and_then(|status| status.ready_replicas)
+        let status = deployment.status.as_ref();
+
+        let current = status.and_then(|status| status.replicas).unwrap_or(0);
+
+        let ready = status.and_then(|status| status.ready_replicas).unwrap_or(0);
+
+        let updated = status
+            .and_then(|status| status.updated_replicas)
             .unwrap_or(0);
 
-        (ready, desired)
+        let available = status
+            .and_then(|status| status.available_replicas)
+            .unwrap_or(0);
+
+        let unavailable = status
+            .and_then(|status| status.unavailable_replicas)
+            .unwrap_or(0);
+
+        ReplicaStatus {
+            desired,
+            current,
+            ready,
+            updated,
+            available,
+            unavailable,
+        }
     }
 
     fn has_condition(
@@ -480,17 +548,18 @@ impl Deployment {
 
         DeploymentHealth::Degraded
     }
+
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployment {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::apps::v1::Deployment) -> Result<Self, Self::Error> {
-        let health = Self::deployment_health(&value);
-        let deployment_ready = Self::deployment_ready(&value);
+        let rollout = Self::rollout(&value);
+        let replica_status = Self::replica_status(&value);
 
         Ok(Self {
             images: Self::get_image(&value),
-            revision: Self::get_revision(&value),
             uid: value
                 .metadata
                 .uid
@@ -503,8 +572,8 @@ impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployment {
                 "[Deployment] metadata.namespace",
             ))?,
             creation_time: value.metadata.creation_timestamp,
-            deployment_health: health,
-            deployment_ready,
+            rollout,
+            replica_status,
         })
     }
 }
@@ -519,6 +588,7 @@ pub struct StatefulSet {
 
 impl StatefulSet {
     get_image_generic!(get_image, k8s_openapi::api::apps::v1::StatefulSet);
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::apps::v1::StatefulSet> for StatefulSet {
@@ -563,6 +633,8 @@ impl DaemonSet {
             desired_num_scheduled: status.desired_number_scheduled,
         }
     }
+
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::apps::v1::DaemonSet> for DaemonSet {
@@ -602,12 +674,16 @@ pub struct CronJob {
     pub last_schedule: String,
 }
 
+impl CronJob {
+    impl_age!();
+}
+
 impl TryFrom<k8s_openapi::api::batch::v1::CronJob> for CronJob {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::batch::v1::CronJob) -> Result<Self, Self::Error> {
         let status = value.status.as_ref();
         let last_schedule = status
-            .and_then(|s| s.last_schedule_time.clone())
+            .and_then(|s| s.last_schedule_time.as_ref())
             .map(convert_time)
             .transpose()
             .map_err(|_| ConvertError::MissingField("[CronJob] status.last_schedule_time"))?
@@ -645,7 +721,11 @@ pub struct NetworkService {
     pub _type: String,
     pub cluster_ip: String,
     pub ports: String,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl NetworkService {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::core::v1::Service> for NetworkService {
@@ -680,13 +760,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Service> for NetworkService {
                 .unwrap_or_else(|| "ClusterIP".into()),
             cluster_ip: spec.and_then(|s| s.cluster_ip.clone()).unwrap_or_default(),
             ports,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[NetworkService] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -698,7 +772,11 @@ pub struct Ingress {
     pub class: String,
     pub host: String,
     pub service: String,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl Ingress {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::networking::v1::Ingress> for Ingress {
@@ -746,13 +824,7 @@ impl TryFrom<k8s_openapi::api::networking::v1::Ingress> for Ingress {
             class,
             host,
             service,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[Ingress] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -763,7 +835,11 @@ pub struct NetworkPolicy {
     pub name: String,
     pub pod_selector: String,
     pub policy_type: String,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl NetworkPolicy {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::networking::v1::NetworkPolicy> for NetworkPolicy {
@@ -801,13 +877,7 @@ impl TryFrom<k8s_openapi::api::networking::v1::NetworkPolicy> for NetworkPolicy 
                 .ok_or(ConvertError::MissingField("[NetworkPolicy] metadata.name"))?,
             pod_selector,
             policy_type,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[NetworkPolicy] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -817,7 +887,11 @@ pub struct ConfigMap {
     pub uid: String,
     pub name: String,
     pub keys: String,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl ConfigMap {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::core::v1::ConfigMap> for ConfigMap {
@@ -839,13 +913,7 @@ impl TryFrom<k8s_openapi::api::core::v1::ConfigMap> for ConfigMap {
                 .name
                 .ok_or(ConvertError::MissingField("[ConfigMap] metadata.name"))?,
             keys,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[ConfigMap] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -856,7 +924,11 @@ pub struct Secret {
     pub name: String,
     pub _type: String,
     pub keys: u32,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl Secret {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::core::v1::Secret> for Secret {
@@ -880,13 +952,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Secret> for Secret {
                 .ok_or(ConvertError::MissingField("[Secret] metadata.name"))?,
             _type: value.type_.unwrap_or_else(|| "Opaque".into()),
             keys,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[Secret] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -895,7 +961,11 @@ impl TryFrom<k8s_openapi::api::core::v1::Secret> for Secret {
 pub struct ServiceAccount {
     pub uid: String,
     pub name: String,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl ServiceAccount {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::core::v1::ServiceAccount> for ServiceAccount {
@@ -910,13 +980,7 @@ impl TryFrom<k8s_openapi::api::core::v1::ServiceAccount> for ServiceAccount {
                 .metadata
                 .name
                 .ok_or(ConvertError::MissingField("[ServiceAccount] metadata.name"))?,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[ServiceAccount] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -929,7 +993,11 @@ pub struct PersistentVolume {
     pub capacity: String,
     pub storage_class: String,
     pub claim: String,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl PersistentVolume {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::core::v1::PersistentVolume> for PersistentVolume {
@@ -974,13 +1042,7 @@ impl TryFrom<k8s_openapi::api::core::v1::PersistentVolume> for PersistentVolume 
             capacity,
             storage_class,
             claim,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[PersistentVolume] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -1018,6 +1080,11 @@ pub struct PersistentVolumeClaim {
     pub capacity: String,
     pub storage_class: String,
     pub volume: String,
+    pub creation_time: Option<Time>,
+}
+
+impl PersistentVolumeClaim {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::core::v1::PersistentVolumeClaim> for PersistentVolumeClaim {
@@ -1057,6 +1124,7 @@ impl TryFrom<k8s_openapi::api::core::v1::PersistentVolumeClaim> for PersistentVo
             capacity,
             storage_class,
             volume,
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -1068,7 +1136,11 @@ pub struct StorageClass {
     pub provisioner: String,
     pub reclaim: String,
     pub binding: String,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl StorageClass {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::storage::v1::StorageClass> for StorageClass {
@@ -1088,13 +1160,7 @@ impl TryFrom<k8s_openapi::api::storage::v1::StorageClass> for StorageClass {
             binding: value
                 .volume_binding_mode
                 .unwrap_or_else(|| "Immediate".into()),
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[StorageClass] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -1104,7 +1170,11 @@ pub struct Role {
     pub uid: String,
     pub name: String,
     pub rules: u32,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl Role {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::rbac::v1::Role> for Role {
@@ -1120,13 +1190,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::Role> for Role {
                 .name
                 .ok_or(ConvertError::MissingField("[Role] metadata.name"))?,
             rules: value.rules.iter().len() as u32,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[Role] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -1137,7 +1201,11 @@ pub struct RoleBinding {
     pub name: String,
     pub role: String,
     pub subjects: String,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl RoleBinding {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::rbac::v1::RoleBinding> for RoleBinding {
@@ -1170,13 +1238,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::RoleBinding> for RoleBinding {
                 .ok_or(ConvertError::MissingField("[RoleBinding] metadata.name"))?,
             role,
             subjects,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[RoleBinding] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -1186,7 +1248,11 @@ pub struct ClusterRole {
     pub uid: String,
     pub name: String,
     pub rules: u32,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl ClusterRole {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRole> for ClusterRole {
@@ -1202,13 +1268,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRole> for ClusterRole {
                 .name
                 .ok_or(ConvertError::MissingField("[ClusterRole] metadata.name"))?,
             rules: value.rules.iter().len() as u32,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[ClusterRole] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -1219,7 +1279,11 @@ pub struct ClusterRoleBinding {
     pub name: String,
     pub role: String,
     pub subjects: String,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl ClusterRoleBinding {
+    impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRoleBinding> for ClusterRoleBinding {
@@ -1252,13 +1316,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRoleBinding> for ClusterRoleBind
             ))?,
             role,
             subjects,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[ClusterRoleBinding] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
@@ -1268,7 +1326,11 @@ pub struct ReplicaSet {
     pub uid: String,
     pub name: String,
     pub status: ReplicateSetsStatus,
-    pub age: String,
+    pub creation_time: Option<Time>,
+}
+
+impl ReplicaSet {
+    impl_age!();
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1292,8 +1354,6 @@ impl TryFrom<k8s_openapi::api::apps::v1::ReplicaSet> for ReplicaSet {
     type Error = ConvertError;
 
     fn try_from(value: k8s_openapi::api::apps::v1::ReplicaSet) -> Result<Self, Self::Error> {
-        println!("{:#?}", value.metadata.owner_references);
-
         let status = value
             .status
             .as_ref()
@@ -1311,13 +1371,7 @@ impl TryFrom<k8s_openapi::api::apps::v1::ReplicaSet> for ReplicaSet {
                 .name
                 .ok_or(ConvertError::MissingField("[ReplicaSet] metadata.name"))?,
             status,
-            age: value
-                .metadata
-                .creation_timestamp
-                .map(convert_time)
-                .transpose()
-                .map_err(|_| ConvertError::MissingField("[ReplicaSet] creation_timestamp"))?
-                .unwrap_or_default(),
+            creation_time: value.metadata.creation_timestamp,
         })
     }
 }
