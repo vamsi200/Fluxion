@@ -9,7 +9,10 @@ use crate::{
         state::{AppEvent, BackendCommand, SetupPhase},
     },
     setup::{Config, ConfigLoadType, SetupView, get_init_config, state::SelectedLogType},
-    ui::{Button, colors},
+    ui::{
+        Button, colors,
+        ui_error::{ErrorInfo, Severity, error_panel},
+    },
 };
 
 #[derive(Clone, PartialEq)]
@@ -105,7 +108,6 @@ impl BootApp {
     pub fn update(&mut self, ctx: &mut egui::Ui, app_state: &mut AppState) {
         let mut configure_clicked = false;
         let mut confirm_source_change = false;
-        let mut retry_clicked = false;
 
         egui::CentralPanel::default()
             .frame(
@@ -195,31 +197,21 @@ impl BootApp {
                         if self.pending_source_change {
                             ui.add_space(16.0);
 
-                            ui.label(
-                                RichText::new("Couldn't connect to this cluster.")
-                                    .size(12.5)
-                                    .color(colors::FG_1),
-                            );
+                            let err = ErrorInfo::new(
+                                "Couldn't connect",
+                                "Failed to reach the selected context.",
+                            )
+                            .severity(Severity::Error)
+                            .action("Change source", "change_source");
+
+                            if let Some(action) = error_panel(ui, &err, content_w) {
+                                match action {
+                                    "change_source" => confirm_source_change = true,
+                                    _ => {}
+                                }
+                            }
 
                             ui.add_space(10.0);
-
-                            ui.horizontal(|ui| {
-                                let offset = ((content_w - 200.0) / 2.0).max(0.0);
-                                ui.add_space(offset);
-
-                                if ui
-                                    .add_sized([110.0, 30.0], Button::new("Change source"))
-                                    .clicked()
-                                {
-                                    confirm_source_change = true;
-                                }
-
-                                ui.add_space(8.0);
-
-                                if ui.add_sized([80.0, 30.0], Button::new("Retry")).clicked() {
-                                    retry_clicked = true;
-                                }
-                            });
                         }
                     }
                 });
@@ -232,12 +224,6 @@ impl BootApp {
         if confirm_source_change {
             self.pending_source_change = false;
             app_state.setup_view = SetupView::ConfigSource;
-        }
-
-        if retry_clicked {
-            self.pending_source_change = false;
-            self.context_state = LineState::Pending;
-            self.step_rendered = false;
         }
 
         match self.step {

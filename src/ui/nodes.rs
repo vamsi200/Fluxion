@@ -1,4 +1,5 @@
 use std::{
+    cell::Cell,
     path::PathBuf,
     sync::{Arc, Condvar, Mutex},
     thread::sleep,
@@ -92,7 +93,7 @@ fn header_row(ui: &mut egui::Ui) {
     }
 }
 
-fn data_row(ui: &mut egui::Ui, row: &NodeRow, selected: bool, on_click: impl FnOnce()) {
+fn data_row(ui: &mut egui::Ui, row: &NodeRow, selected: bool) -> bool {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::click());
 
@@ -162,14 +163,10 @@ fn data_row(ui: &mut egui::Ui, row: &NodeRow, selected: bool, on_click: impl FnO
         colors::FG_3,
     );
 
-    if resp.clicked() {
-        on_click();
-    }
+    if resp.clicked() { true } else { false }
 }
 
-pub fn nodes_collection(ui: &mut egui::Ui, state: &mut AppState) {
-    let nodes = state.data.node_data.clone().unwrap_or_default();
-
+pub fn nodes_collection(ui: &mut egui::Ui, selected_node: &mut Option<String>, nodes: &[Node]) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Nodes")
@@ -218,33 +215,36 @@ pub fn nodes_collection(ui: &mut egui::Ui, state: &mut AppState) {
         let row = NodeRow {
             name: &n.name,
             status: n.status.as_ref(),
-            roles: &n.roles.unwrap_or_default(),
-            version: &n.version.unwrap_or_default(),
-            cpu: &n.cpu.unwrap_or_default(),
-            memory: &n.memory.unwrap_or_default(),
+            roles: &n.roles.as_ref().cloned().unwrap_or_default(),
+            version: &n.version.as_ref().cloned().unwrap_or_default(),
+            cpu: &n.node_capacity.cpu.alloc,
+            memory: &n.node_capacity.memory.alloc,
             age: &n
                 .creation_time
+                .as_ref()
+                .cloned()
                 .map(convert_time)
                 .transpose()
                 .unwrap()
                 .unwrap(),
         };
-
-        let selected = state.view_state.selected_node.as_deref() == Some(n.name.as_str());
-
-        data_row(ui, &row, selected, || {
-            state.view_state.selected_node = Some(n.name.clone());
-            // TODO: switch state.view_state.view
-        });
+        let selected = selected_node.as_deref() == Some(n.name.as_str());
+        if data_row(ui, &row, selected) {
+            *selected_node = Some(n.name.clone());
+        }
     }
 }
 
-pub fn node_overview(ui: &mut egui::Ui, n: &Node, t: &OvTheme) {
+pub fn node_overview(ui: &mut egui::Ui, n: &Node, t: &OvTheme, selected_node: &mut Option<String>) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
 
             let roles = s_vec(&n.roles);
+
+            if ui.button("< Back").clicked() {
+                *selected_node = None;
+            }
 
             card(ui, t, "Node", |ui| {
                 row(ui, t, "roles", &roles.join(", "), t.value);
@@ -258,54 +258,71 @@ pub fn node_overview(ui: &mut egui::Ui, n: &Node, t: &OvTheme) {
                     &n.internal_ip.as_ref().unwrap().join(", "),
                     t.value,
                 );
-                // row(ui, t, "unschedulable", &n., t.value);
+                row(
+                    ui,
+                    t,
+                    "unschedulable",
+                    &n.unschedulable.unwrap_or_default().to_string(),
+                    t.value,
+                );
             });
 
-            // card(ui, t, "Capacity / Allocatable", |ui| {
-            //     row(
-            //         ui,
-            //         t,
-            //         "cpu",
-            //         &format!("{} / {}", n.cpu.cap, n.cpu.alloc),
-            //         t.value,
-            //     );
-            //     row(
-            //         ui,
-            //         t,
-            //         "memory",
-            //         &format!("{} / {}", n.memory.cap, n.memory.alloc),
-            //         t.value,
-            //     );
-            //     row(
-            //         ui,
-            //         t,
-            //         "pods",
-            //         &format!("{} / {}", n.pods.cap, n.pods.alloc),
-            //         t.value,
-            //     );
-            // });
+            card(ui, t, "Capacity / Allocatable", |ui| {
+                row(
+                    ui,
+                    t,
+                    "cpu",
+                    &format!(
+                        "{} / {}",
+                        n.node_capacity.cpu.cap, n.node_capacity.cpu.alloc
+                    ),
+                    t.value,
+                );
+                row(
+                    ui,
+                    t,
+                    "memory",
+                    &format!(
+                        "{} / {}",
+                        n.node_capacity.memory.cap, n.node_capacity.memory.alloc
+                    ),
+                    t.value,
+                );
+                row(
+                    ui,
+                    t,
+                    "pods",
+                    &format!(
+                        "{} / {}",
+                        n.node_capacity.pods.cap, n.node_capacity.pods.alloc
+                    ),
+                    t.value,
+                );
+            });
 
-            // card(ui, t, "Conditions", |ui| {
-            //     if n.conditions.is_empty() {
-            //         row(ui, t, "", "none", t.muted);
-            //     } else {
-            //         for c in &n.conditions {
-            //             let color = if c.status == "True" { t.ok } else { t.muted };
-            //             row(ui, t, &c.type_, &c.status, color);
-            //         }
-            //     }
-            // });
-            //
-            // card(ui, t, "Taints", |ui| {
-            //     if n.taints.is_empty() {
-            //         row(ui, t, "", "none", t.muted);
-            //     } else {
-            //         for tt in &n.taints {
-            //             let v = format!("{}:{}", tt.value, tt.effect);
-            //             row(ui, t, &tt.key, &v, t.warn);
-            //         }
-            //     }
-            // });
+            card(ui, t, "Conditions", |ui| {
+                if let Some(conditions) = n.conditions.as_deref() {
+                    if conditions.len() == 0 {
+                        row(ui, t, "", "none", t.muted);
+                    } else {
+                        for c in conditions {
+                            let color = if c.status == "True" { t.ok } else { t.muted };
+                            row(ui, t, &c.type_, &c.status, color);
+                        }
+                    }
+                }
+            });
+
+            card(ui, t, "Taints", |ui| {
+                if n.taints.is_none() {
+                    row(ui, t, "", "none", t.muted);
+                } else {
+                    for tt in n.taints.as_ref().unwrap() {
+                        let v = format!("{}:{}", tt.value, tt.effect);
+                        row(ui, t, &tt.key, &v, t.warn);
+                    }
+                }
+            });
         });
     });
 }

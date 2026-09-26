@@ -7,7 +7,7 @@ use tokio::sync::Notify;
 use crate::{
     app::{
         app::{AppState, ClusterConfigInfo},
-        state::AppEvent,
+        state::{AppEvent, BackendCommand},
     },
     model::resource::*,
     setup::SetupView,
@@ -16,10 +16,12 @@ use crate::{
 pub mod namespaces;
 pub mod nodes;
 pub mod pods;
+pub mod ui_error;
 
 pub mod colors {
     use eframe::egui::Color32;
     pub const BG: Color32 = Color32::from_rgb(0x09, 0x09, 0x0b);
+    pub const YELLOW: Color32 = Color32::from_rgb(0xea, 0xb, 0x00);
     pub const BG_1: Color32 = Color32::from_rgb(0x0c, 0x0c, 0x0f);
     pub const LINE: Color32 = Color32::from_rgb(0x1f, 0x1f, 0x23);
     pub const LINE_2: Color32 = Color32::from_rgb(0x27, 0x27, 0x2a);
@@ -118,7 +120,7 @@ impl<'a> egui::Widget for Button<'a> {
     }
 }
 
-#[derive(PartialEq, Clone, Copy, Default)]
+#[derive(PartialEq, Clone, Copy, Default, Debug)]
 pub enum View {
     #[default]
     Overview,
@@ -131,6 +133,7 @@ pub enum View {
 pub struct ViewState {
     pub view: View,
     pub selected_node: Option<String>,
+    pub prefetched_namespace: Option<String>,
     pub selected_namespace: Option<String>,
     pub selected_pod: Option<String>,
 }
@@ -216,6 +219,12 @@ fn group(
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct ItemResponse {
+    hovered: bool,
+    clicked: bool,
+}
+
 pub fn sidebar(ui: &mut egui::Ui, state: &mut AppState, open: &mut GroupOpen) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
@@ -260,10 +269,26 @@ pub fn sidebar(ui: &mut egui::Ui, state: &mut AppState, open: &mut GroupOpen) {
 
                         let name = n.name.clone();
 
-                        item(ui, "▪", &name, None, act, || {
+                        let response = item(ui, "▪", &name, None, act);
+
+                        if response.hovered
+                            && state.view_state.prefetched_namespace.as_deref()
+                                != Some(name.as_str())
+                        {
+                            state.view_state.prefetched_namespace = Some(name.clone());
+
+                            let _ = state
+                                .backend_handle
+                                .as_ref()
+                                .unwrap()
+                                .commands
+                                .try_send(BackendCommand::WithNamespace(name.clone()));
+                        }
+
+                        if response.clicked {
                             state.view_state.selected_namespace = Some(name.clone());
                             state.view_state.view = View::Namespaces;
-                        });
+                        }
                     }
                 }
             });
@@ -276,8 +301,7 @@ fn item(
     label: &str,
     badge: Option<usize>,
     active: bool,
-    on_click: impl FnOnce(),
-) {
+) -> ItemResponse {
     let fg = if active { colors::FG } else { colors::FG_1 };
 
     let desired = Vec2::new(ui.available_width(), 26.0);
@@ -337,8 +361,9 @@ fn item(
         );
     }
 
-    if resp.clicked() {
-        on_click();
+    ItemResponse {
+        hovered: resp.hovered(),
+        clicked: resp.clicked(),
     }
 }
 

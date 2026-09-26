@@ -14,7 +14,9 @@ macro_rules! fetch_all {
 
 #[macro_export]
 macro_rules! fetch_all_namespaced {
-    ($client:expr, $k8s:ty, $out:ty, $ns:expr) => {{
+    ($client:expr, $k8s:ty, $out:ty, $sender:expr, $resource:expr, $ns:expr) => {{
+        let command = KubectlCommand::get($resource);
+        $sender.send(command).await?;
         let api = kube::Api::<$k8s>::namespaced($client, $ns);
         let list = api.list(&kube::api::ListParams::default()).await?;
         list.into_iter()
@@ -184,4 +186,44 @@ macro_rules! impl_watch_template {
             }
         }
     }};
+}
+
+#[macro_export]
+macro_rules! object_condition {
+    ($object:ty) => {
+        pub fn get_object_condition(object: &$object) -> Option<Vec<Condition>> {
+            object
+                .status
+                .as_ref()?
+                .conditions
+                .as_ref()
+                .map(|conditions| {
+                    conditions
+                        .iter()
+                        .map(|x| Condition {
+                            type_: x.type_.clone(),
+                            status: x.status.clone(),
+                        })
+                        .collect()
+                })
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! object_taints {
+    ($object:ty) => {
+        pub fn get_object_taints(object: &$object) -> Option<Vec<Taint>> {
+            object.spec.as_ref()?.taints.as_ref().map(|taints| {
+                taints
+                    .iter()
+                    .map(|x| Taint {
+                        key: x.key.clone(),
+                        value: x.value.clone().unwrap_or_default(),
+                        effect: x.effect.clone(),
+                    })
+                    .collect()
+            })
+        }
+    };
 }

@@ -78,18 +78,6 @@ impl ConfigSourceApp {
 
         let mut height = 52.0;
 
-        if selected {
-            match variant {
-                SelectedLogType::LoadFromFile => {
-                    height += 6.0 + 24.0;
-                }
-                SelectedLogType::LoadFromYaml => {
-                    height += 6.0 + 80.0;
-                }
-                _ => {}
-            }
-        }
-
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
 
         ui.painter()
@@ -105,7 +93,7 @@ impl ConfigSourceApp {
         let inner_rect = rect.shrink2(egui::vec2(14.0, 10.0));
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner_rect), |ui| {
-            ui.horizontal(|ui| {
+            let row_resp = ui.horizontal(|ui| {
                 let (indicator_rect, _) =
                     ui.allocate_exact_size(egui::vec2(2.0, 30.0), egui::Sense::hover());
 
@@ -142,7 +130,6 @@ impl ConfigSourceApp {
 
             if selected {
                 ui.add_space(6.0);
-
                 match variant {
                     SelectedLogType::LoadFromFile => {
                         ui.add(

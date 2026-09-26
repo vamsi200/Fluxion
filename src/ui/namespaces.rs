@@ -29,16 +29,35 @@ impl Health {
     }
 }
 
-// fn pod_health(p: &Pod) -> (Health, &'static str) {
-//     match p.pod_condition.as_str() {
-//         "Running" if p.ready => (Health::Ok, "Running"),
-//         "Running" => (Health::Warn, "Running (not ready)"),
-//         "Succeeded" => (Health::Ok, "Succeeded"),
-//         "Pending" => (Health::Warn, "Pending"),
-//         "Failed" => (Health::Err, "Failed"),
-//         _ => (Health::Warn, "Unknown"),
-//     }
-// }
+fn pod_health(p: &Pod) -> (Health, &'static str) {
+    if let Some(status) = p.status.as_ref() {
+        match status.as_ref() {
+            "Running" if p.is_ready() => (Health::Ok, "Running"),
+            "Running" => (Health::Warn, "Running (not ready)"),
+            "Succeeded" => (Health::Ok, "Succeeded"),
+            "Pending" => (Health::Warn, "Pending"),
+            "Failed" => (Health::Err, "Failed"),
+            _ => (Health::Warn, "Unknown"),
+        }
+    } else {
+        (Health::Warn, "Unknown")
+    }
+}
+
+fn workload_health(d: &Deployment) -> (Health, &'static str, String) {
+    let label = format!("{}/{}", d.deployment_ready.0, d.deployment_ready.1);
+
+    let h = if d.deployment_ready.0 == 0 {
+        (Health::Warn, "Scaled to zero", label)
+    } else if d.deployment_ready.1 == d.deployment_ready.0 {
+        (Health::Ok, "Ready", label)
+    } else if d.deployment_ready.1 == 0 {
+        (Health::Err, "Down", label)
+    } else {
+        (Health::Warn, "Degraded", label)
+    };
+    h
+}
 
 fn view_head(ui: &mut egui::Ui, t: &OvTheme, kind: &str, name: &str, chip: Option<&str>) {
     ui.horizontal(|ui| {
@@ -70,14 +89,23 @@ pub fn namespace_view(
     configmaps: &[ConfigMap],
     secrets: &[Secret],
     t: &OvTheme,
-    on_nav: &mut dyn FnMut(&str, &str), // (kind, name) for row clicks
+    // on_nav: &mut dyn FnMut(&str, &str), // (kind, name) for row clicks
 ) {
     egui::ScrollArea::vertical().show(ui, |ui| {
         view_head(ui, t, "namespace", &ns.name, Some(&format!("age 0")));
 
-        let failing = pods.iter().filter(|p| true).count();
-        let running = pods.iter().filter(|p| false).count();
-        let degraded = deployments.iter().filter(|d| false).count();
+        let failing = pods
+            .iter()
+            .filter(|p| pod_health(p).0 == Health::Err)
+            .count();
+        let running = pods
+            .iter()
+            .filter(|p| pod_health(p).0 == Health::Ok)
+            .count();
+        let degraded = deployments
+            .iter()
+            .filter(|d| workload_health(d).0 != Health::Ok)
+            .count();
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
@@ -121,16 +149,16 @@ pub fn namespace_view(
 
         ui.add_space(16.0);
 
-        collection_table(ui, t, pods, deployments, on_nav);
+        collection_table(ui, t, pods, deployments);
     });
 }
 
-fn collection_table(
+pub fn collection_table(
     ui: &mut egui::Ui,
     t: &OvTheme,
     pods: &[Pod],
     deployments: &[Deployment],
-    on_nav: &mut dyn FnMut(&str, &str),
+    // on_nav: &mut dyn FnMut(&str, &str),
 ) {
     let total = pods.len() + deployments.len();
 
@@ -173,35 +201,59 @@ fn collection_table(
             body.rows(24.0, total, |mut r| {
                 let idx = r.index();
 
-                // let (kind, name, status_text, status_color, age): (
-                //     &str,
-                //     &str,
-                //     String,
-                //     Color32,
-                //     &str,
-                // ) = if idx < deployments.len() {
-                //     let d = &deployments[idx];
-                //     // let (h, label, frac) = workload_health(d);
-                //     (
-                //         "Deployment",
-                //         &d.name,
-                //         format!("{label} · {frac}"),
-                //         h.color(t),
-                //         &d.age,
-                //     )
-                // } else {
-                //     let p = &pods[idx - deployments.len()];
-                //     let (h, label) = pod_health(p);
-                //     ("Pod", &p.name, label.to_string(), h.color(t), &p.age)
-                // };
+                let (kind, name, status_text, status_color, age): (
+                    &str,
+                    &str,
+                    String,
+                    Color32,
+                    &str,
+                ) = if idx < deployments.len() {
+                    let d = &deployments[idx];
+                    let (h, label, frac) = workload_health(d);
+                    (
+                        "Deployment",
+                        &d.name,
+                        format!("{label} · {frac}"),
+                        h.color(t),
+                        &d.creation_time
+                            .clone()
+                            .map(convert_time)
+                            .transpose()
+                            .unwrap_or_default()
+                            .unwrap_or_default(),
+                    )
+                } else {
+                    let p = &pods[idx - deployments.len()];
+                    let (h, label) = pod_health(p);
+                    (
+                        "Pod",
+                        &p.name,
+                        label.to_string(),
+                        h.color(t),
+                        &p.creation_time
+                            .clone()
+                            .map(convert_time)
+                            .transpose()
+                            .unwrap_or_default()
+                            .unwrap_or_default(),
+                    )
+                };
 
                 r.col(|ui| {
-                    ui.label(RichText::new("").color(t.muted).size(12.0));
-                });
-                r.col(|ui| {
-                    ui.label(RichText::new("").color(t.value).size(12.0));
+                    ui.label(RichText::new(kind).color(t.muted).size(12.0));
                 });
 
+                r.col(|ui| {
+                    ui.label(RichText::new(name).color(t.value).size(12.0));
+                });
+
+                r.col(|ui| {
+                    ui.label(RichText::new(status_text).color(t.value).size(12.0));
+                });
+
+                r.col(|ui| {
+                    ui.label(RichText::new(age).color(t.muted).size(12.0));
+                });
                 let resp = r.response();
                 // if resp.clicked() {
                 //     let kind_key = if kind == "Deployment" {

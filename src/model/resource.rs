@@ -1,10 +1,33 @@
-use crate::{cluster::fetch::convert_time, error::ConvertError, get_image_generic};
+use crate::{
+    cluster::fetch::convert_time, error::ConvertError, get_image_generic, object_condition,
+    object_taints,
+};
 use k8s_openapi::{
     api::core::v1::{NodeCondition, PodCondition},
     apimachinery::pkg::apis::meta::v1::Time,
 };
 use kube::ResourceExt;
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
+pub struct Condition {
+    pub type_: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd)]
+pub struct Taint {
+    pub key: String,
+    pub value: String,
+    pub effect: String,
+}
+
+// impl_object_condition!(k8s_openapi::api::core::v1::Pod);
+// impl_object_condition!(k8s_openapi::api::core::v1::Namespace);
+// impl_object_condition!(k8s_openapi::api::apps::v1::Deployment);
+// impl_object_condition!(k8s_openapi::api::apps::v1::StatefulSet);
+// impl_object_condition!(k8s_openapi::api::apps::v1::DaemonSet);
+// impl_object_condition!(k8s_openapi::api::core::v1::Service);
 
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub struct Node {
@@ -14,10 +37,82 @@ pub struct Node {
     pub roles: Option<Vec<String>>,
     pub version: Option<String>,
     pub creation_time: Option<Time>,
-    pub cpu: Option<String>,
-    pub memory: Option<String>,
+    pub node_capacity: NodeCapacity,
     pub internal_ip: Option<Vec<String>>,
     pub sys_info: Option<SysInfo>,
+    pub unschedulable: Option<bool>,
+    pub conditions: Option<Vec<Condition>>,
+    pub taints: Option<Vec<Taint>>,
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Default)]
+pub struct NodeCapacity {
+    pub cpu: Cpu,
+    pub memory: Memory,
+    pub pods: Pods_,
+}
+
+impl NodeCapacity {
+    fn from_status(status: &k8s_openapi::api::core::v1::NodeStatus) -> Self {
+        let capacity = status.capacity.as_ref();
+        let allocatable = status.allocatable.as_ref();
+
+        Self {
+            cpu: Cpu {
+                cap: capacity
+                    .and_then(|c| c.get("cpu"))
+                    .map(|q| q.0.clone())
+                    .unwrap_or_default(),
+
+                alloc: allocatable
+                    .and_then(|a| a.get("cpu"))
+                    .map(|q| q.0.clone())
+                    .unwrap_or_default(),
+            },
+
+            memory: Memory {
+                cap: capacity
+                    .and_then(|c| c.get("memory"))
+                    .map(|q| q.0.clone())
+                    .unwrap_or_default(),
+
+                alloc: allocatable
+                    .and_then(|a| a.get("memory"))
+                    .map(|q| q.0.clone())
+                    .unwrap_or_default(),
+            },
+
+            pods: Pods_ {
+                cap: capacity
+                    .and_then(|c| c.get("pods"))
+                    .map(|q| q.0.clone())
+                    .unwrap_or_default(),
+
+                alloc: allocatable
+                    .and_then(|a| a.get("pods"))
+                    .map(|q| q.0.clone())
+                    .unwrap_or_default(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Default)]
+pub struct Cpu {
+    pub cap: String,
+    pub alloc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Default)]
+pub struct Memory {
+    pub cap: String,
+    pub alloc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, PartialOrd, Default)]
+pub struct Pods_ {
+    pub cap: String,
+    pub alloc: String,
 }
 
 impl Node {
@@ -73,11 +168,16 @@ impl Node {
             None
         }
     }
+
+    object_condition!(k8s_openapi::api::core::v1::Node);
+    object_taints!(k8s_openapi::api::core::v1::Node);
 }
 
 impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Node) -> Result<Self, Self::Error> {
+        let conditions = Self::get_object_condition(&value).as_ref().cloned();
+        let taints = Self::get_object_taints(&value).as_ref().cloned();
         let labels = value.metadata.labels.unwrap_or_default();
         let node_condition = value
             .status
@@ -102,6 +202,12 @@ impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
             None
         };
 
+        let node_capacity = if let Some(val) = value.status.as_ref() {
+            NodeCapacity::from_status(val)
+        } else {
+            NodeCapacity::default()
+        };
+
         Ok(Self {
             uid: value
                 .metadata
@@ -120,18 +226,12 @@ impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
                     .and_then(|ni| Some(ni.kubelet_version.clone()))
             }),
             creation_time: value.metadata.creation_timestamp,
-            cpu: value
-                .status
-                .as_ref()
-                .and_then(|status| status.capacity.as_ref())
-                .and_then(|capacity| capacity.get("cpu").and_then(|s| Some(s.0.clone()))),
-            memory: value
-                .status
-                .as_ref()
-                .and_then(|status| status.capacity.as_ref())
-                .and_then(|capacity| capacity.get("memory").and_then(|s| Some(s.0.clone()))),
+            node_capacity,
             internal_ip,
             sys_info,
+            unschedulable: value.spec.as_ref().and_then(|x| x.unschedulable),
+            conditions,
+            taints,
         })
     }
 }
@@ -169,6 +269,15 @@ impl NodeStatus {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct NamespaceResources {
+    pub pods: Vec<Pod>,
+    pub deployments: Vec<Deployment>,
+    pub services: Vec<ServiceAccount>,
+    pub configmaps: Vec<ConfigMap>,
+    pub secrets: Vec<Secret>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Namespace {
     pub uid: String,
@@ -204,6 +313,27 @@ pub struct Pod {
     pub creation_time: Option<Time>,
 }
 
+impl Pod {
+    pub fn is_ready(&self) -> bool {
+        self.pod_condition
+            .iter()
+            .find(|x| x.type_ == "Ready")
+            .map(|y| y.status == "True")
+            .unwrap_or(false)
+    }
+
+    pub fn age(&self) -> String {
+        self.creation_time
+            .clone()
+            .map(convert_time)
+            .transpose()
+            .unwrap_or_default()
+            .unwrap_or_default()
+    }
+
+    object_condition!(k8s_openapi::api::core::v1::Node);
+}
+
 impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Pod) -> Result<Self, Self::Error> {
@@ -226,6 +356,14 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
     }
 }
 
+#[derive(PartialEq, Debug, Clone)]
+pub enum DeploymentHealth {
+    Healthy,
+    Progressing,
+    Degraded,
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Deployment {
     pub uid: String,
@@ -234,6 +372,8 @@ pub struct Deployment {
     pub creation_time: Option<Time>,
     pub images: Vec<String>,
     pub revision: Option<String>,
+    pub deployment_health: DeploymentHealth,
+    pub deployment_ready: (i32, i32),
 }
 
 impl Deployment {
@@ -251,11 +391,103 @@ impl Deployment {
             None
         }
     }
+
+    pub fn age(&self) -> String {
+        self.creation_time
+            .clone()
+            .map(convert_time)
+            .transpose()
+            .unwrap_or_default()
+            .unwrap_or_default()
+    }
+
+    pub fn deployment_ready(deployment: &k8s_openapi::api::apps::v1::Deployment) -> (i32, i32) {
+        let desired = deployment
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.replicas)
+            .unwrap_or(1);
+
+        let ready = deployment
+            .status
+            .as_ref()
+            .and_then(|status| status.ready_replicas)
+            .unwrap_or(0);
+
+        (ready, desired)
+    }
+
+    fn has_condition(
+        status: &k8s_openapi::api::apps::v1::DeploymentStatus,
+        condition_type: &str,
+        condition_status: &str,
+    ) -> bool {
+        status
+            .conditions
+            .as_ref()
+            .map(|conditions| {
+                conditions.iter().any(|condition| {
+                    condition.type_ == condition_type && condition.status == condition_status
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    fn has_condition_reason(
+        status: &k8s_openapi::api::apps::v1::DeploymentStatus,
+        condition_type: &str,
+        reason: &str,
+    ) -> bool {
+        status
+            .conditions
+            .as_ref()
+            .map(|conditions| {
+                conditions.iter().any(|condition| {
+                    condition.type_ == condition_type && condition.reason.as_deref() == Some(reason)
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    pub fn deployment_health(
+        deployment: &k8s_openapi::api::apps::v1::Deployment,
+    ) -> DeploymentHealth {
+        let Some(status) = &deployment.status else {
+            return DeploymentHealth::Unknown;
+        };
+
+        let desired = deployment
+            .spec
+            .as_ref()
+            .and_then(|spec| spec.replicas)
+            .unwrap_or(1);
+
+        let ready = status.ready_replicas.unwrap_or(0);
+
+        if ready == desired {
+            return DeploymentHealth::Healthy;
+        }
+
+        if Self::has_condition(status, "ReplicaFailure", "True")
+            || Self::has_condition_reason(status, "Progressing", "ProgressDeadlineExceeded")
+        {
+            return DeploymentHealth::Degraded;
+        }
+
+        if Self::has_condition(status, "Progressing", "True") {
+            return DeploymentHealth::Progressing;
+        }
+
+        DeploymentHealth::Degraded
+    }
 }
 
 impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployment {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::apps::v1::Deployment) -> Result<Self, Self::Error> {
+        let health = Self::deployment_health(&value);
+        let deployment_ready = Self::deployment_ready(&value);
+
         Ok(Self {
             images: Self::get_image(&value),
             revision: Self::get_revision(&value),
@@ -271,6 +503,8 @@ impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployment {
                 "[Deployment] metadata.namespace",
             ))?,
             creation_time: value.metadata.creation_timestamp,
+            deployment_health: health,
+            deployment_ready,
         })
     }
 }

@@ -2,19 +2,26 @@
 
 use crate::{
     app::state::{
-        AppEvent, BackendCommand, ObjectType,
+        AppEvent, BackendCommand, ObjectType, ResourceScope,
         SetupPhase::{self, Ready, ResourcesLoaded},
         SetupState,
     },
-    model::resource::{Namespace, Node},
+    model::resource::{
+        ConfigMap, Deployment, Namespace, NamespaceResources, NetworkService, Node, Pod, Secret,
+        ServiceAccount,
+    },
     setup::{
         BootApp, Config, ConfigLoadType, ConfigSourceApp, ContextSelectionApp,
         ContextSelectionResult, SetupView, get_kube_contexts,
     },
-    ui::{nodes::nodes_collection, *},
+    ui::{
+        namespaces::namespace_view,
+        nodes::{node_overview, nodes_collection},
+        *,
+    },
 };
 use log::info;
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{
     Notify,
     mpsc::{Receiver, Sender},
@@ -29,6 +36,12 @@ pub struct BackendHandle {
 pub struct Data {
     pub node_data: Option<Vec<Node>>,
     pub namespace_data: Option<Vec<Namespace>>,
+    pub namespace_resources: HashMap<String, NamespaceResources>,
+    pub pod_data: Option<Vec<Pod>>,
+    pub deployment_data: Option<Vec<Deployment>>,
+    pub service_data: Option<Vec<ServiceAccount>>,
+    pub config_maps_data: Option<Vec<ConfigMap>>,
+    pub secrets_data: Option<Vec<Secret>>,
     pub error: Option<String>,
     pub loading: bool,
 }
@@ -80,19 +93,50 @@ impl App {
                 self.state.setup.phase = Ready;
             }
             AppEvent::ResourcesFailed(err) => self.state.setup.phase = SetupPhase::ResourcesFailed,
-            AppEvent::ObjectLoaded(obj) => match obj {
-                ObjectType::Nodes(nodes) => {
-                    self.state.data.node_data = Some(nodes);
-                    self.state.data.loading = false;
-                    self.state.data.error = None;
+            AppEvent::ObjectLoaded { scope, object } => {
+                match scope {
+                    ResourceScope::Cluster => match object {
+                        ObjectType::Nodes(nodes) => {
+                            self.state.data.node_data = Some(nodes);
+                        }
+                        ObjectType::Namespaces(namespaces) => {
+                            self.state.data.namespace_data = Some(namespaces);
+                        }
+                        _ => {}
+                    },
+
+                    ResourceScope::Namespace(namespace) => {
+                        let resources = self
+                            .state
+                            .data
+                            .namespace_resources
+                            .entry(namespace)
+                            .or_default();
+
+                        match object {
+                            ObjectType::Pods(pods) => {
+                                resources.pods = pods;
+                            }
+                            ObjectType::Deployments(deployments) => {
+                                resources.deployments = deployments;
+                            }
+                            ObjectType::ServiceAccounts(sa) => {
+                                resources.services = sa;
+                            }
+                            ObjectType::ConfigMaps(cm) => {
+                                resources.configmaps = cm;
+                            }
+                            ObjectType::Secrets(secrets) => {
+                                resources.secrets = secrets;
+                            }
+                            _ => {}
+                        }
+                    }
                 }
-                ObjectType::Namespaces(namespaces) => {
-                    self.state.data.namespace_data = Some(namespaces);
-                    self.state.data.loading = false;
-                    self.state.data.error = None;
-                }
-                _ => {}
-            },
+
+                self.state.data.loading = false;
+                self.state.data.error = None;
+            }
             AppEvent::ObjectFailed(err) => {
                 self.state.data.error = Some(err);
                 self.state.data.loading = false;
@@ -168,24 +212,72 @@ impl App {
                     let central_panel = egui::containers::panel::CentralPanel::default()
                         .frame(egui::Frame::NONE.fill(colors::BG));
 
-                    if self.state.view_state.view == View::Nodes {
-                        central_panel.show(ctx, |ui| {
-                            nodes_collection(ui, &mut self.state);
-                            // if let Some(nodes) = &self.state.data.node_data {
-                            //     for node in nodes {
-                            //         node_overview(ui, node, &OvTheme::default());
-                            //     }
-                        });
+                    match self.state.view_state.view {
+                        View::Nodes => {
+                            central_panel.show(ctx, |ui| {
+                                if let Some(nodes) = self.state.data.node_data.as_ref() {
+                                    match self.state.view_state.selected_node.as_deref() {
+                                        Some(node_name) => {
+                                            if let Some(node) =
+                                                nodes.iter().find(|n| n.name == node_name)
+                                            {
+                                                node_overview(
+                                                    ui,
+                                                    node,
+                                                    &OvTheme::default(),
+                                                    &mut self.state.view_state.selected_node,
+                                                );
+                                            }
+                                        }
+
+                                        None => {
+                                            nodes_collection(
+                                                ui,
+                                                &mut self.state.view_state.selected_node,
+                                                nodes,
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        }
+
+                        View::Namespaces => {
+                            central_panel.show(ctx, |ui| {
+                                let Some(namespace_name) =
+                                    self.state.view_state.selected_namespace.as_deref()
+                                else {
+                                    return;
+                                };
+
+                                let Some(namespace) =
+                                    self.state.data.namespace_data.as_ref().and_then(
+                                        |namespaces| {
+                                            namespaces.iter().find(|n| n.name == namespace_name)
+                                        },
+                                    )
+                                else {
+                                    return;
+                                };
+
+                                if let Some(resources) =
+                                    self.state.data.namespace_resources.get(namespace_name)
+                                {
+                                    namespace_view(
+                                        ui,
+                                        namespace,
+                                        &resources.pods,
+                                        &resources.deployments,
+                                        &resources.services,
+                                        &resources.configmaps,
+                                        &resources.secrets,
+                                        &OvTheme::default(),
+                                    );
+                                }
+                            });
+                        }
+                        _ => {}
                     }
-                    // if self.state.view_state.selected_namespace.is_some() {
-                    //     central_panel.show(ctx, |ui| {
-                    //         if let Some(namespaces) = &self.state.data.namespace_data {
-                    //             for namespace in namespaces {
-                    //                 namespace_view(ui, namespace, &OvTheme::default());
-                    //             }
-                    //         }
-                    //     });
-                    // }
                 }
                 _ => ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             }

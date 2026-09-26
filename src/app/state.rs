@@ -3,6 +3,12 @@ use crate::{
     setup::{ConfigLoadType, ContextSelectionResult, DiscoveredConfig, SetupView},
 };
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum ResourceScope {
+    Cluster,
+    Namespace(String),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObjectType {
     Nodes(Vec<Node>),
@@ -39,7 +45,10 @@ pub enum AppEvent {
     ContextNotFound,
     ContextConnectionFailed(String),
 
-    ObjectLoaded(ObjectType),
+    ObjectLoaded {
+        scope: ResourceScope,
+        object: ObjectType,
+    },
     ObjectFailed(String),
 
     ResourcesLoaded,
@@ -49,6 +58,7 @@ pub enum AppEvent {
 // UI to backend communication
 pub enum BackendCommand {
     LoadConfig(ConfigLoadType),
+    WithNamespace(String),
     ConnectCluster,
     LoadResources,
     ReloadConfig,

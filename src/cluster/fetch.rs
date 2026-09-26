@@ -2,6 +2,7 @@
 
 use k8s_openapi::{
     ClusterResourceScope, NamespaceResourceScope,
+    api::core::v1::Service,
     apimachinery::pkg::apis::meta::v1::{OwnerReference, Time},
     jiff::{self, Timestamp},
 };
@@ -9,7 +10,7 @@ use kube::{Api, Client, api::ListParams};
 
 use crate::{
     activity::{ResourceKind, ResourceRef},
-    app::state::{AppEvent, BackendCommand, ObjectType},
+    app::state::{AppEvent, BackendCommand, ObjectType, ResourceScope},
     cluster_owner, fetch_all, fetch_all_namespaced, fetch_by_name, impl_has_spec,
     model::resource::*,
     namespaced_owner,
@@ -56,6 +57,7 @@ pub async fn connect_to_cluster(
 async fn fetch_and_send<F, T>(
     fetch: F,
     msg_sender: &tokio::sync::mpsc::Sender<AppEvent>,
+    namespace: Option<String>,
     object_type: impl Fn(T) -> ObjectType,
 ) -> anyhow::Result<()>
 where
@@ -63,9 +65,67 @@ where
     T: std::fmt::Debug,
 {
     let result = fetch.await?;
+
+    let scope = match namespace {
+        Some(namespace) => ResourceScope::Namespace(namespace),
+        None => ResourceScope::Cluster,
+    };
+
     msg_sender
-        .send(AppEvent::ObjectLoaded(object_type(result)))
+        .send(AppEvent::ObjectLoaded {
+            scope,
+            object: object_type(result),
+        })
         .await?;
+
+    Ok(())
+}
+
+pub async fn load_objects_with_ns(
+    namespace: String,
+    client: Client,
+    tx: tokio::sync::mpsc::Sender<AppEvent>,
+    sender: tokio::sync::mpsc::Sender<KubectlCommand>,
+) -> anyhow::Result<()> {
+    let (pods, deployments, services, config_maps, secrets) = tokio::join!(
+        fetch_and_send(
+            fetch_pods_with_namespace(client.clone(), &namespace, sender.clone(),),
+            &tx,
+            Some(namespace.clone()),
+            ObjectType::Pods,
+        ),
+        fetch_and_send(
+            fetch_deployments_with_namespace(client.clone(), &namespace, sender.clone(),),
+            &tx,
+            Some(namespace.clone()),
+            ObjectType::Deployments,
+        ),
+        fetch_and_send(
+            fetch_services_with_namespace(client.clone(), &namespace, sender.clone(),),
+            &tx,
+            Some(namespace.clone()),
+            ObjectType::ServiceAccounts,
+        ),
+        fetch_and_send(
+            fetch_config_maps_with_namespace(client.clone(), &namespace, sender.clone(),),
+            &tx,
+            Some(namespace.clone()),
+            ObjectType::ConfigMaps,
+        ),
+        fetch_and_send(
+            fetch_secrets_with_namespace(client.clone(), &namespace, sender,),
+            &tx,
+            Some(namespace.clone()),
+            ObjectType::Secrets,
+        ),
+    );
+
+    pods?;
+    deployments?;
+    services?;
+    config_maps?;
+    secrets?;
+
     Ok(())
 }
 
@@ -75,60 +135,83 @@ pub fn load_resources(
     producer: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) -> anyhow::Result<()> {
     tokio::task::spawn(async move {
-        let (nodes, pods, deployments, namespaces) = tokio::join!(
+        let (nodes, pods, deployments, namespaces, _, services, config_maps, secrets) = tokio::join!(
             fetch_and_send(
                 fetch_nodes(client.clone(), &producer),
                 &tx,
+                None,
                 ObjectType::Nodes,
             ),
-            fetch_and_send(fetch_pods(client.clone(), &producer), &tx, ObjectType::Pods,),
+            fetch_and_send(
+                fetch_pods(client.clone(), &producer),
+                &tx,
+                None,
+                ObjectType::Pods,
+            ),
             fetch_and_send(
                 fetch_deployments(client.clone(), &producer),
                 &tx,
+                None,
                 ObjectType::Deployments,
             ),
             fetch_and_send(
-                fetch_namespaces(client, &producer),
+                fetch_namespaces(client.clone(), &producer),
                 &tx,
+                None,
                 ObjectType::Namespaces,
+            ),
+            fetch_and_send(
+                fetch_deployments(client.clone(), &producer),
+                &tx,
+                None,
+                ObjectType::Deployments,
+            ),
+            fetch_and_send(
+                fetch_service_accounts(client.clone(), &producer),
+                &tx,
+                None,
+                ObjectType::ServiceAccounts,
+            ),
+            fetch_and_send(
+                fetch_config_maps(client.clone(), &producer),
+                &tx,
+                None,
+                ObjectType::ConfigMaps,
+            ),
+            fetch_and_send(
+                fetch_secrets(client, &producer),
+                &tx,
+                None,
+                ObjectType::Secrets,
             ),
         );
 
         if let Err(e) = nodes {
-            tx.send(AppEvent::ResourcesFailed(String::from(
-                "Failed to load nodes",
-            )))
-            .await
-            .unwrap();
             eprintln!("Failed to load nodes: {e}");
         }
 
         if let Err(e) = pods {
-            tx.send(AppEvent::ResourcesFailed(String::from(
-                "Failed to load pods",
-            )))
-            .await
-            .unwrap();
             eprintln!("Failed to load pods: {e}");
         }
 
         if let Err(e) = deployments {
-            tx.send(AppEvent::ResourcesFailed(String::from(
-                "Failed to load deployments",
-            )))
-            .await
-            .unwrap();
             eprintln!("Failed to load deployments: {e}");
         }
 
         if let Err(e) = namespaces {
-            tx.send(AppEvent::ResourcesFailed(String::from(
-                "Failed to load namespaces",
-            )))
-            .await
-            .unwrap();
-
             eprintln!("Failed to load namespaces: {e}");
+        }
+
+        if let Err(e) = services {
+            eprintln!("Failed to load services: {e}");
+        }
+
+        if let Err(e) = config_maps {
+            eprintln!("Failed to load config maps: {e}");
+        }
+
+        if let Err(e) = secrets {
+            eprintln!("Failed to load secrets: {e}");
         }
     });
 
@@ -279,15 +362,76 @@ pub async fn fetch_pods(
 pub async fn fetch_pods_with_namespace(
     client: Client,
     namespace: &str,
+    tx: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) -> anyhow::Result<Vec<Pod>> {
-    //TODO: add cmd here
-    let pods = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
-    let list = pods.list(&ListParams::default()).await?;
+    Ok(fetch_all_namespaced!(
+        client,
+        k8s_openapi::api::core::v1::Pod,
+        Pod,
+        tx,
+        crate::record_cmds::KubectlResource::Pods,
+        namespace
+    ))
+}
 
-    Ok(list
-        .into_iter()
-        .map(|v| v.try_into())
-        .collect::<anyhow::Result<Vec<Pod>, _>>()?)
+pub async fn fetch_deployments_with_namespace(
+    client: Client,
+    namespace: &str,
+    tx: tokio::sync::mpsc::Sender<KubectlCommand>,
+) -> anyhow::Result<Vec<Deployment>> {
+    Ok(fetch_all_namespaced!(
+        client,
+        k8s_openapi::api::apps::v1::Deployment,
+        Deployment,
+        tx,
+        crate::record_cmds::KubectlResource::Deployments,
+        namespace
+    ))
+}
+
+pub async fn fetch_services_with_namespace(
+    client: Client,
+    namespace: &str,
+    tx: tokio::sync::mpsc::Sender<KubectlCommand>,
+) -> anyhow::Result<Vec<ServiceAccount>> {
+    Ok(fetch_all_namespaced!(
+        client,
+        k8s_openapi::api::core::v1::ServiceAccount,
+        ServiceAccount,
+        tx,
+        crate::record_cmds::KubectlResource::ServiceAccounts,
+        namespace
+    ))
+}
+
+pub async fn fetch_config_maps_with_namespace(
+    client: Client,
+    namespace: &str,
+    tx: tokio::sync::mpsc::Sender<KubectlCommand>,
+) -> anyhow::Result<Vec<ConfigMap>> {
+    Ok(fetch_all_namespaced!(
+        client,
+        k8s_openapi::api::core::v1::ConfigMap,
+        ConfigMap,
+        tx,
+        crate::record_cmds::KubectlResource::ConfigMaps,
+        namespace
+    ))
+}
+
+pub async fn fetch_secrets_with_namespace(
+    client: Client,
+    namespace: &str,
+    tx: tokio::sync::mpsc::Sender<KubectlCommand>,
+) -> anyhow::Result<Vec<Secret>> {
+    Ok(fetch_all_namespaced!(
+        client,
+        k8s_openapi::api::core::v1::Secret,
+        Secret,
+        tx,
+        crate::record_cmds::KubectlResource::Secrets,
+        namespace
+    ))
 }
 
 pub async fn fetch_deployments(
@@ -754,7 +898,7 @@ pub async fn fetch_namespace_relaionships(
         name: namespace.to_string(),
         uid: ns_uid,
     };
-    let pods = fetch_pods_with_namespace(client.clone(), namespace).await?;
+    let pods = fetch_pods_with_namespace(client.clone(), namespace, sender.clone()).await?;
 
     let mut relationships = Vec::new();
     for pod in pods {
@@ -774,6 +918,8 @@ pub async fn fetch_namespace_relaionships(
         client,
         k8s_openapi::api::apps::v1::ReplicaSet,
         ReplicaSet,
+        sender,
+        crate::record_cmds::KubectlResource::ReplicaSets,
         namespace
     );
 

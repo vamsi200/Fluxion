@@ -10,7 +10,10 @@ use Fluxion::{
         app::{App, BackendHandle, ClusterConfigInfo},
         state::{AppEvent, BackendCommand},
     },
-    cluster::fetch::{connect_to_cluster, load_resources},
+    cluster::fetch::{
+        connect_to_cluster, fetch_deployments, fetch_node, fetch_pods, load_objects_with_ns,
+        load_resources,
+    },
     record_cmds::KubectlCommand,
     setup::{Cluster, get_kube_contexts},
 };
@@ -88,6 +91,30 @@ fn spawn_cluster_fetcher(
                         continue;
                     }
                 }
+                BackendCommand::WithNamespace(namespace) => {
+                    log::info!("loading data for namespace: {namespace}");
+                    let cluster = match connect_to_cluster(&tx).await {
+                        Ok(cluster) => cluster,
+                        Err(e) => {
+                            let _ = tx
+                                .send(AppEvent::ContextConnectionFailed(e.to_string()))
+                                .await;
+                            continue;
+                        }
+                    };
+
+                    if let Err(e) = load_objects_with_ns(
+                        namespace,
+                        cluster.client,
+                        tx.clone(),
+                        producer.clone(),
+                    )
+                    .await
+                    {
+                        let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                        continue;
+                    }
+                }
             }
         }
 
@@ -98,6 +125,13 @@ fn spawn_cluster_fetcher(
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
+    let client = Client::try_default().await?;
+    let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
+
+    // let pods = fetch_deployments(client, &producer).await.unwrap();
+    // for pod in pods {
+    //     println!("{}", pod.desired());
+    // }
 
     // println!(
     //     "{:?}",
@@ -140,6 +174,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     fluxion.state.backend_handle = Some(backend_handle);
+    fluxion.app().await.unwrap();
 
     // //
     // let client = Client::try_default().await?;
@@ -170,8 +205,6 @@ async fn main() -> anyhow::Result<()> {
     //     );
     // });
     //
-
-    fluxion.app().await.unwrap();
 
     // let (log_producer, mut log_consumer) = tokio::sync::mpsc::channel::<Vec<RawLog>>(1024);
     //
