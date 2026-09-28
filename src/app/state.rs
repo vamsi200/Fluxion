@@ -1,4 +1,6 @@
 use crate::{
+    activity::ResourceRef,
+    cluster::search::SearchData,
     model::resource::*,
     setup::{ConfigLoadType, ContextSelectionResult, DiscoveredConfig, SetupView},
 };
@@ -96,4 +98,12 @@ pub struct SetupState {
     pub selected_context: Option<usize>,
     pub config_source: Option<ConfigLoadType>,
     pub error: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SearchCommand {
+    Add(SearchData),
+    Remove(ResourceRef),
+    Update(SearchData),
+    Rebuild(Vec<SearchData>),
 }

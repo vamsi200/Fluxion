@@ -10,9 +10,12 @@ use Fluxion::{
         app::{App, BackendHandle, ClusterConfigInfo},
         state::{AppEvent, BackendCommand},
     },
-    cluster::fetch::{
-        connect_to_cluster, fetch_deployments, fetch_node, fetch_pods, load_objects_with_ns,
-        load_resources,
+    cluster::{
+        fetch::{
+            connect_to_cluster, fetch_deployments, fetch_namespaces, fetch_node, fetch_nodes,
+            fetch_pods, load_objects_with_ns, load_resources,
+        },
+        search::{Searchable, search_object},
     },
     record_cmds::KubectlCommand,
     setup::{Cluster, get_kube_contexts},
@@ -20,6 +23,7 @@ use Fluxion::{
 use chrono::{DateTime, Local};
 use eframe::egui_wgpu::capture;
 use egui::TextBuffer;
+use frizbee::Matcher;
 use futures::{StreamExt, TryStreamExt};
 use k8s_openapi::api::core::v1::Pod;
 use kube::{
@@ -125,8 +129,37 @@ fn spawn_cluster_fetcher(
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
+    // let needle = "test";
+    // let haystacks = ["st", "te", "er", "sdm", "test"];
+    //
+    // let mut matcher = Matcher::new(needle, &frizbee::Config::default());
+    //
+    // let matched = matcher.match_list(&haystacks);
+    //
+    // println!("{:?}", matched);
+
     let client = Client::try_default().await?;
     let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
+
+    let mut entries = Vec::new();
+
+    let nodes = fetch_nodes(client.clone(), &producer).await.unwrap();
+    let pods = fetch_pods(client.clone(), &producer).await.unwrap();
+    let namespaces = fetch_namespaces(client, &producer).await.unwrap();
+
+    for node in nodes {
+        entries.push(node.search_data());
+    }
+
+    for pod in pods {
+        entries.push(pod.search_data());
+    }
+
+    for namespace in namespaces {
+        entries.push(namespace.search_data());
+    }
+
+    println!("{}", search_object(&entries, "kube-node")?);
 
     // let pods = fetch_deployments(client, &producer).await.unwrap();
     // for pod in pods {
@@ -160,21 +193,21 @@ async fn main() -> anyhow::Result<()> {
     // write_init_config(&config)?;
     // println!("{:?}", get_init_config()?);
 
-    let mut fluxion = App::default();
-
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
-    let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
-
-    let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
-
-    spawn_cluster_fetcher(tx, bc_rx, producer);
-    let backend_handle = BackendHandle {
-        commands: bc_tx,
-        events: rx,
-    };
-
-    fluxion.state.backend_handle = Some(backend_handle);
-    fluxion.app().await.unwrap();
+    // let mut fluxion = App::default();
+    //
+    // let (tx, mut rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
+    // let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
+    //
+    // let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
+    //
+    // spawn_cluster_fetcher(tx, bc_rx, producer);
+    // let backend_handle = BackendHandle {
+    //     commands: bc_tx,
+    //     events: rx,
+    // };
+    //
+    // fluxion.state.backend_handle = Some(backend_handle);
+    // fluxion.app().await.unwrap();
 
     // //
     // let client = Client::try_default().await?;

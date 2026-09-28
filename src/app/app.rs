@@ -6,6 +6,7 @@ use crate::{
         SetupPhase::{self, Ready, ResourcesLoaded},
         SetupState,
     },
+    cluster::search::{SearchData, Searchable},
     model::resource::{
         ConfigMap, Deployment, Namespace, NamespaceResources, NetworkService, Node, Pod, Secret,
         ServiceAccount,
@@ -22,6 +23,7 @@ use crate::{
 };
 use egui::ThemePreference;
 use log::info;
+use rayon::iter::IntoParallelRefIterator;
 use std::{collections::HashMap, sync::Arc};
 use tokio::sync::{
     Notify,
@@ -57,6 +59,7 @@ pub struct AppState {
 }
 
 pub struct App {
+    pub search_data: Vec<SearchData>,
     pub state: AppState,
     pub open: GroupOpen,
     pub theme: Theme,
@@ -98,7 +101,10 @@ impl App {
                 match scope {
                     ResourceScope::Cluster => match object {
                         ObjectType::Nodes(nodes) => {
-                            self.state.data.node_data = Some(nodes);
+                            self.state.data.node_data = Some(nodes.clone());
+                            for node in nodes {
+                                self.search_data.push(node.search_data());
+                            }
                         }
                         ObjectType::Namespaces(namespaces) => {
                             self.state.data.namespace_data = Some(namespaces);
@@ -152,6 +158,7 @@ impl App {
 impl Default for App {
     fn default() -> Self {
         Self {
+            search_data: Vec::new(),
             state: AppState::default(),
             open: GroupOpen::default(),
             theme: Theme::default(),

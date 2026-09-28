@@ -1,6 +1,11 @@
 use crate::{
-    cluster::fetch::convert_time, error::ConvertError, get_image_generic, impl_age,
-    object_condition, object_taints,
+    activity::{ResourceKind, ResourceRef},
+    cluster::{
+        fetch::convert_time,
+        search::{SearchData, Searchable},
+    },
+    error::ConvertError,
+    get_image_generic, impl_age, object_condition, object_taints,
 };
 use k8s_openapi::{
     api::core::v1::{NodeCondition, PodCondition},
@@ -8,6 +13,7 @@ use k8s_openapi::{
 };
 use kube::ResourceExt;
 use std::collections::BTreeMap;
+use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
 pub struct Condition {
@@ -43,6 +49,31 @@ pub struct Node {
     pub unschedulable: Option<bool>,
     pub conditions: Option<Vec<Condition>>,
     pub taints: Option<Vec<Taint>>,
+}
+
+impl Searchable for Node {
+    fn search_data(&self) -> SearchData {
+        let resource_ref = ResourceRef {
+            kind: ResourceKind::Node,
+            namespace: None,
+            name: self.name.clone(),
+            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+        };
+
+        let mut terms: Vec<String> = Vec::new();
+
+        terms.extend(self.internal_ip.as_ref().into_iter().cloned().flatten());
+        if self.version.is_some() {
+            terms.push(self.version.as_ref().unwrap().clone());
+        }
+        terms.extend(self.roles.as_ref().into_iter().cloned().flatten());
+        terms.push(self.name.clone());
+
+        SearchData {
+            resource: resource_ref,
+            terms,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, PartialOrd, Default)]
@@ -287,9 +318,30 @@ pub struct Namespace {
     pub creation_time: Option<Time>,
 }
 
+impl Searchable for Namespace {
+    fn search_data(&self) -> SearchData {
+        let resource_ref = ResourceRef {
+            kind: ResourceKind::Namespace,
+            namespace: None,
+            name: self.name.clone(),
+            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+        };
+
+        let mut terms: Vec<String> = Vec::new();
+
+        terms.push(self.name.clone());
+
+        SearchData {
+            resource: resource_ref,
+            terms,
+        }
+    }
+}
+
 impl Namespace {
     impl_age!();
 }
+
 impl TryFrom<k8s_openapi::api::core::v1::Namespace> for Namespace {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Namespace) -> Result<Self, Self::Error> {
@@ -315,6 +367,26 @@ pub struct Pod {
     pub status: Option<String>,
     pub pod_condition: Vec<PodCondition>,
     pub creation_time: Option<Time>,
+}
+
+impl Searchable for Pod {
+    fn search_data(&self) -> SearchData {
+        let resource_ref = ResourceRef {
+            kind: ResourceKind::Pod,
+            namespace: None,
+            name: self.name.clone(),
+            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+        };
+
+        let mut terms: Vec<String> = Vec::new();
+
+        terms.push(self.name.clone());
+
+        SearchData {
+            resource: resource_ref,
+            terms,
+        }
+    }
 }
 
 impl Pod {

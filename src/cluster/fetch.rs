@@ -736,56 +736,56 @@ pub enum RelationKind {
     Hosts,
 }
 
-async fn collect_pod_relationships(
-    client: Client,
-    field_selector: &str,
-    r_vec: &mut Vec<Relationship>,
-) -> anyhow::Result<()> {
-    let pods = Api::<k8s_openapi::api::core::v1::Pod>::all(client);
-    let params = ListParams::default().fields(field_selector);
-
-    for pod in pods.list(&params).await? {
-        let pod_ref = ResourceRef {
-            kind: ResourceKind::Pod,
-            namespace: pod.metadata.namespace,
-            name: pod.metadata.name.unwrap_or_default(),
-            uid: pod.metadata.uid.unwrap_or_default(),
-        };
-
-        r_vec.push(Relationship {
-            target: pod_ref,
-            kind: RelationKind::Hosts,
-        });
-    }
-
-    Ok(())
-}
-
-pub async fn fetch_node_relaionships(
-    client: Client,
-    sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-    node: &str,
-) -> anyhow::Result<ResourceRelationships> {
-    let node_uid = fetch_node(client.clone(), sender.clone(), node)
-        .await?
-        .map(|n| n.name)
-        .unwrap_or_default();
-
-    let source_ref = ResourceRef {
-        kind: ResourceKind::Node,
-        namespace: None,
-        name: node.to_string(),
-        uid: node_uid,
-    };
-
-    let mut relationships = Vec::new();
-    collect_pod_relationships(client, &format!("spec.nodeName={node}"), &mut relationships).await?;
-
-    Ok(ResourceRelationships {
-        source: source_ref,
-        relationships,
-    })
-}
+// async fn collect_pod_relationships(
+//     client: Client,
+//     field_selector: &str,
+//     r_vec: &mut Vec<Relationship>,
+// ) -> anyhow::Result<()> {
+//     let pods = Api::<k8s_openapi::api::core::v1::Pod>::all(client);
+//     let params = ListParams::default().fields(field_selector);
+//
+//     for pod in pods.list(&params).await? {
+//         let pod_ref = ResourceRef {
+//             kind: ResourceKind::Pod,
+//             namespace: pod.metadata.namespace,
+//             name: pod.metadata.name.unwrap_or_default(),
+//             uid: pod.metadata.uid.unwrap_or_default(),
+//         };
+//
+//         r_vec.push(Relationship {
+//             target: pod_ref,
+//             kind: RelationKind::Hosts,
+//         });
+//     }
+//
+//     Ok(())
+// }
+//
+// pub async fn fetch_node_relaionships(
+//     client: Client,
+//     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
+//     node: &str,
+// ) -> anyhow::Result<ResourceRelationships> {
+//     let node_uid = fetch_node(client.clone(), sender.clone(), node)
+//         .await?
+//         .map(|n| n.name)
+//         .unwrap_or_default();
+//
+//     let source_ref = ResourceRef {
+//         kind: ResourceKind::Node,
+//         namespace: None,
+//         name: node.to_string(),
+//         uid: node_uid,
+//     };
+//
+//     let mut relationships = Vec::new();
+//     collect_pod_relationships(client, &format!("spec.nodeName={node}"), &mut relationships).await?;
+//
+//     Ok(ResourceRelationships {
+//         source: source_ref,
+//         relationships,
+//     })
+// }
 
 pub async fn fetch_resource_ownership(
     client: Client,
@@ -882,65 +882,65 @@ pub async fn fetch_resource_ownership(
     Ok(owner_ref)
 }
 
-pub async fn fetch_namespace_relaionships(
-    client: Client,
-    sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-    namespace: &str,
-) -> anyhow::Result<ResourceRelationships> {
-    let ns_uid = fetch_namespace(client.clone(), sender.clone(), namespace)
-        .await?
-        .map(|n| n.uid)
-        .unwrap_or_default();
-
-    let source_ref = ResourceRef {
-        kind: ResourceKind::Namespace,
-        namespace: None,
-        name: namespace.to_string(),
-        uid: ns_uid,
-    };
-    let pods = fetch_pods_with_namespace(client.clone(), namespace, sender.clone()).await?;
-
-    let mut relationships = Vec::new();
-    for pod in pods {
-        let pod_ref = ResourceRef {
-            kind: ResourceKind::Pod,
-            namespace: Some(namespace.to_string()),
-            name: pod.name,
-            uid: pod.uid,
-        };
-        relationships.push(Relationship {
-            target: pod_ref,
-            kind: RelationKind::Contains,
-        });
-    }
-
-    let replica_sets = fetch_all_namespaced!(
-        client,
-        k8s_openapi::api::apps::v1::ReplicaSet,
-        ReplicaSet,
-        sender,
-        crate::record_cmds::KubectlResource::ReplicaSets,
-        namespace
-    );
-
-    for rs in replica_sets {
-        let replicaset_ref = ResourceRef {
-            kind: ResourceKind::ReplicaSet,
-            namespace: Some(namespace.to_string()),
-            name: rs.name,
-            uid: rs.uid,
-        };
-        relationships.push(Relationship {
-            target: replicaset_ref,
-            kind: RelationKind::Contains,
-        });
-    }
-
-    Ok(ResourceRelationships {
-        source: source_ref,
-        relationships,
-    })
-}
+// pub async fn fetch_namespace_relaionships(
+//     client: Client,
+//     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
+//     namespace: &str,
+// ) -> anyhow::Result<ResourceRelationships> {
+//     let ns_uid = fetch_namespace(client.clone(), sender.clone(), namespace)
+//         .await?
+//         .map(|n| n.uid)
+//         .unwrap_or_default();
+//
+//     let source_ref = ResourceRef {
+//         kind: ResourceKind::Namespace,
+//         namespace: None,
+//         name: namespace.to_string(),
+//         uid: ns_uid,
+//     };
+//     let pods = fetch_pods_with_namespace(client.clone(), namespace, sender.clone()).await?;
+//
+//     let mut relationships = Vec::new();
+//     for pod in pods {
+//         let pod_ref = ResourceRef {
+//             kind: ResourceKind::Pod,
+//             namespace: Some(namespace.to_string()),
+//             name: pod.name,
+//             uid: pod.uid,
+//         };
+//         relationships.push(Relationship {
+//             target: pod_ref,
+//             kind: RelationKind::Contains,
+//         });
+//     }
+//
+//     let replica_sets = fetch_all_namespaced!(
+//         client,
+//         k8s_openapi::api::apps::v1::ReplicaSet,
+//         ReplicaSet,
+//         sender,
+//         crate::record_cmds::KubectlResource::ReplicaSets,
+//         namespace
+//     );
+//
+//     for rs in replica_sets {
+//         let replicaset_ref = ResourceRef {
+//             kind: ResourceKind::ReplicaSet,
+//             namespace: Some(namespace.to_string()),
+//             name: rs.name,
+//             uid: rs.uid,
+//         };
+//         relationships.push(Relationship {
+//             target: replicaset_ref,
+//             kind: RelationKind::Contains,
+//         });
+//     }
+//
+//     Ok(ResourceRelationships {
+//         source: source_ref,
+//         relationships,
+//     })
+// }
 
 pub async fn fetch_pod_relaionships(
     client: Client,

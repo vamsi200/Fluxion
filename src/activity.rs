@@ -67,12 +67,12 @@ pub enum ResourceKind {
 }
 
 // This is supposed to answer who the hell did it
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResourceRef {
     pub kind: ResourceKind,
     pub namespace: Option<String>,
     pub name: String,
-    pub uid: String,
+    pub uid: Uuid,
 }
 
 // This is supposed to answer what the hell happened - ActivityTab (normalized from both raw_logs
