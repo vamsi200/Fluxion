@@ -37,8 +37,8 @@ pub struct BackendHandle {
 
 #[derive(Default)]
 pub struct Data {
-    pub node_data: Option<Vec<Node>>,
-    pub namespace_data: Option<Vec<Namespace>>,
+    pub node_data: Option<Arc<Vec<Node>>>,
+    pub namespace_data: Option<Arc<Vec<Namespace>>>,
     pub namespace_resources: HashMap<String, NamespaceResources>,
     pub pod_data: Option<Vec<Pod>>,
     pub deployment_data: Option<Vec<Deployment>>,
@@ -101,10 +101,7 @@ impl App {
                 match scope {
                     ResourceScope::Cluster => match object {
                         ObjectType::Nodes(nodes) => {
-                            self.state.data.node_data = Some(nodes.clone());
-                            for node in nodes {
-                                self.search_data.push(node.search_data());
-                            }
+                            self.state.data.node_data = Some(nodes);
                         }
                         ObjectType::Namespaces(namespaces) => {
                             self.state.data.namespace_data = Some(namespaces);

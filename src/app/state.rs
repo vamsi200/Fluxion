@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use crate::{
     activity::ResourceRef,
     cluster::search::SearchData,
@@ -13,19 +15,19 @@ pub enum ResourceScope {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObjectType {
-    Nodes(Vec<Node>),
-    Namespaces(Vec<Namespace>),
-    Pods(Vec<Pod>),
-    Deployments(Vec<Deployment>),
+    Nodes(Arc<Vec<Node>>),
+    Namespaces(Arc<Vec<Namespace>>),
+    Pods(Arc<Vec<Pod>>),
+    Deployments(Arc<Vec<Deployment>>),
     StatefulSets(Vec<StatefulSet>),
     DaemonSets(Vec<DaemonStatus>),
     CronJobs(Vec<CronJob>),
     Ingresses(Vec<Ingress>),
     NetworkPolicies(Vec<NetworkPolicy>),
-    ConfigMaps(Vec<ConfigMap>),
-    Secrets(Vec<Secret>),
-    ServiceAccounts(Vec<ServiceAccount>),
-    NetworkServices(Vec<NetworkService>),
+    ConfigMaps(Arc<Vec<ConfigMap>>),
+    Secrets(Arc<Vec<Secret>>),
+    ServiceAccounts(Arc<Vec<ServiceAccount>>),
+    NetworkServices(Arc<Vec<NetworkService>>),
     PersistentVolumes(Vec<PersistentVolume>),
     StorageClasses(Vec<StorageClass>),
     Roles(Vec<Role>),
@@ -33,6 +35,17 @@ pub enum ObjectType {
     ClusterRoles(Vec<ClusterRole>),
     ClusterRoleBindings(Vec<ClusterRoleBinding>),
     ReplicaSets(Vec<ReplicaSet>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum IndexObjectType {
+    Pods(Vec<SearchData>),
+    Namespaces(Vec<SearchData>),
+    Nodes(Vec<SearchData>),
+    Deployments(Vec<SearchData>),
+    ServiceAccounts(Vec<SearchData>),
+    ConfigMaps(Vec<SearchData>),
+    Secrets(Vec<SearchData>),
 }
 
 // Backend to UI communication
@@ -52,10 +65,14 @@ pub enum AppEvent {
         scope: ResourceScope,
         object: ObjectType,
     },
+
     ObjectFailed(String),
 
     ResourcesLoaded,
     ResourcesFailed(String),
+
+    IndexObject(IndexObjectType),
+    IndexObjectFailed(String),
 }
 
 // UI to backend communication

@@ -7,16 +7,21 @@ use k8s_openapi::{
     jiff::{self, Timestamp},
 };
 use kube::{Api, Client, api::ListParams};
+use uuid::Uuid;
 
 use crate::{
     activity::{ResourceKind, ResourceRef},
-    app::state::{AppEvent, BackendCommand, ObjectType, ResourceScope},
+    app::state::{AppEvent, BackendCommand, IndexObjectType, ObjectType, ResourceScope},
+    cluster::search::{SearchData, Searchable},
     cluster_owner, fetch_all, fetch_all_namespaced, fetch_by_name, impl_has_spec,
     model::resource::*,
     namespaced_owner,
     record_cmds::KubectlCommand,
+    send_object,
     setup::{Cluster, get_init_config},
 };
+
+use std::sync::{Arc, Mutex};
 
 pub async fn connect_to_cluster(
     tx: &tokio::sync::mpsc::Sender<AppEvent>,
@@ -54,27 +59,165 @@ pub async fn connect_to_cluster(
     Ok(out.unwrap())
 }
 
-async fn fetch_and_send<F, T>(
-    fetch: F,
-    msg_sender: &tokio::sync::mpsc::Sender<AppEvent>,
-    namespace: Option<String>,
-    object_type: impl Fn(T) -> ObjectType,
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FetchType {
+    Fetch,
+    WithNamespaced(String),
+}
+
+pub async fn fetch_objects(
+    fetch_type: FetchType,
+    client: Client,
+    app_event_tx: tokio::sync::mpsc::Sender<AppEvent>,
+    index_cmds_tx: tokio::sync::mpsc::Sender<AppEvent>,
+    db_tx: tokio::sync::mpsc::Sender<AppEvent>,
+    kc_tx: tokio::sync::mpsc::Sender<KubectlCommand>,
+) -> anyhow::Result<()> {
+    match fetch_type {
+        FetchType::Fetch => {
+            let pods = Arc::new(fetch_pods(client.clone(), &kc_tx).await.unwrap());
+            let namespaces = Arc::new(fetch_namespaces(client.clone(), &kc_tx).await.unwrap());
+            let nodes = Arc::new(fetch_nodes(client, &kc_tx).await.unwrap());
+
+            tokio::spawn(async move {
+                send_object!(
+                    pods,
+                    None,
+                    index_cmds_tx => IndexObjectType::Pods,
+                    app_event_tx => ObjectType::Pods,
+                    db_tx => ObjectType::Pods
+                );
+
+                send_object!(
+                    namespaces,
+                    None,
+                    index_cmds_tx => IndexObjectType::Namespaces,
+                    app_event_tx => ObjectType::Namespaces,
+                    db_tx => ObjectType::Namespaces
+                );
+
+                send_object!(
+                    nodes,
+                    None,
+                    index_cmds_tx => IndexObjectType::Nodes,
+                    app_event_tx => ObjectType::Nodes,
+                    db_tx => ObjectType::Nodes
+                );
+            });
+        }
+
+        FetchType::WithNamespaced(ns) => {
+            let pods = Arc::new(
+                fetch_pods_with_namespace(client.clone(), &ns, kc_tx.clone())
+                    .await
+                    .unwrap(),
+            );
+
+            let deployments = Arc::new(
+                fetch_deployments_with_namespace(client.clone(), &ns, kc_tx.clone())
+                    .await
+                    .unwrap(),
+            );
+
+            let service_accounts = Arc::new(
+                fetch_services_with_namespace(client.clone(), &ns, kc_tx.clone())
+                    .await
+                    .unwrap(),
+            );
+
+            let config_maps = Arc::new(
+                fetch_config_maps_with_namespace(client.clone(), &ns, kc_tx.clone())
+                    .await
+                    .unwrap(),
+            );
+
+            let secrets = Arc::new(
+                fetch_secrets_with_namespace(client.clone(), &ns, kc_tx.clone())
+                    .await
+                    .unwrap(),
+            );
+
+            tokio::spawn(async move {
+                send_object!(
+                    pods,
+                    Some(ns.clone()),
+                    index_cmds_tx => IndexObjectType::Pods,
+                    app_event_tx => ObjectType::Pods,
+                    db_tx => ObjectType::Pods
+                );
+
+                send_object!(
+                    deployments,
+                    Some(ns.clone()),
+                    index_cmds_tx => IndexObjectType::Deployments,
+                    app_event_tx => ObjectType::Deployments,
+                    db_tx => ObjectType::Deployments
+                );
+
+                send_object!(
+                    service_accounts,
+                    Some(ns.clone()),
+                    index_cmds_tx => IndexObjectType::ServiceAccounts,
+                    app_event_tx => ObjectType::ServiceAccounts,
+                    db_tx => ObjectType::ServiceAccounts
+                );
+
+                send_object!(
+                    config_maps,
+                    Some(ns.clone()),
+                    index_cmds_tx => IndexObjectType::ConfigMaps,
+                    app_event_tx => ObjectType::ConfigMaps,
+                    db_tx => ObjectType::ConfigMaps
+                );
+
+                send_object!(
+                    secrets,
+                    Some(ns.clone()),
+                    index_cmds_tx => IndexObjectType::Secrets,
+                    app_event_tx => ObjectType::Secrets,
+                    db_tx => ObjectType::Secrets
+                );
+            });
+        }
+    }
+    Ok(())
+}
+
+async fn fetch_and_send_index_object<F>(
+    object: Arc<Vec<F>>,
+    app_event_tx: tokio::sync::mpsc::Sender<AppEvent>,
+    object_type: impl Fn(Vec<SearchData>) -> IndexObjectType,
 ) -> anyhow::Result<()>
 where
-    F: Future<Output = anyhow::Result<T>>,
-    T: std::fmt::Debug,
+    F: std::fmt::Debug + Searchable,
 {
-    let result = fetch.await?;
+    let object_search_data: Vec<SearchData> = object.iter().map(|x| x.search_data()).collect();
 
+    app_event_tx
+        .send(AppEvent::IndexObject(object_type(object_search_data)))
+        .await?;
+
+    Ok(())
+}
+
+async fn fetch_and_send<F>(
+    object: Arc<Vec<F>>,
+    app_event_tx: tokio::sync::mpsc::Sender<AppEvent>,
+    namespace: Option<String>,
+    object_type: impl Fn(Arc<Vec<F>>) -> ObjectType,
+) -> anyhow::Result<()>
+where
+    F: std::fmt::Debug,
+{
     let scope = match namespace {
-        Some(namespace) => ResourceScope::Namespace(namespace),
+        Some(ns) => ResourceScope::Namespace(ns),
         None => ResourceScope::Cluster,
     };
 
-    msg_sender
+    app_event_tx
         .send(AppEvent::ObjectLoaded {
             scope,
-            object: object_type(result),
+            object: object_type(object),
         })
         .await?;
 
@@ -87,44 +230,44 @@ pub async fn load_objects_with_ns(
     tx: tokio::sync::mpsc::Sender<AppEvent>,
     sender: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) -> anyhow::Result<()> {
-    let (pods, deployments, services, config_maps, secrets) = tokio::join!(
-        fetch_and_send(
-            fetch_pods_with_namespace(client.clone(), &namespace, sender.clone(),),
-            &tx,
-            Some(namespace.clone()),
-            ObjectType::Pods,
-        ),
-        fetch_and_send(
-            fetch_deployments_with_namespace(client.clone(), &namespace, sender.clone(),),
-            &tx,
-            Some(namespace.clone()),
-            ObjectType::Deployments,
-        ),
-        fetch_and_send(
-            fetch_services_with_namespace(client.clone(), &namespace, sender.clone(),),
-            &tx,
-            Some(namespace.clone()),
-            ObjectType::ServiceAccounts,
-        ),
-        fetch_and_send(
-            fetch_config_maps_with_namespace(client.clone(), &namespace, sender.clone(),),
-            &tx,
-            Some(namespace.clone()),
-            ObjectType::ConfigMaps,
-        ),
-        fetch_and_send(
-            fetch_secrets_with_namespace(client.clone(), &namespace, sender,),
-            &tx,
-            Some(namespace.clone()),
-            ObjectType::Secrets,
-        ),
-    );
-
-    pods?;
-    deployments?;
-    services?;
-    config_maps?;
-    secrets?;
+    // let (pods, deployments, services, config_maps, secrets) = tokio::join!(
+    //     fetch_and_send(
+    //         fetch_pods_with_namespace(client.clone(), &namespace, sender.clone(),),
+    //         &tx,
+    //         Some(namespace.clone()),
+    //         ObjectType::Pods,
+    //     ),
+    //     fetch_and_send(
+    //         fetch_deployments_with_namespace(client.clone(), &namespace, sender.clone(),),
+    //         &tx,
+    //         Some(namespace.clone()),
+    //         ObjectType::Deployments,
+    //     ),
+    //     fetch_and_send(
+    //         fetch_services_with_namespace(client.clone(), &namespace, sender.clone(),),
+    //         &tx,
+    //         Some(namespace.clone()),
+    //         ObjectType::ServiceAccounts,
+    //     ),
+    //     fetch_and_send(
+    //         fetch_config_maps_with_namespace(client.clone(), &namespace, sender.clone(),),
+    //         &tx,
+    //         Some(namespace.clone()),
+    //         ObjectType::ConfigMaps,
+    //     ),
+    //     fetch_and_send(
+    //         fetch_secrets_with_namespace(client.clone(), &namespace, sender,),
+    //         &tx,
+    //         Some(namespace.clone()),
+    //         ObjectType::Secrets,
+    //     ),
+    // );
+    //
+    // pods?;
+    // deployments?;
+    // services?;
+    // config_maps?;
+    // secrets?;
 
     Ok(())
 }
@@ -135,84 +278,84 @@ pub fn load_resources(
     producer: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) -> anyhow::Result<()> {
     tokio::task::spawn(async move {
-        let (nodes, pods, deployments, namespaces, _, services, config_maps, secrets) = tokio::join!(
-            fetch_and_send(
-                fetch_nodes(client.clone(), &producer),
-                &tx,
-                None,
-                ObjectType::Nodes,
-            ),
-            fetch_and_send(
-                fetch_pods(client.clone(), &producer),
-                &tx,
-                None,
-                ObjectType::Pods,
-            ),
-            fetch_and_send(
-                fetch_deployments(client.clone(), &producer),
-                &tx,
-                None,
-                ObjectType::Deployments,
-            ),
-            fetch_and_send(
-                fetch_namespaces(client.clone(), &producer),
-                &tx,
-                None,
-                ObjectType::Namespaces,
-            ),
-            fetch_and_send(
-                fetch_deployments(client.clone(), &producer),
-                &tx,
-                None,
-                ObjectType::Deployments,
-            ),
-            fetch_and_send(
-                fetch_service_accounts(client.clone(), &producer),
-                &tx,
-                None,
-                ObjectType::ServiceAccounts,
-            ),
-            fetch_and_send(
-                fetch_config_maps(client.clone(), &producer),
-                &tx,
-                None,
-                ObjectType::ConfigMaps,
-            ),
-            fetch_and_send(
-                fetch_secrets(client, &producer),
-                &tx,
-                None,
-                ObjectType::Secrets,
-            ),
-        );
-
-        if let Err(e) = nodes {
-            eprintln!("Failed to load nodes: {e}");
-        }
-
-        if let Err(e) = pods {
-            eprintln!("Failed to load pods: {e}");
-        }
-
-        if let Err(e) = deployments {
-            eprintln!("Failed to load deployments: {e}");
-        }
-
-        if let Err(e) = namespaces {
-            eprintln!("Failed to load namespaces: {e}");
-        }
-
-        if let Err(e) = services {
-            eprintln!("Failed to load services: {e}");
-        }
-
-        if let Err(e) = config_maps {
-            eprintln!("Failed to load config maps: {e}");
-        }
-
-        if let Err(e) = secrets {
-            eprintln!("Failed to load secrets: {e}");
-        }
+        // let (nodes, pods, deployments, namespaces, _, services, config_maps, secrets) = tokio::join!(
+        //     fetch_and_send(
+        //         fetch_nodes(client.clone(), &producer),
+        //         &tx,
+        //         None,
+        //         ObjectType::Nodes,
+        //     ),
+        //     fetch_and_send(
+        //         fetch_pods(client.clone(), &producer),
+        //         &tx,
+        //         None,
+        //         ObjectType::Pods,
+        //     ),
+        //     fetch_and_send(
+        //         fetch_deployments(client.clone(), &producer),
+        //         &tx,
+        //         None,
+        //         ObjectType::Deployments,
+        //     ),
+        //     fetch_and_send(
+        //         fetch_namespaces(client.clone(), &producer),
+        //         &tx,
+        //         None,
+        //         ObjectType::Namespaces,
+        //     ),
+        //     fetch_and_send(
+        //         fetch_deployments(client.clone(), &producer),
+        //         &tx,
+        //         None,
+        //         ObjectType::Deployments,
+        //     ),
+        //     fetch_and_send(
+        //         fetch_service_accounts(client.clone(), &producer),
+        //         &tx,
+        //         None,
+        //         ObjectType::ServiceAccounts,
+        //     ),
+        //     fetch_and_send(
+        //         fetch_config_maps(client.clone(), &producer),
+        //         &tx,
+        //         None,
+        //         ObjectType::ConfigMaps,
+        //     ),
+        //     fetch_and_send(
+        //         fetch_secrets(client, &producer),
+        //         &tx,
+        //         None,
+        //         ObjectType::Secrets,
+        //     ),
+        // );
+        //
+        // if let Err(e) = nodes {
+        //     eprintln!("Failed to load nodes: {e}");
+        // }
+        //
+        // if let Err(e) = pods {
+        //     eprintln!("Failed to load pods: {e}");
+        // }
+        //
+        // if let Err(e) = deployments {
+        //     eprintln!("Failed to load deployments: {e}");
+        // }
+        //
+        // if let Err(e) = namespaces {
+        //     eprintln!("Failed to load namespaces: {e}");
+        // }
+        //
+        // if let Err(e) = services {
+        //     eprintln!("Failed to load services: {e}");
+        // }
+        //
+        // if let Err(e) = config_maps {
+        //     eprintln!("Failed to load config maps: {e}");
+        // }
+        //
+        // if let Err(e) = secrets {
+        //     eprintln!("Failed to load secrets: {e}");
+        // }
     });
 
     Ok(())
@@ -736,56 +879,56 @@ pub enum RelationKind {
     Hosts,
 }
 
-// async fn collect_pod_relationships(
-//     client: Client,
-//     field_selector: &str,
-//     r_vec: &mut Vec<Relationship>,
-// ) -> anyhow::Result<()> {
-//     let pods = Api::<k8s_openapi::api::core::v1::Pod>::all(client);
-//     let params = ListParams::default().fields(field_selector);
-//
-//     for pod in pods.list(&params).await? {
-//         let pod_ref = ResourceRef {
-//             kind: ResourceKind::Pod,
-//             namespace: pod.metadata.namespace,
-//             name: pod.metadata.name.unwrap_or_default(),
-//             uid: pod.metadata.uid.unwrap_or_default(),
-//         };
-//
-//         r_vec.push(Relationship {
-//             target: pod_ref,
-//             kind: RelationKind::Hosts,
-//         });
-//     }
-//
-//     Ok(())
-// }
-//
-// pub async fn fetch_node_relaionships(
-//     client: Client,
-//     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-//     node: &str,
-// ) -> anyhow::Result<ResourceRelationships> {
-//     let node_uid = fetch_node(client.clone(), sender.clone(), node)
-//         .await?
-//         .map(|n| n.name)
-//         .unwrap_or_default();
-//
-//     let source_ref = ResourceRef {
-//         kind: ResourceKind::Node,
-//         namespace: None,
-//         name: node.to_string(),
-//         uid: node_uid,
-//     };
-//
-//     let mut relationships = Vec::new();
-//     collect_pod_relationships(client, &format!("spec.nodeName={node}"), &mut relationships).await?;
-//
-//     Ok(ResourceRelationships {
-//         source: source_ref,
-//         relationships,
-//     })
-// }
+async fn collect_pod_relationships(
+    client: Client,
+    field_selector: &str,
+    r_vec: &mut Vec<Relationship>,
+) -> anyhow::Result<()> {
+    let pods = Api::<k8s_openapi::api::core::v1::Pod>::all(client);
+    let params = ListParams::default().fields(field_selector);
+
+    for pod in pods.list(&params).await? {
+        let pod_ref = ResourceRef {
+            kind: ResourceKind::Pod,
+            namespace: pod.metadata.namespace,
+            name: pod.metadata.name.unwrap_or_default(),
+            uid: Uuid::try_parse(&pod.metadata.uid.unwrap_or_default())?,
+        };
+
+        r_vec.push(Relationship {
+            target: pod_ref,
+            kind: RelationKind::Hosts,
+        });
+    }
+
+    Ok(())
+}
+
+pub async fn fetch_node_relaionships(
+    client: Client,
+    sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
+    node: &str,
+) -> anyhow::Result<ResourceRelationships> {
+    let node_uid = fetch_node(client.clone(), sender.clone(), node)
+        .await?
+        .map(|n| n.name)
+        .unwrap_or_default();
+
+    let source_ref = ResourceRef {
+        kind: ResourceKind::Node,
+        namespace: None,
+        name: node.to_string(),
+        uid: Uuid::try_parse(&node_uid)?,
+    };
+
+    let mut relationships = Vec::new();
+    collect_pod_relationships(client, &format!("spec.nodeName={node}"), &mut relationships).await?;
+
+    Ok(ResourceRelationships {
+        source: source_ref,
+        relationships,
+    })
+}
 
 pub async fn fetch_resource_ownership(
     client: Client,
@@ -882,65 +1025,65 @@ pub async fn fetch_resource_ownership(
     Ok(owner_ref)
 }
 
-// pub async fn fetch_namespace_relaionships(
-//     client: Client,
-//     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-//     namespace: &str,
-// ) -> anyhow::Result<ResourceRelationships> {
-//     let ns_uid = fetch_namespace(client.clone(), sender.clone(), namespace)
-//         .await?
-//         .map(|n| n.uid)
-//         .unwrap_or_default();
-//
-//     let source_ref = ResourceRef {
-//         kind: ResourceKind::Namespace,
-//         namespace: None,
-//         name: namespace.to_string(),
-//         uid: ns_uid,
-//     };
-//     let pods = fetch_pods_with_namespace(client.clone(), namespace, sender.clone()).await?;
-//
-//     let mut relationships = Vec::new();
-//     for pod in pods {
-//         let pod_ref = ResourceRef {
-//             kind: ResourceKind::Pod,
-//             namespace: Some(namespace.to_string()),
-//             name: pod.name,
-//             uid: pod.uid,
-//         };
-//         relationships.push(Relationship {
-//             target: pod_ref,
-//             kind: RelationKind::Contains,
-//         });
-//     }
-//
-//     let replica_sets = fetch_all_namespaced!(
-//         client,
-//         k8s_openapi::api::apps::v1::ReplicaSet,
-//         ReplicaSet,
-//         sender,
-//         crate::record_cmds::KubectlResource::ReplicaSets,
-//         namespace
-//     );
-//
-//     for rs in replica_sets {
-//         let replicaset_ref = ResourceRef {
-//             kind: ResourceKind::ReplicaSet,
-//             namespace: Some(namespace.to_string()),
-//             name: rs.name,
-//             uid: rs.uid,
-//         };
-//         relationships.push(Relationship {
-//             target: replicaset_ref,
-//             kind: RelationKind::Contains,
-//         });
-//     }
-//
-//     Ok(ResourceRelationships {
-//         source: source_ref,
-//         relationships,
-//     })
-// }
+pub async fn fetch_namespace_relaionships(
+    client: Client,
+    sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
+    namespace: &str,
+) -> anyhow::Result<ResourceRelationships> {
+    let ns_uid = fetch_namespace(client.clone(), sender.clone(), namespace)
+        .await?
+        .map(|n| n.uid)
+        .unwrap_or_default();
+
+    let source_ref = ResourceRef {
+        kind: ResourceKind::Namespace,
+        namespace: None,
+        name: namespace.to_string(),
+        uid: Uuid::try_parse(&ns_uid)?,
+    };
+    let pods = fetch_pods_with_namespace(client.clone(), namespace, sender.clone()).await?;
+
+    let mut relationships = Vec::new();
+    for pod in pods {
+        let pod_ref = ResourceRef {
+            kind: ResourceKind::Pod,
+            namespace: Some(namespace.to_string()),
+            name: pod.name,
+            uid: Uuid::try_parse(&pod.uid)?,
+        };
+        relationships.push(Relationship {
+            target: pod_ref,
+            kind: RelationKind::Contains,
+        });
+    }
+
+    let replica_sets = fetch_all_namespaced!(
+        client,
+        k8s_openapi::api::apps::v1::ReplicaSet,
+        ReplicaSet,
+        sender,
+        crate::record_cmds::KubectlResource::ReplicaSets,
+        namespace
+    );
+
+    for rs in replica_sets {
+        let replicaset_ref = ResourceRef {
+            kind: ResourceKind::ReplicaSet,
+            namespace: Some(namespace.to_string()),
+            name: rs.name,
+            uid: Uuid::try_parse(&rs.uid)?,
+        };
+        relationships.push(Relationship {
+            target: replicaset_ref,
+            kind: RelationKind::Contains,
+        });
+    }
+
+    Ok(ResourceRelationships {
+        source: source_ref,
+        relationships,
+    })
+}
 
 pub async fn fetch_pod_relaionships(
     client: Client,

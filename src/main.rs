@@ -6,6 +6,7 @@ use std::{
 };
 
 use Fluxion::{
+    activity::ResourceKind,
     app::{
         app::{App, BackendHandle, ClusterConfigInfo},
         state::{AppEvent, BackendCommand},
@@ -13,7 +14,8 @@ use Fluxion::{
     cluster::{
         fetch::{
             connect_to_cluster, fetch_deployments, fetch_namespaces, fetch_node, fetch_nodes,
-            fetch_pods, load_objects_with_ns, load_resources,
+            fetch_objects, fetch_pods, fetch_resource_ownership, load_objects_with_ns,
+            load_resources,
         },
         search::{Searchable, search_object},
     },
@@ -35,6 +37,8 @@ use uuid::Uuid;
 
 fn spawn_cluster_fetcher(
     tx: tokio::sync::mpsc::Sender<AppEvent>,
+    index_cmds_tx: tokio::sync::mpsc::Sender<AppEvent>,
+    db_tx: tokio::sync::mpsc::Sender<AppEvent>,
     mut rx: tokio::sync::mpsc::Receiver<BackendCommand>,
     producer: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) {
@@ -54,8 +58,15 @@ fn spawn_cluster_fetcher(
 
                 BackendCommand::LoadResources => {
                     if let Some(cluster) = &cluster {
-                        if let Err(e) =
-                            load_resources(cluster.client.clone(), tx.clone(), producer.clone())
+                        if let Err(e) = fetch_objects(
+                            Fluxion::cluster::fetch::FetchType::Fetch,
+                            cluster.client.clone(),
+                            tx.clone(),
+                            index_cmds_tx.clone(),
+                            db_tx.clone(),
+                            producer.clone(),
+                        )
+                        .await
                         {
                             let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
                         } else {
@@ -107,10 +118,12 @@ fn spawn_cluster_fetcher(
                         }
                     };
 
-                    if let Err(e) = load_objects_with_ns(
-                        namespace,
-                        cluster.client,
+                    if let Err(e) = fetch_objects(
+                        Fluxion::cluster::fetch::FetchType::WithNamespaced(namespace),
+                        cluster.client.clone(),
                         tx.clone(),
+                        index_cmds_tx.clone(),
+                        db_tx.clone(),
                         producer.clone(),
                     )
                     .await
@@ -138,28 +151,37 @@ async fn main() -> anyhow::Result<()> {
     //
     // println!("{:?}", matched);
 
-    let client = Client::try_default().await?;
-    let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
+    // let client = Client::try_default().await?;
+    // let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
+    //
+    // //let mut entries = Vec::new();
+    //
+    // let nodes = fetch_nodes(client.clone(), &producer).await.unwrap();
+    // let pods = fetch_pods(client.clone(), &producer).await.unwrap();
+    // println!("{:?}", pods[0].uid);
+    // let namespaces = fetch_namespaces(client, &producer).await.unwrap();
+    // for ns in namespaces {
+    //     println!("{:?}", ns.uid);
+    // }
 
-    let mut entries = Vec::new();
+    // println!(
+    //     "{:?}",
+    //     fetch_resource_ownership(client.clone(), ResourceKind::Pod, Some("kube-system"), "")
+    //         .await?
+    // );
+    // for node in nodes {
+    //     entries.push(node.search_data());
+    // }
+    //
+    // for pod in pods {
+    //     entries.push(pod.search_data());
+    // }
+    //
+    // for namespace in namespaces {
+    //     entries.push(namespace.search_data());
+    // }
 
-    let nodes = fetch_nodes(client.clone(), &producer).await.unwrap();
-    let pods = fetch_pods(client.clone(), &producer).await.unwrap();
-    let namespaces = fetch_namespaces(client, &producer).await.unwrap();
-
-    for node in nodes {
-        entries.push(node.search_data());
-    }
-
-    for pod in pods {
-        entries.push(pod.search_data());
-    }
-
-    for namespace in namespaces {
-        entries.push(namespace.search_data());
-    }
-
-    println!("{}", search_object(&entries, "kube-node")?);
+    // println!("{}", search_object(&entries, "kube-node")?);
 
     // let pods = fetch_deployments(client, &producer).await.unwrap();
     // for pod in pods {
@@ -193,21 +215,23 @@ async fn main() -> anyhow::Result<()> {
     // write_init_config(&config)?;
     // println!("{:?}", get_init_config()?);
 
-    // let mut fluxion = App::default();
-    //
-    // let (tx, mut rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
-    // let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
-    //
-    // let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
-    //
-    // spawn_cluster_fetcher(tx, bc_rx, producer);
-    // let backend_handle = BackendHandle {
-    //     commands: bc_tx,
-    //     events: rx,
-    // };
-    //
-    // fluxion.state.backend_handle = Some(backend_handle);
-    // fluxion.app().await.unwrap();
+    let mut fluxion = App::default();
+
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
+    let (index_cmds_tx, mut index_cmds_rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
+    let (db_tx, mut db_rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
+    let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
+
+    let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
+
+    spawn_cluster_fetcher(tx, index_cmds_tx, db_tx, bc_rx, producer);
+    let backend_handle = BackendHandle {
+        commands: bc_tx,
+        events: rx,
+    };
+
+    fluxion.state.backend_handle = Some(backend_handle);
+    fluxion.app().await.unwrap();
 
     // //
     // let client = Client::try_default().await?;

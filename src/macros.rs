@@ -239,3 +239,25 @@ macro_rules! impl_age {
         }
     };
 }
+
+#[macro_export]
+macro_rules! send_object {
+    (
+        $object:expr,
+        $namespace:expr,
+        $index_tx:expr => $index_type:expr,
+        $app_tx:expr => $object_type:expr,
+        $db_tx:expr => $db_type:expr
+    ) => {
+        tokio::join!(
+            fetch_and_send_index_object($object.clone(), $index_tx.clone(), $index_type,),
+            fetch_and_send(
+                $object.clone(),
+                $app_tx.clone(),
+                $namespace.clone(),
+                $object_type,
+            ),
+            fetch_and_send($object, $db_tx.clone(), $namespace, $db_type,),
+        )
+    };
+}

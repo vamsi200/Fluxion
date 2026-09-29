@@ -13,6 +13,7 @@ use k8s_openapi::{
 };
 use kube::ResourceExt;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, PartialOrd)]
@@ -303,11 +304,11 @@ impl NodeStatus {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NamespaceResources {
-    pub pods: Vec<Pod>,
-    pub deployments: Vec<Deployment>,
-    pub network_services: Vec<NetworkService>,
-    pub configmaps: Vec<ConfigMap>,
-    pub secrets: Vec<Secret>,
+    pub pods: Arc<Vec<Pod>>,
+    pub deployments: Arc<Vec<Deployment>>,
+    pub network_services: Arc<Vec<NetworkService>>,
+    pub configmaps: Arc<Vec<ConfigMap>>,
+    pub secrets: Arc<Vec<Secret>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -405,6 +406,8 @@ impl Pod {
 impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Pod) -> Result<Self, Self::Error> {
+        println!("{:?}", value.metadata.owner_references);
+
         Ok(Self {
             uid: value
                 .metadata
@@ -465,6 +468,26 @@ pub struct Deployment {
     pub images: Vec<String>,
     pub rollout: Rollout,
     pub replica_status: ReplicaStatus,
+}
+
+impl Searchable for Deployment {
+    fn search_data(&self) -> SearchData {
+        let resource_ref = ResourceRef {
+            kind: ResourceKind::Deployment,
+            namespace: None,
+            name: self.name.clone(),
+            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+        };
+
+        let mut terms: Vec<String> = Vec::new();
+
+        terms.push(self.name.clone());
+
+        SearchData {
+            resource: resource_ref,
+            terms,
+        }
+    }
 }
 
 impl Deployment {
@@ -962,6 +985,26 @@ pub struct ConfigMap {
     pub creation_time: Option<Time>,
 }
 
+impl Searchable for ConfigMap {
+    fn search_data(&self) -> SearchData {
+        let resource_ref = ResourceRef {
+            kind: ResourceKind::ConfigMap,
+            namespace: None,
+            name: self.name.clone(),
+            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+        };
+
+        let mut terms: Vec<String> = Vec::new();
+
+        terms.push(self.name.clone());
+
+        SearchData {
+            resource: resource_ref,
+            terms,
+        }
+    }
+}
+
 impl ConfigMap {
     impl_age!();
 }
@@ -999,6 +1042,26 @@ pub struct Secret {
     pub creation_time: Option<Time>,
 }
 
+impl Searchable for Secret {
+    fn search_data(&self) -> SearchData {
+        let resource_ref = ResourceRef {
+            kind: ResourceKind::Secret,
+            namespace: None,
+            name: self.name.clone(),
+            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+        };
+
+        let mut terms: Vec<String> = Vec::new();
+
+        terms.push(self.name.clone());
+
+        SearchData {
+            resource: resource_ref,
+            terms,
+        }
+    }
+}
+
 impl Secret {
     impl_age!();
 }
@@ -1034,6 +1097,26 @@ pub struct ServiceAccount {
     pub uid: String,
     pub name: String,
     pub creation_time: Option<Time>,
+}
+
+impl Searchable for ServiceAccount {
+    fn search_data(&self) -> SearchData {
+        let resource_ref = ResourceRef {
+            kind: ResourceKind::ServiceAccount,
+            namespace: None,
+            name: self.name.clone(),
+            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+        };
+
+        let mut terms: Vec<String> = Vec::new();
+
+        terms.push(self.name.clone());
+
+        SearchData {
+            resource: resource_ref,
+            terms,
+        }
+    }
 }
 
 impl ServiceAccount {

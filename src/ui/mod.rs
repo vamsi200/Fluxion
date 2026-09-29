@@ -16,6 +16,7 @@ use crate::{
 pub mod namespaces;
 pub mod nodes;
 pub mod pods;
+pub mod search;
 pub mod ui_error;
 
 pub mod colors {
@@ -260,7 +261,7 @@ pub fn sidebar(ui: &mut egui::Ui, state: &mut AppState, open: &mut GroupOpen) {
             group(ui, &mut open.namespaces, "Namespaces", |ui| {
                 let ns_active = state.view_state.view == View::Namespaces;
                 if let Some(namespaces) = &state.data.namespace_data {
-                    for n in namespaces {
+                    for n in namespaces.as_ref() {
                         let act = if let Some(name) = state.view_state.selected_namespace.as_ref() {
                             &n.name == name && ns_active
                         } else {
