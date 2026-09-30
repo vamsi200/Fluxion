@@ -1,15 +1,14 @@
 use std::collections::HashSet;
 
-use egui::{Align, Align2, Context, Key, Layout, Modifiers, RichText, ScrollArea, Sense, TextEdit};
+use egui::{
+    Align, Align2, Context, Key, Label, Layout, Modifiers, RichText, ScrollArea, Sense, TextEdit,
+};
 use kube::Client;
 use uuid::Uuid;
 
 use crate::{
     activity::ResourceKind,
-    cluster::{
-        fetch::fetch_resource_ownership,
-        search::{SearchData, search_object},
-    },
+    cluster::{fetch::fetch_resource_ownership, search::SearchData},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -159,13 +158,29 @@ impl CommandPalette {
         let mut picked_idx: Option<usize> = None;
         let error = self.error.clone();
 
+        let min_width = 520.0;
+        let max_width = 620.0;
+        let char_width = 8.5;
+        let fixed_padding = 120.0;
+
+        let max_content_width = scored
+            .iter()
+            .map(|(_, item)| {
+                let chars = item.type_.label().chars().count()
+                    + item.resource_name.chars().count()
+                    + item.object_name.chars().count();
+                (chars as f32) * char_width + fixed_padding
+            })
+            .fold(min_width, f32::max)
+            .min(max_width);
+
         egui::Window::new("command_palette")
             .id(egui::Id::new("fluxion_command_palette"))
             .title_bar(false)
             .resizable(false)
             .collapsible(false)
             .anchor(Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
-            .default_width(520.0)
+            .default_width(max_content_width)
             .show(ctx, |ui| {
                 let input_resp = ui.add(
                     TextEdit::singleline(&mut self.query)
@@ -204,10 +219,25 @@ impl CommandPalette {
                                         ui.visuals().selection.bg_fill,
                                     );
                                 }
+
                                 ui.label(RichText::new(item.type_.label()).monospace().weak());
-                                ui.label(RichText::new(&item.resource_name).monospace());
+
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(RichText::new(&item.object_name).monospace().weak());
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(&item.object_name).monospace().weak(),
+                                        )
+                                        .truncate(),
+                                    );
+
+                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                        ui.add(
+                                            Label::new(
+                                                RichText::new(&item.resource_name).monospace(),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
                                 });
                             })
                             .response
@@ -242,37 +272,4 @@ impl CommandPalette {
         self.close();
         Some(item.uuid)
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct OwnerRefData {
-    pub resource_kind: ResourceKind,
-    pub namespace: String,
-    pub resource_name: String,
-    pub resource_uid: Uuid,
-}
-
-pub async fn search_box_data(
-    client: Client,
-    required_data: OwnerRefData,
-) -> anyhow::Result<SearchItem> {
-    let owner_refs = fetch_resource_ownership(
-        client,
-        required_data.resource_kind.clone(),
-        Some(&required_data.namespace),
-        &required_data.resource_name,
-    )
-    .await?;
-
-    let owner = owner_refs
-        .as_ref()
-        .and_then(|refs| refs.iter().find(|x| x.controller == Some(true)))
-        .ok_or_else(|| anyhow::anyhow!("Failed to find owner"))?;
-
-    Ok(SearchItem {
-        type_: required_data.resource_kind,
-        uuid: required_data.resource_uid,
-        resource_name: required_data.resource_name,
-        object_name: owner.name.clone(),
-    })
 }

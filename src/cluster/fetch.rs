@@ -795,7 +795,7 @@ pub async fn fetch_node_relaionships(
 pub async fn fetch_resource_ownership(
     client: Client,
     resource_kind: ResourceKind,
-    namespace: Option<&str>, // should I just make it &str?
+    namespace: &str, // should I just make it &str?
     resource_name: &str,
 ) -> anyhow::Result<Option<Vec<OwnerReference>>> {
     let owner_ref = match resource_kind {

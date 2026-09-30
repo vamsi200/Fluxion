@@ -4,9 +4,14 @@ use std::collections::HashMap;
 
 use crate::{
     activity::{ResourceKind, ResourceRef},
+    app::state::AppEvent,
+    build_search_item,
+    cluster::fetch::fetch_resource_ownership,
     model::resource::Pod,
+    ui::search::SearchItem,
 };
 use frizbee::{Config, Matcher, iter::FuzzyMatchExt};
+use kube::Client;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,26 +59,89 @@ pub struct SearchData {
     pub terms: Vec<String>,
 }
 
-pub fn search_object(haystack: &[SearchData], search: &str) -> anyhow::Result<Uuid> {
-    let mut matcher = Matcher::new(search, &Config::default());
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnerRefData {
+    pub resource_kind: ResourceKind,
+    pub namespace: String,
+    pub resource_name: String,
+    pub resource_uid: Uuid,
+}
 
-    let mut best: Option<(usize, u16)> = None;
+pub async fn search_box_data(
+    client: Client,
+    required_data: OwnerRefData,
+) -> anyhow::Result<SearchItem> {
+    let owner_refs = fetch_resource_ownership(
+        client,
+        required_data.resource_kind.clone(),
+        required_data.namespace.as_ref(),
+        &required_data.resource_name,
+    )
+    .await?;
 
-    for (index, entry) in haystack.iter().enumerate() {
-        let score = matcher
-            .match_list(&entry.terms)
-            .iter()
-            .map(|x| x.score)
-            .max();
+    let object_name = owner_refs
+        .as_ref()
+        .and_then(|refs| refs.iter().find(|x| x.controller == Some(true)))
+        .map(|owner| owner.name.clone())
+        .unwrap_or_else(|| required_data.resource_name.clone());
 
-        if let Some(score) = score {
-            if best.is_none_or(|(_, best_score)| score > best_score) {
-                best = Some((index, score));
+    Ok(SearchItem {
+        type_: required_data.resource_kind,
+        uuid: required_data.resource_uid,
+        resource_name: required_data.resource_name,
+        object_name,
+    })
+}
+
+pub async fn index_cmds(
+    client: Client,
+    tx: tokio::sync::mpsc::Sender<AppEvent>,
+    mut index_cmds_rx: tokio::sync::mpsc::Receiver<AppEvent>,
+) -> anyhow::Result<()> {
+    let mut search_items = Vec::new();
+    let mut search_data = Vec::new();
+
+    while let Some(app_ev) = index_cmds_rx.recv().await {
+        match app_ev {
+            AppEvent::SearchDataAdded(obj) => {
+                for data in &*obj {
+                    let namespace = if data.resource.kind.is_cluster_scoped() {
+                        data.resource.name.clone()
+                    } else {
+                        data.resource.namespace.clone().unwrap_or_default()
+                    };
+
+                    match data.resource.kind {
+                        ResourceKind::Pod | ResourceKind::Namespace | ResourceKind::Node => {
+                            let item_data = build_search_item!(
+                                client,
+                                data.resource.kind.clone(),
+                                namespace,
+                                data.resource.name.clone(),
+                                data.resource.uid
+                            );
+
+                            search_items.push(item_data);
+                        }
+
+                        _ => {}
+                    }
+                }
+
+                search_data.extend(obj);
             }
+
+            _ => {}
         }
+
+        tx.send(AppEvent::SearchItemsAdded(std::mem::take(
+            &mut search_items,
+        )))
+        .await?;
+
+        tx.send(AppEvent::SearchDataAdded(std::mem::take(&mut search_data)))
+            .await?;
     }
 
-    let (index, _) = best.ok_or_else(|| anyhow::anyhow!("no match"))?;
-
-    Ok(haystack[index].resource.uid)
+    Ok(())
 }

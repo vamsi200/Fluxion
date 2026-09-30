@@ -76,7 +76,7 @@ macro_rules! impl_has_spec {
 #[macro_export]
 macro_rules! cluster_owner {
     ($client:expr, $ns:expr, $type:ty) => {{
-        fetch_cluster_obj::<$type>($client, $ns.unwrap())
+        fetch_cluster_obj::<$type>($client, $ns)
             .await?
             .metadata
             .owner_references
@@ -86,7 +86,7 @@ macro_rules! cluster_owner {
 #[macro_export]
 macro_rules! namespaced_owner {
     ($client:expr, $ns:expr, $name:expr, $type:ty) => {{
-        fetch_ns_obj::<$type>($client, $ns.unwrap(), $name)
+        fetch_ns_obj::<$type>($client, $ns, $name)
             .await?
             .metadata
             .owner_references
@@ -259,5 +259,21 @@ macro_rules! send_object {
             ),
             fetch_and_send($object, $db_tx.clone(), $namespace, $db_type,),
         )
+    };
+}
+
+#[macro_export]
+macro_rules! build_search_item {
+    ($client:expr, $kind:expr, $namespace:expr, $name:expr, $uid:expr) => {
+        search_box_data(
+            $client.clone(),
+            OwnerRefData {
+                resource_kind: $kind,
+                namespace: $namespace,
+                resource_name: $name,
+                resource_uid: $uid,
+            },
+        )
+        .await?
     };
 }

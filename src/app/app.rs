@@ -219,6 +219,10 @@ impl App {
                     context_selection_app.update(ctx, &mut self.state);
                 }
                 SetupView::Main => {
+                    if let Some(uid) = cmd_pallete.show(&ctx, self.search_items.as_slice()) {
+                        println!("{:?}", self.search_index.get(&uid));
+                    }
+
                     egui::containers::panel::Panel::left("left")
                         .frame(egui::Frame::NONE.fill(colors::BG))
                         .resizable(true)
@@ -293,11 +297,6 @@ impl App {
                                     );
                                 }
                             });
-
-                            if let Some(uid) = cmd_pallete.show(&ctx, self.search_items.as_slice())
-                            {
-                                println!("{:?}", self.search_index.get(&uid));
-                            }
                         }
                         _ => {}
                     }

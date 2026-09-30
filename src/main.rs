@@ -6,24 +6,18 @@ use std::{
 };
 
 use Fluxion::{
-    activity::ResourceKind,
-    app::{
+    activity::ResourceKind, app::{
         app::{App, BackendHandle, ClusterConfigInfo},
         state::{
             AppEvent::{self},
             BackendCommand,
         },
-    },
-    cluster::{
+    }, cluster::{
         fetch::{
             connect_to_cluster, fetch_deployments, fetch_namespaces, fetch_node, fetch_nodes,
             fetch_objects, fetch_pods, fetch_resource_ownership,
-        },
-        search::{SearchData, Searchable, search_object},
-    },
-    record_cmds::KubectlCommand,
-    setup::{Cluster, get_kube_contexts},
-    ui::search::{OwnerRefData, search_box_data},
+        }, search::{OwnerRefData, SearchData, Searchable, index_cmds, search_box_data},
+    }, record_cmds::KubectlCommand, setup::{Cluster, get_kube_contexts}, ui::search::{},
 };
 use chrono::{DateTime, Local};
 use eframe::egui_wgpu::capture;
@@ -147,54 +141,7 @@ async fn spawn_cluster_fetcher(
     log::info!("backend command channel closed");
 }
 
-pub async fn index_cmds(
-    client: Client,
-    tx: tokio::sync::mpsc::Sender<AppEvent>,
-    mut index_cmds_rx: tokio::sync::mpsc::Receiver<AppEvent>,
-) -> anyhow::Result<()> {
-    let mut search_items = Vec::new();
-    let mut search_data = Vec::new();
 
-    while let Some(app_ev) = index_cmds_rx.recv().await {
-        match app_ev {
-            AppEvent::SearchDataAdded(obj) => {
-                for data in &*obj {
-                    match data.resource.kind {
-                        ResourceKind::Pod => {
-                            let data = search_box_data(
-                                client.clone(),
-                                OwnerRefData {
-                                    resource_kind: ResourceKind::Pod,
-                                    namespace: data.resource.namespace.clone().unwrap_or_default(),
-                                    resource_name: data.resource.name.clone(),
-                                    resource_uid: data.resource.uid,
-                                },
-                            )
-                            .await?;
-
-                            search_items.push(data);
-                        }
-                        _ => {}
-                    }
-                }
-
-                search_data.extend(obj);
-            }
-
-            _ => {}
-        }
-
-        tx.send(AppEvent::SearchItemsAdded(std::mem::take(
-            &mut search_items,
-        )))
-        .await?;
-
-        tx.send(AppEvent::SearchDataAdded(std::mem::take(&mut search_data)))
-            .await?;
-    }
-
-    Ok(())
-}
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

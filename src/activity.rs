@@ -69,13 +69,40 @@ pub enum ResourceKind {
 impl ResourceKind {
     pub fn label(&self) -> &'static str {
         match self {
+            ResourceKind::Namespace => "ns",
+            ResourceKind::ReplicaSet => "rs",
             ResourceKind::Pod => "pod",
-            ResourceKind::Deployment => "deploy",
-            ResourceKind::Service => "svc",
-            ResourceKind::ConfigMap => "cm",
             ResourceKind::Node => "node",
-            _ => "something",
+            ResourceKind::Deployment => "deploy",
+            ResourceKind::DaemonSet => "ds",
+            ResourceKind::StatefulSet => "sts",
+            ResourceKind::CronJob => "cj",
+            ResourceKind::Service => "svc",
+            ResourceKind::Ingress => "ing",
+            ResourceKind::NetworkPolicy => "netpol",
+            ResourceKind::ConfigMap => "cm",
+            ResourceKind::Secret => "secret",
+            ResourceKind::ServiceAccount => "sa",
+            ResourceKind::PersistentVolume => "pv",
+            ResourceKind::PersistentVolumeClaim => "pvc",
+            ResourceKind::StorageClass => "sc",
+            ResourceKind::Role => "role",
+            ResourceKind::RoleBinding => "rolebinding",
+            ResourceKind::ClusterRole => "clusterrole",
+            ResourceKind::ClusterRoleBinding => "clusterrolebinding",
         }
+    }
+
+    pub fn is_cluster_scoped(&self) -> bool {
+        matches!(
+            self,
+            ResourceKind::Namespace
+                | ResourceKind::Node
+                | ResourceKind::PersistentVolume
+                | ResourceKind::StorageClass
+                | ResourceKind::ClusterRole
+                | ResourceKind::ClusterRoleBinding
+        )
     }
 }
 
