@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::{
     activity::{ResourceKind, ResourceRef},
-    app::state::{AppEvent, BackendCommand, IndexObjectType, ObjectType, ResourceScope},
+    app::state::{AppEvent, BackendCommand, ObjectType, ResourceScope},
     cluster::search::{SearchData, Searchable},
     cluster_owner, fetch_all, fetch_all_namespaced, fetch_by_name, impl_has_spec,
     model::resource::*,
@@ -83,7 +83,7 @@ pub async fn fetch_objects(
                 send_object!(
                     pods,
                     None,
-                    index_cmds_tx => IndexObjectType::Pods,
+                    index_cmds_tx,
                     app_event_tx => ObjectType::Pods,
                     db_tx => ObjectType::Pods
                 );
@@ -91,7 +91,7 @@ pub async fn fetch_objects(
                 send_object!(
                     namespaces,
                     None,
-                    index_cmds_tx => IndexObjectType::Namespaces,
+                    index_cmds_tx,
                     app_event_tx => ObjectType::Namespaces,
                     db_tx => ObjectType::Namespaces
                 );
@@ -99,7 +99,7 @@ pub async fn fetch_objects(
                 send_object!(
                     nodes,
                     None,
-                    index_cmds_tx => IndexObjectType::Nodes,
+                    index_cmds_tx,
                     app_event_tx => ObjectType::Nodes,
                     db_tx => ObjectType::Nodes
                 );
@@ -141,7 +141,7 @@ pub async fn fetch_objects(
                 send_object!(
                     pods,
                     Some(ns.clone()),
-                    index_cmds_tx => IndexObjectType::Pods,
+                    index_cmds_tx ,
                     app_event_tx => ObjectType::Pods,
                     db_tx => ObjectType::Pods
                 );
@@ -149,7 +149,7 @@ pub async fn fetch_objects(
                 send_object!(
                     deployments,
                     Some(ns.clone()),
-                    index_cmds_tx => IndexObjectType::Deployments,
+                    index_cmds_tx ,
                     app_event_tx => ObjectType::Deployments,
                     db_tx => ObjectType::Deployments
                 );
@@ -157,7 +157,7 @@ pub async fn fetch_objects(
                 send_object!(
                     service_accounts,
                     Some(ns.clone()),
-                    index_cmds_tx => IndexObjectType::ServiceAccounts,
+                    index_cmds_tx ,
                     app_event_tx => ObjectType::ServiceAccounts,
                     db_tx => ObjectType::ServiceAccounts
                 );
@@ -165,7 +165,7 @@ pub async fn fetch_objects(
                 send_object!(
                     config_maps,
                     Some(ns.clone()),
-                    index_cmds_tx => IndexObjectType::ConfigMaps,
+                    index_cmds_tx ,
                     app_event_tx => ObjectType::ConfigMaps,
                     db_tx => ObjectType::ConfigMaps
                 );
@@ -173,7 +173,7 @@ pub async fn fetch_objects(
                 send_object!(
                     secrets,
                     Some(ns.clone()),
-                    index_cmds_tx => IndexObjectType::Secrets,
+                    index_cmds_tx ,
                     app_event_tx => ObjectType::Secrets,
                     db_tx => ObjectType::Secrets
                 );
@@ -186,7 +186,6 @@ pub async fn fetch_objects(
 async fn fetch_and_send_index_object<F>(
     object: Arc<Vec<F>>,
     app_event_tx: tokio::sync::mpsc::Sender<AppEvent>,
-    object_type: impl Fn(Vec<SearchData>) -> IndexObjectType,
 ) -> anyhow::Result<()>
 where
     F: std::fmt::Debug + Searchable,
@@ -194,7 +193,7 @@ where
     let object_search_data: Vec<SearchData> = object.iter().map(|x| x.search_data()).collect();
 
     app_event_tx
-        .send(AppEvent::IndexObject(object_type(object_search_data)))
+        .send(AppEvent::SearchDataAdded(object_search_data))
         .await?;
 
     Ok(())
@@ -220,143 +219,6 @@ where
             object: object_type(object),
         })
         .await?;
-
-    Ok(())
-}
-
-pub async fn load_objects_with_ns(
-    namespace: String,
-    client: Client,
-    tx: tokio::sync::mpsc::Sender<AppEvent>,
-    sender: tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<()> {
-    // let (pods, deployments, services, config_maps, secrets) = tokio::join!(
-    //     fetch_and_send(
-    //         fetch_pods_with_namespace(client.clone(), &namespace, sender.clone(),),
-    //         &tx,
-    //         Some(namespace.clone()),
-    //         ObjectType::Pods,
-    //     ),
-    //     fetch_and_send(
-    //         fetch_deployments_with_namespace(client.clone(), &namespace, sender.clone(),),
-    //         &tx,
-    //         Some(namespace.clone()),
-    //         ObjectType::Deployments,
-    //     ),
-    //     fetch_and_send(
-    //         fetch_services_with_namespace(client.clone(), &namespace, sender.clone(),),
-    //         &tx,
-    //         Some(namespace.clone()),
-    //         ObjectType::ServiceAccounts,
-    //     ),
-    //     fetch_and_send(
-    //         fetch_config_maps_with_namespace(client.clone(), &namespace, sender.clone(),),
-    //         &tx,
-    //         Some(namespace.clone()),
-    //         ObjectType::ConfigMaps,
-    //     ),
-    //     fetch_and_send(
-    //         fetch_secrets_with_namespace(client.clone(), &namespace, sender,),
-    //         &tx,
-    //         Some(namespace.clone()),
-    //         ObjectType::Secrets,
-    //     ),
-    // );
-    //
-    // pods?;
-    // deployments?;
-    // services?;
-    // config_maps?;
-    // secrets?;
-
-    Ok(())
-}
-
-pub fn load_resources(
-    client: Client,
-    tx: tokio::sync::mpsc::Sender<AppEvent>,
-    producer: tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<()> {
-    tokio::task::spawn(async move {
-        // let (nodes, pods, deployments, namespaces, _, services, config_maps, secrets) = tokio::join!(
-        //     fetch_and_send(
-        //         fetch_nodes(client.clone(), &producer),
-        //         &tx,
-        //         None,
-        //         ObjectType::Nodes,
-        //     ),
-        //     fetch_and_send(
-        //         fetch_pods(client.clone(), &producer),
-        //         &tx,
-        //         None,
-        //         ObjectType::Pods,
-        //     ),
-        //     fetch_and_send(
-        //         fetch_deployments(client.clone(), &producer),
-        //         &tx,
-        //         None,
-        //         ObjectType::Deployments,
-        //     ),
-        //     fetch_and_send(
-        //         fetch_namespaces(client.clone(), &producer),
-        //         &tx,
-        //         None,
-        //         ObjectType::Namespaces,
-        //     ),
-        //     fetch_and_send(
-        //         fetch_deployments(client.clone(), &producer),
-        //         &tx,
-        //         None,
-        //         ObjectType::Deployments,
-        //     ),
-        //     fetch_and_send(
-        //         fetch_service_accounts(client.clone(), &producer),
-        //         &tx,
-        //         None,
-        //         ObjectType::ServiceAccounts,
-        //     ),
-        //     fetch_and_send(
-        //         fetch_config_maps(client.clone(), &producer),
-        //         &tx,
-        //         None,
-        //         ObjectType::ConfigMaps,
-        //     ),
-        //     fetch_and_send(
-        //         fetch_secrets(client, &producer),
-        //         &tx,
-        //         None,
-        //         ObjectType::Secrets,
-        //     ),
-        // );
-        //
-        // if let Err(e) = nodes {
-        //     eprintln!("Failed to load nodes: {e}");
-        // }
-        //
-        // if let Err(e) = pods {
-        //     eprintln!("Failed to load pods: {e}");
-        // }
-        //
-        // if let Err(e) = deployments {
-        //     eprintln!("Failed to load deployments: {e}");
-        // }
-        //
-        // if let Err(e) = namespaces {
-        //     eprintln!("Failed to load namespaces: {e}");
-        // }
-        //
-        // if let Err(e) = services {
-        //     eprintln!("Failed to load services: {e}");
-        // }
-        //
-        // if let Err(e) = config_maps {
-        //     eprintln!("Failed to load config maps: {e}");
-        // }
-        //
-        // if let Err(e) = secrets {
-        //     eprintln!("Failed to load secrets: {e}");
-        // }
-    });
 
     Ok(())
 }

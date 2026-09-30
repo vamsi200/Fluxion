@@ -66,6 +66,19 @@ pub enum ResourceKind {
     ClusterRoleBinding,
 }
 
+impl ResourceKind {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ResourceKind::Pod => "pod",
+            ResourceKind::Deployment => "deploy",
+            ResourceKind::Service => "svc",
+            ResourceKind::ConfigMap => "cm",
+            ResourceKind::Node => "node",
+            _ => "something",
+        }
+    }
+}
+
 // This is supposed to answer who the hell did it
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResourceRef {

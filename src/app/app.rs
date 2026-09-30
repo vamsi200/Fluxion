@@ -6,7 +6,7 @@ use crate::{
         SetupPhase::{self, Ready, ResourcesLoaded},
         SetupState,
     },
-    cluster::search::{SearchData, Searchable},
+    cluster::search::{SearchData, SearchIndex, Searchable},
     model::resource::{
         ConfigMap, Deployment, Namespace, NamespaceResources, NetworkService, Node, Pod, Secret,
         ServiceAccount,
@@ -18,13 +18,17 @@ use crate::{
     ui::{
         namespaces::namespace_view,
         nodes::{node_overview, nodes_collection},
+        search::{CommandPalette, SearchItem, SearchItems},
         *,
     },
 };
 use egui::ThemePreference;
 use log::info;
 use rayon::iter::IntoParallelRefIterator;
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
 use tokio::sync::{
     Notify,
     mpsc::{Receiver, Sender},
@@ -59,7 +63,8 @@ pub struct AppState {
 }
 
 pub struct App {
-    pub search_data: Vec<SearchData>,
+    pub search_index: SearchIndex,
+    pub search_items: SearchItems,
     pub state: AppState,
     pub open: GroupOpen,
     pub theme: Theme,
@@ -96,6 +101,12 @@ impl App {
                 self.state.setup.phase = ResourcesLoaded;
                 self.state.setup.phase = Ready;
             }
+            AppEvent::SearchDataAdded(data) => {
+                for sd in data {
+                    self.search_index.insert(sd);
+                }
+            }
+            AppEvent::SearchItemsAdded(item) => self.search_items.extend(item),
             AppEvent::ResourcesFailed(err) => self.state.setup.phase = SetupPhase::ResourcesFailed,
             AppEvent::ObjectLoaded { scope, object } => {
                 match scope {
@@ -155,7 +166,8 @@ impl App {
 impl Default for App {
     fn default() -> Self {
         Self {
-            search_data: Vec::new(),
+            search_items: SearchItems::default(),
+            search_index: SearchIndex::default(),
             state: AppState::default(),
             open: GroupOpen::default(),
             theme: Theme::default(),
@@ -182,6 +194,7 @@ impl App {
 
         let mut get_config_result = None;
         let mut boot_app = BootApp::new(get_config_result);
+        let mut cmd_pallete = CommandPalette::default();
 
         eframe::run_ui_native("App", options, move |ctx, _frame| {
             while let Ok(msg) = self
@@ -280,6 +293,11 @@ impl App {
                                     );
                                 }
                             });
+
+                            if let Some(uid) = cmd_pallete.show(&ctx, self.search_items.as_slice())
+                            {
+                                println!("{:?}", self.search_index.get(&uid));
+                            }
                         }
                         _ => {}
                     }

@@ -5,6 +5,7 @@ use crate::{
     cluster::search::SearchData,
     model::resource::*,
     setup::{ConfigLoadType, ContextSelectionResult, DiscoveredConfig, SetupView},
+    ui::search::SearchItem,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -37,15 +38,15 @@ pub enum ObjectType {
     ReplicaSets(Vec<ReplicaSet>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum IndexObjectType {
-    Pods(Vec<SearchData>),
-    Namespaces(Vec<SearchData>),
-    Nodes(Vec<SearchData>),
-    Deployments(Vec<SearchData>),
-    ServiceAccounts(Vec<SearchData>),
-    ConfigMaps(Vec<SearchData>),
-    Secrets(Vec<SearchData>),
+#[derive(Debug)]
+pub enum IndexCommand {
+    Pods(Arc<Vec<Pod>>),
+    Namespaces(Arc<Vec<Namespace>>),
+    Nodes(Arc<Vec<Node>>),
+    Deployments(Arc<Vec<Deployment>>),
+    ServiceAccounts(Arc<Vec<ServiceAccount>>),
+    ConfigMaps(Arc<Vec<ConfigMap>>),
+    Secrets(Arc<Vec<Secret>>),
 }
 
 // Backend to UI communication
@@ -71,8 +72,8 @@ pub enum AppEvent {
     ResourcesLoaded,
     ResourcesFailed(String),
 
-    IndexObject(IndexObjectType),
-    IndexObjectFailed(String),
+    SearchItemsAdded(Vec<SearchItem>),
+    SearchDataAdded(Vec<SearchData>),
 }
 
 // UI to backend communication

@@ -364,6 +364,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Namespace> for Namespace {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pod {
     pub uid: String,
+    pub namespace: String,
     pub name: String,
     pub status: Option<String>,
     pub pod_condition: Vec<PodCondition>,
@@ -374,7 +375,7 @@ impl Searchable for Pod {
     fn search_data(&self) -> SearchData {
         let resource_ref = ResourceRef {
             kind: ResourceKind::Pod,
-            namespace: None,
+            namespace: Some(self.namespace.clone()),
             name: self.name.clone(),
             uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
         };
@@ -406,13 +407,15 @@ impl Pod {
 impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Pod) -> Result<Self, Self::Error> {
-        println!("{:?}", value.metadata.owner_references);
-
         Ok(Self {
             uid: value
                 .metadata
                 .uid
                 .ok_or(ConvertError::MissingField("[Pod] metadata.uid"))?,
+            namespace: value
+                .metadata
+                .namespace
+                .ok_or(ConvertError::MissingField("[Pod] metadata.namespace"))?,
             name: value
                 .metadata
                 .name

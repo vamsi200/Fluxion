@@ -1,11 +1,36 @@
 #![allow(unused)]
 
+use std::collections::HashMap;
+
 use crate::{
     activity::{ResourceKind, ResourceRef},
     model::resource::Pod,
 };
 use frizbee::{Config, Matcher, iter::FuzzyMatchExt};
 use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SearchIndex {
+    pub data: HashMap<Uuid, SearchData>,
+}
+
+impl Default for SearchIndex {
+    fn default() -> Self {
+        Self {
+            data: HashMap::new(),
+        }
+    }
+}
+
+impl SearchIndex {
+    pub fn insert(&mut self, data: SearchData) {
+        self.data.insert(data.resource.uid, data);
+    }
+
+    pub fn get(&self, uid: &Uuid) -> Option<&SearchData> {
+        self.data.get(uid)
+    }
+}
 
 pub trait Searchable {
     fn search_data(&self) -> SearchData;

@@ -9,18 +9,21 @@ use Fluxion::{
     activity::ResourceKind,
     app::{
         app::{App, BackendHandle, ClusterConfigInfo},
-        state::{AppEvent, BackendCommand},
+        state::{
+            AppEvent::{self},
+            BackendCommand,
+        },
     },
     cluster::{
         fetch::{
             connect_to_cluster, fetch_deployments, fetch_namespaces, fetch_node, fetch_nodes,
-            fetch_objects, fetch_pods, fetch_resource_ownership, load_objects_with_ns,
-            load_resources,
+            fetch_objects, fetch_pods, fetch_resource_ownership,
         },
-        search::{Searchable, search_object},
+        search::{SearchData, Searchable, search_object},
     },
     record_cmds::KubectlCommand,
     setup::{Cluster, get_kube_contexts},
+    ui::search::{OwnerRefData, search_box_data},
 };
 use chrono::{DateTime, Local};
 use eframe::egui_wgpu::capture;
@@ -35,91 +38,30 @@ use kube::{
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-fn spawn_cluster_fetcher(
+async fn spawn_cluster_fetcher(
     tx: tokio::sync::mpsc::Sender<AppEvent>,
     index_cmds_tx: tokio::sync::mpsc::Sender<AppEvent>,
     db_tx: tokio::sync::mpsc::Sender<AppEvent>,
     mut rx: tokio::sync::mpsc::Receiver<BackendCommand>,
     producer: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) {
-    tokio::spawn(async move {
-        let mut cluster: Option<Cluster> = None;
+    let mut cluster: Option<Cluster> = None;
 
-        while let Some(command) = rx.recv().await {
-            match command {
-                BackendCommand::ConnectCluster => match connect_to_cluster(&tx).await {
-                    Ok(c) => cluster = Some(c),
-                    Err(e) => {
-                        let _ = tx
-                            .send(AppEvent::ContextConnectionFailed(e.to_string()))
-                            .await;
-                    }
-                },
-
-                BackendCommand::LoadResources => {
-                    if let Some(cluster) = &cluster {
-                        if let Err(e) = fetch_objects(
-                            Fluxion::cluster::fetch::FetchType::Fetch,
-                            cluster.client.clone(),
-                            tx.clone(),
-                            index_cmds_tx.clone(),
-                            db_tx.clone(),
-                            producer.clone(),
-                        )
-                        .await
-                        {
-                            let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                        } else {
-                            tx.send(AppEvent::ResourcesLoaded).await.unwrap();
-                            log::info!("resources sent..");
-                        }
-                    }
+    while let Some(command) = rx.recv().await {
+        match command {
+            BackendCommand::ConnectCluster => match connect_to_cluster(&tx).await {
+                Ok(c) => cluster = Some(c),
+                Err(e) => {
+                    let _ = tx
+                        .send(AppEvent::ContextConnectionFailed(e.to_string()))
+                        .await;
                 }
+            },
 
-                BackendCommand::WatchResources => {}
-
-                BackendCommand::LoadConfig(config) => match get_kube_contexts(config).await {
-                    Ok(config) => {
-                        let _ = tx.send(AppEvent::ConfigLoaded(config)).await;
-                        log::info!("sending DiscoveredConfig..");
-                    }
-                    Err(e) => {
-                        log::info!("failed here..");
-                        let _ = tx.send(AppEvent::ConfigFailed(e.to_string())).await;
-                    }
-                },
-                BackendCommand::ReloadConfig => {
-                    let cluster = match connect_to_cluster(&tx).await {
-                        Ok(cluster) => cluster,
-                        Err(e) => {
-                            let _ = tx
-                                .send(AppEvent::ContextConnectionFailed(e.to_string()))
-                                .await;
-                            continue;
-                        }
-                    };
-
-                    if let Err(e) =
-                        load_resources(cluster.client.clone(), tx.clone(), producer.clone())
-                    {
-                        let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                        continue;
-                    }
-                }
-                BackendCommand::WithNamespace(namespace) => {
-                    log::info!("loading data for namespace: {namespace}");
-                    let cluster = match connect_to_cluster(&tx).await {
-                        Ok(cluster) => cluster,
-                        Err(e) => {
-                            let _ = tx
-                                .send(AppEvent::ContextConnectionFailed(e.to_string()))
-                                .await;
-                            continue;
-                        }
-                    };
-
+            BackendCommand::LoadResources => {
+                if let Some(cluster) = &cluster {
                     if let Err(e) = fetch_objects(
-                        Fluxion::cluster::fetch::FetchType::WithNamespaced(namespace),
+                        Fluxion::cluster::fetch::FetchType::Fetch,
                         cluster.client.clone(),
                         tx.clone(),
                         index_cmds_tx.clone(),
@@ -129,14 +71,129 @@ fn spawn_cluster_fetcher(
                     .await
                     {
                         let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                        continue;
+                    } else {
+                        tx.send(AppEvent::ResourcesLoaded).await.unwrap();
+                        log::info!("resources sent..");
                     }
                 }
             }
+
+            BackendCommand::WatchResources => {}
+
+            BackendCommand::LoadConfig(config) => match get_kube_contexts(config).await {
+                Ok(config) => {
+                    let _ = tx.send(AppEvent::ConfigLoaded(config)).await;
+                    log::info!("sending DiscoveredConfig..");
+                }
+                Err(e) => {
+                    log::info!("failed here..");
+                    let _ = tx.send(AppEvent::ConfigFailed(e.to_string())).await;
+                }
+            },
+            BackendCommand::ReloadConfig => {
+                let cluster = match connect_to_cluster(&tx).await {
+                    Ok(cluster) => cluster,
+                    Err(e) => {
+                        let _ = tx
+                            .send(AppEvent::ContextConnectionFailed(e.to_string()))
+                            .await;
+                        continue;
+                    }
+                };
+
+                if let Err(e) = fetch_objects(
+                    Fluxion::cluster::fetch::FetchType::Fetch,
+                    cluster.client.clone(),
+                    tx.clone(),
+                    index_cmds_tx.clone(),
+                    db_tx.clone(),
+                    producer.clone(),
+                )
+                .await
+                {
+                    let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                    continue;
+                }
+            }
+            BackendCommand::WithNamespace(namespace) => {
+                log::info!("loading data for namespace: {namespace}");
+                let cluster = match connect_to_cluster(&tx).await {
+                    Ok(cluster) => cluster,
+                    Err(e) => {
+                        let _ = tx
+                            .send(AppEvent::ContextConnectionFailed(e.to_string()))
+                            .await;
+                        continue;
+                    }
+                };
+
+                if let Err(e) = fetch_objects(
+                    Fluxion::cluster::fetch::FetchType::WithNamespaced(namespace),
+                    cluster.client.clone(),
+                    tx.clone(),
+                    index_cmds_tx.clone(),
+                    db_tx.clone(),
+                    producer.clone(),
+                )
+                .await
+                {
+                    let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                    continue;
+                }
+            }
+        }
+    }
+
+    log::info!("backend command channel closed");
+}
+
+pub async fn index_cmds(
+    client: Client,
+    tx: tokio::sync::mpsc::Sender<AppEvent>,
+    mut index_cmds_rx: tokio::sync::mpsc::Receiver<AppEvent>,
+) -> anyhow::Result<()> {
+    let mut search_items = Vec::new();
+    let mut search_data = Vec::new();
+
+    while let Some(app_ev) = index_cmds_rx.recv().await {
+        match app_ev {
+            AppEvent::SearchDataAdded(obj) => {
+                for data in &*obj {
+                    match data.resource.kind {
+                        ResourceKind::Pod => {
+                            let data = search_box_data(
+                                client.clone(),
+                                OwnerRefData {
+                                    resource_kind: ResourceKind::Pod,
+                                    namespace: data.resource.namespace.clone().unwrap_or_default(),
+                                    resource_name: data.resource.name.clone(),
+                                    resource_uid: data.resource.uid,
+                                },
+                            )
+                            .await?;
+
+                            search_items.push(data);
+                        }
+                        _ => {}
+                    }
+                }
+
+                search_data.extend(obj);
+            }
+
+            _ => {}
         }
 
-        log::info!("backend command channel closed");
-    });
+        tx.send(AppEvent::SearchItemsAdded(std::mem::take(
+            &mut search_items,
+        )))
+        .await?;
+
+        tx.send(AppEvent::SearchDataAdded(std::mem::take(&mut search_data)))
+            .await?;
+    }
+
+    Ok(())
 }
 
 #[tokio::main]
@@ -151,7 +208,7 @@ async fn main() -> anyhow::Result<()> {
     //
     // println!("{:?}", matched);
 
-    // let client = Client::try_default().await?;
+    let client = Client::try_default().await?;
     // let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
     //
     // //let mut entries = Vec::new();
@@ -164,11 +221,15 @@ async fn main() -> anyhow::Result<()> {
     //     println!("{:?}", ns.uid);
     // }
 
-    // println!(
-    //     "{:?}",
-    //     fetch_resource_ownership(client.clone(), ResourceKind::Pod, Some("kube-system"), "")
-    //         .await?
-    // );
+    // let references = fetch_resource_ownership(
+    //     client.clone(),
+    //     ResourceKind::Pod,
+    //     Some("kube-system"),
+    //     "coredns-8db54c48d-fg845",
+    // )
+    // .await?;
+    //
+    // for re in references.unwrap() {}
     // for node in nodes {
     //     entries.push(node.search_data());
     // }
@@ -221,10 +282,17 @@ async fn main() -> anyhow::Result<()> {
     let (index_cmds_tx, mut index_cmds_rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
     let (db_tx, mut db_rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
     let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
-
     let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
 
-    spawn_cluster_fetcher(tx, index_cmds_tx, db_tx, bc_rx, producer);
+    let tx_clone = tx.clone();
+    tokio::task::spawn(async move {
+        spawn_cluster_fetcher(tx_clone, index_cmds_tx, db_tx, bc_rx, producer).await;
+    });
+
+    tokio::task::spawn(async move {
+        index_cmds(client.clone(), tx, index_cmds_rx).await.unwrap();
+    });
+
     let backend_handle = BackendHandle {
         commands: bc_tx,
         events: rx,

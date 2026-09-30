@@ -245,12 +245,12 @@ macro_rules! send_object {
     (
         $object:expr,
         $namespace:expr,
-        $index_tx:expr => $index_type:expr,
+        $index_tx:expr,
         $app_tx:expr => $object_type:expr,
         $db_tx:expr => $db_type:expr
     ) => {
         tokio::join!(
-            fetch_and_send_index_object($object.clone(), $index_tx.clone(), $index_type,),
+            fetch_and_send_index_object($object.clone(), $index_tx.clone(),),
             fetch_and_send(
                 $object.clone(),
                 $app_tx.clone(),
