@@ -3,6 +3,7 @@
 pub mod activity;
 pub mod app;
 pub mod cluster;
+pub mod db;
 pub mod error;
 pub mod macros;
 pub mod model;
