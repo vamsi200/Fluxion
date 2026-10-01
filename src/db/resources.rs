@@ -72,20 +72,21 @@ CREATE INDEX IF NOT EXISTS idx_resources_batch
     // event_type here is WatchEvent enum
     // batch_id will be set to NULL if event_type is DELETED??
     connection.execute(
-        "CREATE TABLE IF NOT EXISTS resource_history (
-    event_id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    uid                TEXT NOT NULL,
-    kind           TEXT NOT NULL,
-    namespace      TEXT NOT NULL,
-    name               TEXT NOT NULL,
-    event_type         TEXT NOT NULL,
-    timestamp          INTEGER NOT NULL,
-    resource_version TEXT NOT NULL,
-    batch_id           INTEGER,
-    delta_or_blob    BLOB,
-    is_snapshot      BOOLEAN NOT NULL DEFAULT 0,
-    FOREIGN KEY(batch_id) REFERENCES ingestion_batches(batch_id) ON DELETE SET NULL
-);",
+        "
+    CREATE TABLE IF NOT EXISTS resource_history (
+        event_id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        cluster_id        INTEGER NOT NULL,
+        uid               TEXT NOT NULL,
+        kind              TEXT NOT NULL,
+        namespace         TEXT,
+        name              TEXT NOT NULL,
+        event_type        TEXT NOT NULL,
+        observed_at       INTEGER NOT NULL,
+        resource_version  TEXT NOT NULL,
+        data_blob         BLOB NOT NULL,
+        is_snapshot       BOOLEAN NOT NULL DEFAULT 0
+    );
+    ",
         (),
     )?;
 

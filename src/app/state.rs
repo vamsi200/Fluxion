@@ -38,6 +38,37 @@ pub enum ObjectType {
     ReplicaSets(Vec<ReplicaSet>),
 }
 
+impl ObjectType {
+    pub fn len(&self) -> usize {
+        match self {
+            Self::Nodes(items) => items.len(),
+            Self::Namespaces(items) => items.len(),
+            Self::Pods(items) => items.len(),
+            Self::Deployments(items) => items.len(),
+            Self::StatefulSets(items) => items.len(),
+            Self::DaemonSets(items) => items.len(),
+            Self::CronJobs(items) => items.len(),
+            Self::Ingresses(items) => items.len(),
+            Self::NetworkPolicies(items) => items.len(),
+            Self::ConfigMaps(items) => items.len(),
+            Self::Secrets(items) => items.len(),
+            Self::ServiceAccounts(items) => items.len(),
+            Self::NetworkServices(items) => items.len(),
+            Self::PersistentVolumes(items) => items.len(),
+            Self::StorageClasses(items) => items.len(),
+            Self::Roles(items) => items.len(),
+            Self::RoleBindings(items) => items.len(),
+            Self::ClusterRoles(items) => items.len(),
+            Self::ClusterRoleBindings(items) => items.len(),
+            Self::ReplicaSets(items) => items.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
 #[derive(Debug)]
 pub enum IndexCommand {
     Pods(Arc<Vec<Pod>>),

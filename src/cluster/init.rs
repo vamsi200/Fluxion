@@ -19,7 +19,10 @@ use std::{
 use crate::{
     BATCH_LIST_LIMIT, api_info,
     app::state::ObjectType,
-    cluster::fetch::{fetch_namespaces, fetch_nodes, fetch_pods},
+    cluster::{
+        fetch::{fetch_namespaces, fetch_nodes, fetch_pods},
+        search::Searchable,
+    },
     model::resource::Pod,
     paginate,
     record_cmds::KubectlCommand,
@@ -29,21 +32,11 @@ use futures::Stream;
 use k8s_openapi::{Resource, api::core::v1::PodCondition};
 use kube::{Client, api::ListParams};
 use rusqlite::{Connection, params};
+use serde::de::DeserializeOwned;
 
 pub struct ObjectBatch<T> {
     pub objects: Vec<T>,
     pub continue_token: Option<String>,
-}
-
-pub struct StreamBatch {
-    pub objects: ObjectType,
-    pub continue_token: Option<String>,
-}
-
-impl From<ObjectBatch<Pod>> for StreamBatch {
-    fn from(value: ObjectBatch<Pod>) -> Self {
-        todo!()
-    }
 }
 
 pub struct ObjectStream {
@@ -113,11 +106,22 @@ pub fn compress_object<T: serde::Serialize>(data: T) -> anyhow::Result<Vec<u8>> 
     Ok(zstd::encode_all(rmp_serde::to_vec(&data)?.as_slice(), 1)?)
 }
 
+pub fn decompress_object<T>(data: &[u8]) -> anyhow::Result<T>
+where
+    T: DeserializeOwned,
+{
+    let decompressed = zstd::decode_all(data)?;
+    let object = rmp_serde::from_slice::<T>(&decompressed)?;
+
+    Ok(object)
+}
+
 pub async fn write_batch(
     stream: &mut ObjectStream,
     connection: &mut Connection,
     cluster_id: i64,
     batch_id: i64,
+    batch_len: i64,
 ) -> anyhow::Result<()> {
     while let Some(obj) = stream.rx.recv().await {
         let obj = obj?;
@@ -156,12 +160,13 @@ pub async fn write_batch(
         )?;
 
         match obj {
-            ObjectType::Pods(pods) => {
-                let (group_name, version) = api_info!(k8s_openapi::api::core::v1::Pod);
-                let kind = "kind"; //change this
+            ObjectType::Pods(ref pods) => {
+                let (group_name, version, kind) = api_info!(k8s_openapi::api::core::v1::Pod);
                 let now = chrono::Utc::now().timestamp();
-                let search_text = "";
+
                 for pod in pods.as_slice() {
+                    let search_text = pod.search_data();
+
                     let compressed = compress_object(pod)?;
                     stmt.execute(params![
                         cluster_id,
@@ -180,12 +185,12 @@ pub async fn write_batch(
                     ])?;
                 }
             }
-            ObjectType::Namespaces(ns) => {
+            ObjectType::Namespaces(ref ns) => {
                 for p in ns.as_slice() {
                     println!("{}", p.name);
                 }
             }
-            ObjectType::Nodes(ns) => {
+            ObjectType::Nodes(ref ns) => {
                 for p in ns.as_slice() {
                     println!("{}", p.name);
                 }
@@ -193,6 +198,12 @@ pub async fn write_batch(
 
             _ => {}
         }
+
+        let now = chrono::Utc::now().timestamp();
+        tx.execute(
+            "UPDATE ingestion_batches SET completed_at = ?1, item_count = ?2 WHERE batch_id = ?3",
+            params![now, batch_len, batch_id],
+        )?;
 
         drop(stmt);
         tx.commit()?;

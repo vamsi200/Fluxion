@@ -353,6 +353,7 @@ macro_rules! api_info {
         (
             <$ty as kube::Resource>::group(&dt).into_owned(),
             <$ty as kube::Resource>::version(&dt).into_owned(),
+            <$ty as kube::Resource>::kind(&dt).into_owned(),
         )
     }};
 }

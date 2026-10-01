@@ -11,7 +11,13 @@ use crate::{
     ui::search::SearchItem,
 };
 use frizbee::{Config, Matcher, iter::FuzzyMatchExt};
+use k8s_openapi::serde_json;
 use kube::Client;
+use rusqlite::{
+    ToSql,
+    types::{ToSqlOutput, Value},
+};
+use serde::Serialize;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -53,10 +59,19 @@ pub type SearchId = u32;
 pub type ContextId = u32;
 pub type KindId = u32;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SearchData {
     pub resource: ResourceRef,
     pub terms: Vec<String>,
+}
+
+impl ToSql for SearchData {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        let json = serde_json::to_string(self)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+
+        Ok(ToSqlOutput::Owned(Value::Text(json)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

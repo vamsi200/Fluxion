@@ -10,6 +10,7 @@ use k8s_openapi::{serde, serde_json};
 use kube::Client;
 use kube::ResourceExt;
 use kube::api::LogParams;
+use serde::Serialize;
 use tokio::time::{Sleep, sleep};
 use uuid::Uuid;
 
@@ -41,7 +42,7 @@ pub enum ActivityAction {
     Restart,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum ResourceKind {
     Namespace,
     ReplicaSet,
@@ -108,7 +109,7 @@ impl ResourceKind {
 
 // This is supposed to answer who the hell did it,
 // TODO: add ClusterID as well
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ResourceRef {
     pub kind: ResourceKind,
     pub namespace: Option<String>,
