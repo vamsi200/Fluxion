@@ -3,21 +3,31 @@ use std::{
     mem::swap,
     ops::Deref,
     sync::{Arc, Condvar, Mutex},
+    time::Duration,
 };
 
 use Fluxion::{
-    activity::ResourceKind, app::{
+    DB_PATH,
+    activity::ResourceKind,
+    app::{
         app::{App, BackendHandle, ClusterConfigInfo},
         state::{
             AppEvent::{self},
-            BackendCommand,
+            BackendCommand, ObjectType,
         },
-    }, cluster::{
+    },
+    cluster::{
         fetch::{
-            connect_to_cluster, fetch_deployments, fetch_namespaces, fetch_node, fetch_nodes,
-            fetch_objects, fetch_pods, fetch_resource_ownership,
-        }, search::{OwnerRefData, SearchData, Searchable, index_cmds, search_box_data},
-    }, record_cmds::KubectlCommand, setup::{Cluster, get_kube_contexts}, ui::search::{},
+            connect_to_cluster, fetch_deployments, fetch_namespaces, fetch_nodes, fetch_pods,
+            fetch_resource_ownership,
+        },
+        init::{get_batches, get_objects_in_batches, write_batch},
+        search::{OwnerRefData, SearchData, Searchable, index_cmds, search_box_data},
+    },
+    db::resources::init_db,
+    init_dirs,
+    record_cmds::KubectlCommand,
+    setup::{Cluster, get_kube_contexts},
 };
 use chrono::{DateTime, Local};
 use eframe::egui_wgpu::capture;
@@ -29,6 +39,7 @@ use kube::{
     Client,
     api::{Api, ApiResource, ListParams, LogParams, PostParams, ResourceExt},
 };
+use rusqlite::Connection;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
@@ -53,23 +64,23 @@ async fn spawn_cluster_fetcher(
             },
 
             BackendCommand::LoadResources => {
-                if let Some(cluster) = &cluster {
-                    if let Err(e) = fetch_objects(
-                        Fluxion::cluster::fetch::FetchType::Fetch,
-                        cluster.client.clone(),
-                        tx.clone(),
-                        index_cmds_tx.clone(),
-                        db_tx.clone(),
-                        producer.clone(),
-                    )
-                    .await
-                    {
-                        let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                    } else {
-                        tx.send(AppEvent::ResourcesLoaded).await.unwrap();
-                        log::info!("resources sent..");
-                    }
-                }
+                // if let Some(cluster) = &cluster {
+                //     if let Err(e) = fetch_objects(
+                //         Fluxion::cluster::fetch::FetchType::Fetch,
+                //         cluster.client.clone(),
+                //         tx.clone(),
+                //         index_cmds_tx.clone(),
+                //         db_tx.clone(),
+                //         producer.clone(),
+                //     )
+                //     .await
+                //     {
+                //         let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                //     } else {
+                //         tx.send(AppEvent::ResourcesLoaded).await.unwrap();
+                //         log::info!("resources sent..");
+                //     }
+                // }
             }
 
             BackendCommand::WatchResources => {}
@@ -95,19 +106,19 @@ async fn spawn_cluster_fetcher(
                     }
                 };
 
-                if let Err(e) = fetch_objects(
-                    Fluxion::cluster::fetch::FetchType::Fetch,
-                    cluster.client.clone(),
-                    tx.clone(),
-                    index_cmds_tx.clone(),
-                    db_tx.clone(),
-                    producer.clone(),
-                )
-                .await
-                {
-                    let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                    continue;
-                }
+                // if let Err(e) = fetch_objects(
+                //     Fluxion::cluster::fetch::FetchType::Fetch,
+                //     cluster.client.clone(),
+                //     tx.clone(),
+                //     index_cmds_tx.clone(),
+                //     db_tx.clone(),
+                //     producer.clone(),
+                // )
+                // .await
+                // {
+                //     let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                //     continue;
+                // }
             }
             BackendCommand::WithNamespace(namespace) => {
                 log::info!("loading data for namespace: {namespace}");
@@ -121,27 +132,25 @@ async fn spawn_cluster_fetcher(
                     }
                 };
 
-                if let Err(e) = fetch_objects(
-                    Fluxion::cluster::fetch::FetchType::WithNamespaced(namespace),
-                    cluster.client.clone(),
-                    tx.clone(),
-                    index_cmds_tx.clone(),
-                    db_tx.clone(),
-                    producer.clone(),
-                )
-                .await
-                {
-                    let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                    continue;
-                }
+                // if let Err(e) = fetch_objects(
+                //     Fluxion::cluster::fetch::FetchType::WithNamespaced(namespace),
+                //     cluster.client.clone(),
+                //     tx.clone(),
+                //     index_cmds_tx.clone(),
+                //     db_tx.clone(),
+                //     producer.clone(),
+                // )
+                // .await
+                // {
+                //     let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                //     continue;
+                // }
             }
         }
     }
 
     log::info!("backend command channel closed");
 }
-
-
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -223,7 +232,7 @@ async fn main() -> anyhow::Result<()> {
     // write_init_config(&config)?;
     // println!("{:?}", get_init_config()?);
 
-    let mut fluxion = App::default();
+    // let mut fluxion = App::default();
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
     let (index_cmds_tx, mut index_cmds_rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
@@ -231,22 +240,33 @@ async fn main() -> anyhow::Result<()> {
     let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
     let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
 
-    let tx_clone = tx.clone();
-    tokio::task::spawn(async move {
-        spawn_cluster_fetcher(tx_clone, index_cmds_tx, db_tx, bc_rx, producer).await;
-    });
+    let client = Client::try_default().await?;
 
-    tokio::task::spawn(async move {
-        index_cmds(client.clone(), tx, index_cmds_rx).await.unwrap();
-    });
+    let mut stream = get_objects_in_batches(client, producer);
 
-    let backend_handle = BackendHandle {
-        commands: bc_tx,
-        events: rx,
-    };
+    let mut connection = Connection::open(&*DB_PATH)?;
+    // init_dirs()?;
 
-    fluxion.state.backend_handle = Some(backend_handle);
-    fluxion.app().await.unwrap();
+    // init_db(&DB_PATH)?;
+    // write_batch(&mut stream, &mut connection, 0).await?;
+
+    get_batches(&mut connection);
+    // let tx_clone = tx.clone();
+    // tokio::task::spawn(async move {
+    //     spawn_cluster_fetcher(tx_clone, index_cmds_tx, db_tx, bc_rx, producer).await;
+    // });
+    //
+    // tokio::task::spawn(async move {
+    //     index_cmds(client.clone(), tx, index_cmds_rx).await.unwrap();
+    // });
+    //
+    // let backend_handle = BackendHandle {
+    //     commands: bc_tx,
+    //     events: rx,
+    // };
+    //
+    // fluxion.state.backend_handle = Some(backend_handle);
+    // fluxion.app().await.unwrap();
 
     // //
     // let client = Client::try_default().await?;

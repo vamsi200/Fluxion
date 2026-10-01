@@ -1,14 +1,38 @@
 #[macro_export]
-macro_rules! fetch_all {
-    ($client:expr, $sender:expr, $k8s:ty, $resource:expr, $out:ty) => {{
+macro_rules! fetch_batch {
+    (
+        $client:expr,
+        $sender:expr,
+        $k8s:ty,
+        $resource:expr,
+        $out:ty,
+        $continue_token:expr
+    ) => {{
         let command = KubectlCommand::get($resource);
         $sender.send(command).await?;
-        let api = kube::Api::<$k8s>::all($client);
-        let list = api.list(&kube::api::ListParams::default()).await?;
 
-        list.into_iter()
+        let api = kube::Api::<$k8s>::all($client);
+
+        let mut params = kube::api::ListParams::default().limit(BATCH_LIST_LIMIT);
+
+        if let Some(token) = $continue_token {
+            params = params.continue_token(token);
+        }
+
+        let list = api.list(&params).await?;
+
+        let continue_token = list.metadata.continue_.clone();
+
+        let objects = list
+            .items
+            .into_iter()
             .map(TryInto::try_into)
-            .collect::<Result<Vec<$out>, _>>()?
+            .collect::<Result<Vec<$out>, _>>()?;
+
+        Ok::<_, anyhow::Error>(ObjectBatch {
+            objects,
+            continue_token,
+        })
     }};
 }
 
@@ -18,7 +42,8 @@ macro_rules! fetch_all_namespaced {
         let command = KubectlCommand::get($resource);
         $sender.send(command).await?;
         let api = kube::Api::<$k8s>::namespaced($client, $ns);
-        let list = api.list(&kube::api::ListParams::default()).await?;
+        let params = kube::api::ListParams::default().limit(BATCH_LIST_LIMIT);
+        let list = api.list(&params).await?;
         list.into_iter()
             .map(TryInto::try_into)
             .collect::<Result<Vec<$out>, _>>()?
@@ -100,8 +125,9 @@ macro_rules! fetch_by_name {
             client: Client,
             sender: CmdSender,
             name: &str,
+            continue_token: Option<&str>,
         ) -> anyhow::Result<Option<$type>> {
-            let items = $fetch_fn(client, &sender).await?;
+            let items = $fetch_fn(client, &sender, continue_token).await?;
             Ok(items.iter().find(|x| x.name == name).cloned())
         }
     };
@@ -276,4 +302,57 @@ macro_rules! build_search_item {
         )
         .await?
     };
+}
+
+#[macro_export]
+macro_rules! paginate {
+    (
+        $client:expr,
+        $sender:expr,
+        $tx:expr,
+        $fetch_fn:path,
+        $variant:path
+    ) => {{
+        let client = $client.clone();
+        let sender = $sender.clone();
+        let tx = $tx.clone();
+
+        async move {
+            let mut token: Option<String> = None;
+
+            loop {
+                let batch = match $fetch_fn(client.clone(), &sender, token.as_deref()).await {
+                    Ok(batch) => batch,
+                    Err(e) => {
+                        let _ = tx.send(Err(e)).await;
+                        break;
+                    }
+                };
+
+                token = batch.continue_token;
+
+                let object = $variant(Arc::new(batch.objects));
+
+                if tx.send(Ok(object)).await.is_err() {
+                    break;
+                }
+
+                if token.is_none() {
+                    break;
+                }
+            }
+        }
+    }};
+}
+
+#[macro_export]
+macro_rules! api_info {
+    ($ty:ty) => {{
+        let dt = Default::default();
+
+        (
+            <$ty as kube::Resource>::group(&dt).into_owned(),
+            <$ty as kube::Resource>::version(&dt).into_owned(),
+        )
+    }};
 }

@@ -13,25 +13,34 @@ pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
          PRAGMA temp_store = MEMORY;",
     )?;
 
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS clusters (
+    id      INTEGER PRIMARY KEY,
+    context TEXT NOT NULL UNIQUE
+);",
+        (),
+    )?;
+
     // cluster_id is basically context's number
     connection.execute(
         "CREATE TABLE IF NOT EXISTS resources (
-                uid BLOB PRIMARY KEY,
-                cluster_id INTEGER NOT NULL,
-                group       TEXT NOT NULL,
-                version     TEXT NOT NULL,
-                resource_version TEXT NOT NULL,
-                kind            INTEGER NOT NULL,
-                namespace      TEXT,
-                name           TEXT NOT NULL,
-                object         BLOB NOT NULL,
-                created_at         INTEGER NOT NULL,
-                updated_at         INTEGER NOT NULL,
-                labels_json        TEXT,
-                last_batch_id      INTEGER,
-                data_blob          BLOB NOT NULL,
-                search_text        TEXT NOT NULL DEFAULT ''
-            )",
+        cluster_id          INTEGER NOT NULL,
+        uid                 TEXT NOT NULL,
+        group_name          TEXT NOT NULL,
+        version             TEXT NOT NULL,
+        kind                INTEGER NOT NULL,
+        namespace           TEXT,
+        name                TEXT NOT NULL,
+        resource_version    TEXT NOT NULL,
+        data_blob           BLOB NOT NULL,
+        created_at          INTEGER NOT NULL,
+        updated_at          INTEGER NOT NULL,
+        labels_json         TEXT,
+        search_text         TEXT NOT NULL DEFAULT '',
+        last_batch_id       INTEGER,
+        PRIMARY KEY (cluster_id, uid)
+        FOREIGN KEY (cluster_id) REFERENCES clusters(id)
+    )",
         (),
     )?;
 
@@ -129,7 +138,7 @@ END;",
     Ok(())
 }
 
-fn init_db(path: &Path) -> anyhow::Result<()> {
+pub fn init_db(path: &Path) -> anyhow::Result<()> {
     let mut connection = Connection::open(path)?;
     create_tables(&connection);
     Ok(())

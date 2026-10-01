@@ -4,12 +4,13 @@ use egui::{RichText, Ui};
 use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::{
+    CONFIG_PATH,
     app::{
         app::AppState,
         state::{AppEvent, BackendCommand, SetupPhase, SetupState},
     },
     setup::{
-        CONFIG_DIR, Config, ConfigLoadType,
+        Config, ConfigLoadType,
         ContextStatus::{self, Unreachable},
         DiscoveredConfig, InitConfig, SetupView, construct_config, get_init_config,
         state::SelectedLogType,
@@ -267,7 +268,7 @@ impl ContextSelectionApp {
                             if let Ok(config) = construct_config(discovered_config.clone(), &discovered_config.init.contexts.get(self.selected).unwrap().name) {
                                 log::info!("writing config..");
                                 if write_init_config(&config).is_err() {
-                                    eprintln!("failed to write to {}, returning...", CONFIG_DIR.as_path().display());
+                                    eprintln!("failed to write to {}, returning...", CONFIG_PATH.as_path().display());
                                     return;
                                 }
                                 app_state.backend_handle.as_ref().unwrap().commands.try_send(BackendCommand::ReloadConfig);

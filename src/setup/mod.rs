@@ -1,6 +1,7 @@
 #![allow(unused)]
 
 use std::{
+    env::home_dir,
     fs::{File, OpenOptions, create_dir, exists},
     io::{Read, Write},
     path::PathBuf,
@@ -12,10 +13,10 @@ use kube::{
     Client,
     config::{KubeConfigOptions, Kubeconfig},
 };
-use project_dirs::{ProjectDirs, dir_utils::home_dir};
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    CONFIG_PATH,
     app::state::{AppEvent, ObjectType},
     record_cmds::KubectlCommand,
 };
@@ -30,32 +31,8 @@ pub use config_source::ConfigSourceApp;
 pub use context_selection::{ContextSelectionApp, ContextSelectionResult};
 pub use state::{BootStep, ConfigLoadType, SetupView};
 
-pub static PROJECT_NAME: LazyLock<String> =
-    LazyLock::new(|| env!("CARGO_CRATE_NAME").to_uppercase().to_string());
-
-pub static CONFIG_DIR: LazyLock<PathBuf> = LazyLock::new(|| match get_config_dir() {
-    Ok(config) => config.join("config.toml"),
-    Err(e) => {
-        eprintln!("{e}");
-        std::process::exit(1);
-    }
-});
-
-pub fn get_config_dir() -> anyhow::Result<PathBuf> {
-    let home = home_dir().ok_or_else(|| anyhow::anyhow!("Failed to get user home dir"))?;
-
-    let config_dir = home.join(".config").join(env!("CARGO_PKG_NAME"));
-    if !exists(&config_dir)? {
-        create_dir(&config_dir)?;
-    }
-
-    let config_dir_path = config_dir.to_path_buf();
-
-    Ok(config_dir_path)
-}
-
 pub fn write_init_config(config: &Config) -> anyhow::Result<()> {
-    let config_path = CONFIG_DIR.as_path();
+    let config_path = CONFIG_PATH.as_path();
 
     let value = toml::to_string(config)?;
     let mut file = OpenOptions::new()
@@ -71,7 +48,7 @@ pub fn write_init_config(config: &Config) -> anyhow::Result<()> {
 }
 
 pub fn get_init_config() -> anyhow::Result<Config> {
-    let config_path = CONFIG_DIR.as_path();
+    let config_path = CONFIG_PATH.as_path();
     let mut file = OpenOptions::new().read(true).open(config_path)?;
     let mut buf = String::new();
 

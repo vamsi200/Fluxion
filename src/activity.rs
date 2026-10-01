@@ -106,13 +106,15 @@ impl ResourceKind {
     }
 }
 
-// This is supposed to answer who the hell did it
+// This is supposed to answer who the hell did it,
+// TODO: add ClusterID as well
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResourceRef {
     pub kind: ResourceKind,
     pub namespace: Option<String>,
     pub name: String,
     pub uid: Uuid,
+    pub resource_version: Option<String>,
 }
 
 // This is supposed to answer what the hell happened - ActivityTab (normalized from both raw_logs

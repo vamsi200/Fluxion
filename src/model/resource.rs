@@ -10,8 +10,10 @@ use crate::{
 use k8s_openapi::{
     api::core::v1::{NodeCondition, PodCondition},
     apimachinery::pkg::apis::meta::v1::Time,
+    serde_json,
 };
 use kube::ResourceExt;
+use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -42,7 +44,8 @@ pub struct Node {
     pub name: String,
     pub status: NodeStatus,
     pub roles: Option<Vec<String>>,
-    pub version: Option<String>,
+    pub kubelet_version: Option<String>,
+    pub resource_version: Option<String>,
     pub creation_time: Option<Time>,
     pub node_capacity: NodeCapacity,
     pub internal_ip: Option<Vec<String>>,
@@ -58,14 +61,15 @@ impl Searchable for Node {
             kind: ResourceKind::Node,
             namespace: None,
             name: self.name.clone(),
+            resource_version: self.resource_version.clone(),
             uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
         };
 
         let mut terms: Vec<String> = Vec::new();
 
         terms.extend(self.internal_ip.as_ref().into_iter().cloned().flatten());
-        if self.version.is_some() {
-            terms.push(self.version.as_ref().unwrap().clone());
+        if self.kubelet_version.is_some() {
+            terms.push(self.kubelet_version.as_ref().unwrap().clone());
         }
         terms.extend(self.roles.as_ref().into_iter().cloned().flatten());
         terms.push(self.name.clone());
@@ -252,13 +256,14 @@ impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
                 .ok_or(ConvertError::MissingField("[Node] metadata.name"))?,
             status: node_status,
             roles: Self::get_roles(&labels),
-            version: value.status.as_ref().and_then(|status| {
+            kubelet_version: value.status.as_ref().and_then(|status| {
                 status
                     .node_info
                     .as_ref()
                     .and_then(|ni| Some(ni.kubelet_version.clone()))
             }),
             creation_time: value.metadata.creation_timestamp,
+            resource_version: value.metadata.resource_version,
             node_capacity,
             internal_ip,
             sys_info,
@@ -317,6 +322,7 @@ pub struct Namespace {
     pub name: String,
     pub status: Option<String>,
     pub creation_time: Option<Time>,
+    pub resource_version: Option<String>,
 }
 
 impl Searchable for Namespace {
@@ -325,6 +331,7 @@ impl Searchable for Namespace {
             kind: ResourceKind::Namespace,
             namespace: None,
             name: self.name.clone(),
+            resource_version: self.resource_version.clone(),
             uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
         };
 
@@ -356,12 +363,13 @@ impl TryFrom<k8s_openapi::api::core::v1::Namespace> for Namespace {
                 .name
                 .ok_or(ConvertError::MissingField("[Namespace] metadata.name"))?,
             status: value.status.and_then(|s| s.phase),
+            resource_version: value.metadata.resource_version,
             creation_time: value.metadata.creation_timestamp,
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Pod {
     pub uid: String,
     pub namespace: String,
@@ -369,6 +377,8 @@ pub struct Pod {
     pub status: Option<String>,
     pub pod_condition: Vec<PodCondition>,
     pub creation_time: Option<Time>,
+    pub resource_version: Option<String>,
+    pub labels: String,
 }
 
 impl Searchable for Pod {
@@ -377,6 +387,7 @@ impl Searchable for Pod {
             kind: ResourceKind::Pod,
             namespace: Some(self.namespace.clone()),
             name: self.name.clone(),
+            resource_version: self.resource_version.clone(),
             uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
         };
 
@@ -400,6 +411,10 @@ impl Pod {
             .unwrap_or(false)
     }
 
+    fn convert_labels(labels_map: &BTreeMap<String, String>) -> String {
+        serde_json::to_string(labels_map).unwrap_or_default()
+    }
+
     impl_age!();
     object_condition!(k8s_openapi::api::core::v1::Node);
 }
@@ -408,6 +423,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Pod) -> Result<Self, Self::Error> {
         Ok(Self {
+            labels: Self::convert_labels(&value.labels()),
             uid: value
                 .metadata
                 .uid
@@ -421,6 +437,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
                 .name
                 .ok_or(ConvertError::MissingField("[Pod] metadata.name"))?,
             status: value.status.as_ref().and_then(|s| s.phase.clone()),
+            resource_version: value.metadata.resource_version,
             pod_condition: value
                 .status
                 .and_then(|s| s.conditions.clone())
@@ -471,6 +488,7 @@ pub struct Deployment {
     pub images: Vec<String>,
     pub rollout: Rollout,
     pub replica_status: ReplicaStatus,
+    pub resource_version: Option<String>,
 }
 
 impl Searchable for Deployment {
@@ -478,6 +496,7 @@ impl Searchable for Deployment {
         let resource_ref = ResourceRef {
             kind: ResourceKind::Deployment,
             namespace: None,
+            resource_version: self.resource_version.clone(),
             name: self.name.clone(),
             uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
         };
@@ -672,6 +691,7 @@ impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployment {
             creation_time: value.metadata.creation_timestamp,
             rollout,
             replica_status,
+            resource_version: value.metadata.resource_version,
         })
     }
 }
@@ -986,6 +1006,7 @@ pub struct ConfigMap {
     pub name: String,
     pub keys: String,
     pub creation_time: Option<Time>,
+    pub resource_version: Option<String>,
 }
 
 impl Searchable for ConfigMap {
@@ -994,6 +1015,7 @@ impl Searchable for ConfigMap {
             kind: ResourceKind::ConfigMap,
             namespace: None,
             name: self.name.clone(),
+            resource_version: self.resource_version.clone(),
             uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
         };
 
@@ -1032,6 +1054,7 @@ impl TryFrom<k8s_openapi::api::core::v1::ConfigMap> for ConfigMap {
                 .ok_or(ConvertError::MissingField("[ConfigMap] metadata.name"))?,
             keys,
             creation_time: value.metadata.creation_timestamp,
+            resource_version: value.metadata.resource_version,
         })
     }
 }
@@ -1043,6 +1066,7 @@ pub struct Secret {
     pub _type: String,
     pub keys: u32,
     pub creation_time: Option<Time>,
+    pub resource_version: Option<String>,
 }
 
 impl Searchable for Secret {
@@ -1051,6 +1075,7 @@ impl Searchable for Secret {
             kind: ResourceKind::Secret,
             namespace: None,
             name: self.name.clone(),
+            resource_version: self.resource_version.clone(),
             uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
         };
 
@@ -1091,6 +1116,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Secret> for Secret {
             _type: value.type_.unwrap_or_else(|| "Opaque".into()),
             keys,
             creation_time: value.metadata.creation_timestamp,
+            resource_version: value.metadata.resource_version,
         })
     }
 }
@@ -1100,6 +1126,7 @@ pub struct ServiceAccount {
     pub uid: String,
     pub name: String,
     pub creation_time: Option<Time>,
+    pub resource_version: Option<String>,
 }
 
 impl Searchable for ServiceAccount {
@@ -1108,6 +1135,7 @@ impl Searchable for ServiceAccount {
             kind: ResourceKind::ServiceAccount,
             namespace: None,
             name: self.name.clone(),
+            resource_version: self.resource_version.clone(),
             uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
         };
 
@@ -1139,6 +1167,7 @@ impl TryFrom<k8s_openapi::api::core::v1::ServiceAccount> for ServiceAccount {
                 .name
                 .ok_or(ConvertError::MissingField("[ServiceAccount] metadata.name"))?,
             creation_time: value.metadata.creation_timestamp,
+            resource_version: value.metadata.resource_version,
         })
     }
 }

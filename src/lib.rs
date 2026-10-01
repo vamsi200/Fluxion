@@ -1,5 +1,9 @@
 #![allow(non_snake_case)]
 
+use std::{path::PathBuf, sync::LazyLock};
+
+use directories::ProjectDirs;
+
 pub mod activity;
 pub mod app;
 pub mod cluster;
@@ -10,3 +14,23 @@ pub mod model;
 pub mod record_cmds;
 pub mod setup;
 pub mod ui;
+
+pub const BATCH_LIST_LIMIT: u32 = 1;
+
+pub static PROJECT_DIRS: LazyLock<ProjectDirs> = LazyLock::new(|| {
+    ProjectDirs::from("", "", env!("CARGO_PKG_NAME"))
+        .expect("failed to determine project directories")
+});
+
+pub static CONFIG_PATH: LazyLock<PathBuf> =
+    LazyLock::new(|| PROJECT_DIRS.config_dir().join("config.toml"));
+
+pub static DB_PATH: LazyLock<PathBuf> =
+    LazyLock::new(|| PROJECT_DIRS.data_dir().join("fluxion.db"));
+
+pub fn init_dirs() -> anyhow::Result<()> {
+    std::fs::create_dir_all(PROJECT_DIRS.config_dir())?;
+    std::fs::create_dir_all(PROJECT_DIRS.data_dir())?;
+
+    Ok(())
+}

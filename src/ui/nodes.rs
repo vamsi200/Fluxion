@@ -216,7 +216,7 @@ pub fn nodes_collection(ui: &mut egui::Ui, selected_node: &mut Option<String>, n
             name: &n.name,
             status: n.status.as_ref(),
             roles: &n.roles.as_ref().cloned().unwrap_or_default(),
-            version: &n.version.as_ref().cloned().unwrap_or_default(),
+            version: &n.kubelet_version.as_ref().cloned().unwrap_or_default(),
             cpu: &n.node_capacity.cpu.alloc,
             memory: &n.node_capacity.memory.alloc,
             age: &n.age(),
@@ -241,7 +241,7 @@ pub fn node_overview(ui: &mut egui::Ui, n: &Node, t: &OvTheme, selected_node: &m
 
             card(ui, t, "Node", |ui| {
                 row(ui, t, "roles", &roles.join(", "), t.value);
-                row(ui, t, "kubernetes", s(&n.version), t.value);
+                row(ui, t, "kubernetes", s(&n.kubelet_version), t.value);
                 row(ui, t, "OS", &n.sys_info.as_ref().unwrap().os, t.muted);
                 row(ui, t, "arch", &n.sys_info.as_ref().unwrap().arch, t.value);
                 row(

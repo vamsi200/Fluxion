@@ -1,5 +1,7 @@
 #![allow(unused)]
 
+use crate::cluster::init::ObjectBatch;
+use crate::{BATCH_LIST_LIMIT, fetch_batch};
 use k8s_openapi::{
     ClusterResourceScope, NamespaceResourceScope,
     api::core::v1::Service,
@@ -13,7 +15,7 @@ use crate::{
     activity::{ResourceKind, ResourceRef},
     app::state::{AppEvent, BackendCommand, ObjectType, ResourceScope},
     cluster::search::{SearchData, Searchable},
-    cluster_owner, fetch_all, fetch_all_namespaced, fetch_by_name, impl_has_spec,
+    cluster_owner, fetch_all_namespaced, impl_has_spec,
     model::resource::*,
     namespaced_owner,
     record_cmds::KubectlCommand,
@@ -65,123 +67,123 @@ pub enum FetchType {
     WithNamespaced(String),
 }
 
-pub async fn fetch_objects(
-    fetch_type: FetchType,
-    client: Client,
-    app_event_tx: tokio::sync::mpsc::Sender<AppEvent>,
-    index_cmds_tx: tokio::sync::mpsc::Sender<AppEvent>,
-    db_tx: tokio::sync::mpsc::Sender<AppEvent>,
-    kc_tx: tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<()> {
-    match fetch_type {
-        FetchType::Fetch => {
-            let pods = Arc::new(fetch_pods(client.clone(), &kc_tx).await.unwrap());
-            let namespaces = Arc::new(fetch_namespaces(client.clone(), &kc_tx).await.unwrap());
-            let nodes = Arc::new(fetch_nodes(client, &kc_tx).await.unwrap());
-
-            tokio::spawn(async move {
-                send_object!(
-                    pods,
-                    None,
-                    index_cmds_tx,
-                    app_event_tx => ObjectType::Pods,
-                    db_tx => ObjectType::Pods
-                );
-
-                send_object!(
-                    namespaces,
-                    None,
-                    index_cmds_tx,
-                    app_event_tx => ObjectType::Namespaces,
-                    db_tx => ObjectType::Namespaces
-                );
-
-                send_object!(
-                    nodes,
-                    None,
-                    index_cmds_tx,
-                    app_event_tx => ObjectType::Nodes,
-                    db_tx => ObjectType::Nodes
-                );
-            });
-        }
-
-        FetchType::WithNamespaced(ns) => {
-            let pods = Arc::new(
-                fetch_pods_with_namespace(client.clone(), &ns, kc_tx.clone())
-                    .await
-                    .unwrap(),
-            );
-
-            let deployments = Arc::new(
-                fetch_deployments_with_namespace(client.clone(), &ns, kc_tx.clone())
-                    .await
-                    .unwrap(),
-            );
-
-            let service_accounts = Arc::new(
-                fetch_services_with_namespace(client.clone(), &ns, kc_tx.clone())
-                    .await
-                    .unwrap(),
-            );
-
-            let config_maps = Arc::new(
-                fetch_config_maps_with_namespace(client.clone(), &ns, kc_tx.clone())
-                    .await
-                    .unwrap(),
-            );
-
-            let secrets = Arc::new(
-                fetch_secrets_with_namespace(client.clone(), &ns, kc_tx.clone())
-                    .await
-                    .unwrap(),
-            );
-
-            tokio::spawn(async move {
-                send_object!(
-                    pods,
-                    Some(ns.clone()),
-                    index_cmds_tx ,
-                    app_event_tx => ObjectType::Pods,
-                    db_tx => ObjectType::Pods
-                );
-
-                send_object!(
-                    deployments,
-                    Some(ns.clone()),
-                    index_cmds_tx ,
-                    app_event_tx => ObjectType::Deployments,
-                    db_tx => ObjectType::Deployments
-                );
-
-                send_object!(
-                    service_accounts,
-                    Some(ns.clone()),
-                    index_cmds_tx ,
-                    app_event_tx => ObjectType::ServiceAccounts,
-                    db_tx => ObjectType::ServiceAccounts
-                );
-
-                send_object!(
-                    config_maps,
-                    Some(ns.clone()),
-                    index_cmds_tx ,
-                    app_event_tx => ObjectType::ConfigMaps,
-                    db_tx => ObjectType::ConfigMaps
-                );
-
-                send_object!(
-                    secrets,
-                    Some(ns.clone()),
-                    index_cmds_tx ,
-                    app_event_tx => ObjectType::Secrets,
-                    db_tx => ObjectType::Secrets
-                );
-            });
-        }
-    }
-    Ok(())
-}
+// pub async fn fetch_objects(
+//     fetch_type: FetchType,
+//     client: Client,
+//     app_event_tx: tokio::sync::mpsc::Sender<AppEvent>,
+//     index_cmds_tx: tokio::sync::mpsc::Sender<AppEvent>,
+//     db_tx: tokio::sync::mpsc::Sender<AppEvent>,
+//     kc_tx: tokio::sync::mpsc::Sender<KubectlCommand>,
+// ) -> anyhow::Result<()> {
+//     match fetch_type {
+//         FetchType::Fetch => {
+//             let pods = Arc::new(fetch_pods(client.clone(), &kc_tx, ).await.unwrap());
+//             let namespaces = Arc::new(fetch_namespaces(client.clone(), &kc_tx).await.unwrap());
+//             let nodes = Arc::new(fetch_nodes(client, &kc_tx).await.unwrap());
+//
+//             tokio::spawn(async move {
+//                 send_object!(
+//                     pods,
+//                     None,
+//                     index_cmds_tx,
+//                     app_event_tx => ObjectType::Pods,
+//                     db_tx => ObjectType::Pods
+//                 );
+//
+//                 send_object!(
+//                     namespaces,
+//                     None,
+//                     index_cmds_tx,
+//                     app_event_tx => ObjectType::Namespaces,
+//                     db_tx => ObjectType::Namespaces
+//                 );
+//
+//                 send_object!(
+//                     nodes,
+//                     None,
+//                     index_cmds_tx,
+//                     app_event_tx => ObjectType::Nodes,
+//                     db_tx => ObjectType::Nodes
+//                 );
+//             });
+//         }
+//
+//         FetchType::WithNamespaced(ns) => {
+//             let pods = Arc::new(
+//                 fetch_pods_with_namespace(client.clone(), &ns, kc_tx.clone())
+//                     .await
+//                     .unwrap(),
+//             );
+//
+//             let deployments = Arc::new(
+//                 fetch_deployments_with_namespace(client.clone(), &ns, kc_tx.clone())
+//                     .await
+//                     .unwrap(),
+//             );
+//
+//             let service_accounts = Arc::new(
+//                 fetch_services_with_namespace(client.clone(), &ns, kc_tx.clone())
+//                     .await
+//                     .unwrap(),
+//             );
+//
+//             let config_maps = Arc::new(
+//                 fetch_config_maps_with_namespace(client.clone(), &ns, kc_tx.clone())
+//                     .await
+//                     .unwrap(),
+//             );
+//
+//             let secrets = Arc::new(
+//                 fetch_secrets_with_namespace(client.clone(), &ns, kc_tx.clone())
+//                     .await
+//                     .unwrap(),
+//             );
+//
+//             tokio::spawn(async move {
+//                 send_object!(
+//                     pods,
+//                     Some(ns.clone()),
+//                     index_cmds_tx ,
+//                     app_event_tx => ObjectType::Pods,
+//                     db_tx => ObjectType::Pods
+//                 );
+//
+//                 send_object!(
+//                     deployments,
+//                     Some(ns.clone()),
+//                     index_cmds_tx ,
+//                     app_event_tx => ObjectType::Deployments,
+//                     db_tx => ObjectType::Deployments
+//                 );
+//
+//                 send_object!(
+//                     service_accounts,
+//                     Some(ns.clone()),
+//                     index_cmds_tx ,
+//                     app_event_tx => ObjectType::ServiceAccounts,
+//                     db_tx => ObjectType::ServiceAccounts
+//                 );
+//
+//                 send_object!(
+//                     config_maps,
+//                     Some(ns.clone()),
+//                     index_cmds_tx ,
+//                     app_event_tx => ObjectType::ConfigMaps,
+//                     db_tx => ObjectType::ConfigMaps
+//                 );
+//
+//                 send_object!(
+//                     secrets,
+//                     Some(ns.clone()),
+//                     index_cmds_tx ,
+//                     app_event_tx => ObjectType::Secrets,
+//                     db_tx => ObjectType::Secrets
+//                 );
+//             });
+//         }
+//     }
+//     Ok(())
+// }
 
 async fn fetch_and_send_index_object<F>(
     object: Arc<Vec<F>>,
@@ -297,19 +299,21 @@ impl_has_spec!(direct k8s_openapi::api::rbac::v1::ClusterRoleBinding);
 pub async fn fetch_nodes(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<Node>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<Node>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::core::v1::Node,
         crate::record_cmds::KubectlResource::Nodes,
-        Node
-    ))
+        Node,
+        continue_token
+    )
 }
 
 type CmdSender = tokio::sync::mpsc::Sender<KubectlCommand>;
 
-fetch_by_name!(fetch_node, fetch_nodes, Node);
+// fetch_by_name!(fetch_node, fetch_nodes, Node);
 
 pub fn convert_time(time: &Time) -> anyhow::Result<String> {
     let duration = Timestamp::now() - time.0;
@@ -339,29 +343,33 @@ pub fn convert_time(time: &Time) -> anyhow::Result<String> {
 pub async fn fetch_namespaces(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<Namespace>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<Namespace>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::core::v1::Namespace,
         crate::record_cmds::KubectlResource::Namespaces,
-        Namespace
-    ))
+        Namespace,
+        continue_token
+    )
 }
 
-fetch_by_name!(fetch_namespace, fetch_namespaces, Namespace);
+// fetch_by_name!(fetch_namespace, fetch_namespaces, Namespace);
 
 pub async fn fetch_pods(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<Pod>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<Pod>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::core::v1::Pod,
         crate::record_cmds::KubectlResource::Pods,
-        Pod
-    ))
+        Pod,
+        continue_token
+    )
 }
 
 pub async fn fetch_pods_with_namespace(
@@ -442,237 +450,272 @@ pub async fn fetch_secrets_with_namespace(
 pub async fn fetch_deployments(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<Deployment>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<Deployment>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::apps::v1::Deployment,
         crate::record_cmds::KubectlResource::Deployments,
-        Deployment
-    ))
+        Deployment,
+        continue_token
+    )
 }
 
 pub async fn fetch_statefulsets(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<StatefulSet>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<StatefulSet>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::apps::v1::StatefulSet,
         crate::record_cmds::KubectlResource::StatefulSets,
-        StatefulSet
-    ))
+        StatefulSet,
+        continue_token
+    )
 }
 
 pub async fn fetch_daemonsets(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<DaemonSet>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<DaemonSet>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::apps::v1::DaemonSet,
         crate::record_cmds::KubectlResource::DaemonSets,
-        DaemonSet
-    ))
+        DaemonSet,
+        continue_token
+    )
 }
 
 pub async fn fetch_cronjobs(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<CronJob>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<CronJob>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::batch::v1::CronJob,
         crate::record_cmds::KubectlResource::CronJobs,
-        CronJob
-    ))
+        CronJob,
+        continue_token
+    )
 }
 
 pub async fn fetch_services(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<NetworkService>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<NetworkService>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::core::v1::Service,
         crate::record_cmds::KubectlResource::Services,
-        NetworkService
-    ))
+        NetworkService,
+        continue_token
+    )
 }
 
 pub async fn fetch_ingresses(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<Ingress>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<Ingress>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::networking::v1::Ingress,
         crate::record_cmds::KubectlResource::Ingresses,
-        Ingress
-    ))
+        Ingress,
+        continue_token
+    )
 }
 
 pub async fn fetch_network_policies(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<NetworkPolicy>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<NetworkPolicy>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::networking::v1::NetworkPolicy,
         crate::record_cmds::KubectlResource::NetworkPolicies,
-        NetworkPolicy
-    ))
+        NetworkPolicy,
+        continue_token
+    )
 }
 
 pub async fn fetch_config_maps(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<ConfigMap>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<ConfigMap>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::core::v1::ConfigMap,
         crate::record_cmds::KubectlResource::ConfigMaps,
-        ConfigMap
-    ))
+        ConfigMap,
+        continue_token
+    )
 }
 
 pub async fn fetch_secrets(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<Secret>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<Secret>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::core::v1::Secret,
         crate::record_cmds::KubectlResource::Secrets,
-        Secret
-    ))
+        Secret,
+        continue_token
+    )
 }
 
 pub async fn fetch_service_accounts(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<ServiceAccount>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<ServiceAccount>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::core::v1::ServiceAccount,
         crate::record_cmds::KubectlResource::ServiceAccounts,
-        ServiceAccount
-    ))
+        ServiceAccount,
+        continue_token
+    )
 }
 
 pub async fn fetch_persistent_volumes(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<PersistentVolume>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<PersistentVolume>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::core::v1::PersistentVolume,
         crate::record_cmds::KubectlResource::PersistentVolumes,
-        PersistentVolume
-    ))
+        PersistentVolume,
+        continue_token
+    )
 }
 
 pub async fn fetch_persistent_volume_claims(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<PersistentVolumeClaim>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<PersistentVolumeClaim>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::core::v1::PersistentVolumeClaim,
         crate::record_cmds::KubectlResource::PersistentVolumeClaims,
-        PersistentVolumeClaim
-    ))
+        PersistentVolumeClaim,
+        continue_token
+    )
 }
 
 pub async fn fetch_storage_classes(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<StorageClass>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<StorageClass>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::storage::v1::StorageClass,
         crate::record_cmds::KubectlResource::StorageClasses,
-        StorageClass
-    ))
+        StorageClass,
+        continue_token
+    )
 }
 
 pub async fn fetch_roles(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<Role>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<Role>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::rbac::v1::Role,
         crate::record_cmds::KubectlResource::Roles,
-        Role
-    ))
+        Role,
+        continue_token
+    )
 }
 
 pub async fn fetch_role_bindings(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<RoleBinding>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<RoleBinding>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::rbac::v1::RoleBinding,
         crate::record_cmds::KubectlResource::RoleBindings,
-        RoleBinding
-    ))
+        RoleBinding,
+        continue_token
+    )
 }
 
 pub async fn fetch_cluster_roles(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<ClusterRole>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<ClusterRole>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::rbac::v1::ClusterRole,
         crate::record_cmds::KubectlResource::ClusterRoles,
-        ClusterRole
-    ))
+        ClusterRole,
+        continue_token
+    )
 }
 
 pub async fn fetch_cluster_role_bindings(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<ClusterRoleBinding>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<ClusterRoleBinding>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::rbac::v1::ClusterRoleBinding,
         crate::record_cmds::KubectlResource::ClusterRoleBindings,
-        ClusterRoleBinding
-    ))
+        ClusterRoleBinding,
+        continue_token
+    )
 }
 
 pub async fn fetch_replicasets(
     client: Client,
     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<ReplicaSet>> {
-    Ok(fetch_all!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<ReplicaSet>> {
+    fetch_batch!(
         client,
         sender,
         k8s_openapi::api::apps::v1::ReplicaSet,
         crate::record_cmds::KubectlResource::ReplicaSets,
-        ReplicaSet
-    ))
+        ReplicaSet,
+        continue_token
+    )
 }
-
 // Cluster-scoped: Node, Namespace, ClusterRole, PV, etc.
 pub async fn fetch_cluster_obj<T>(client: Client, name: &str) -> anyhow::Result<T>
 where
@@ -754,6 +797,7 @@ async fn collect_pod_relationships(
             kind: ResourceKind::Pod,
             namespace: pod.metadata.namespace,
             name: pod.metadata.name.unwrap_or_default(),
+            resource_version: pod.metadata.resource_version,
             uid: Uuid::try_parse(&pod.metadata.uid.unwrap_or_default())?,
         };
 
@@ -766,31 +810,32 @@ async fn collect_pod_relationships(
     Ok(())
 }
 
-pub async fn fetch_node_relaionships(
-    client: Client,
-    sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-    node: &str,
-) -> anyhow::Result<ResourceRelationships> {
-    let node_uid = fetch_node(client.clone(), sender.clone(), node)
-        .await?
-        .map(|n| n.name)
-        .unwrap_or_default();
-
-    let source_ref = ResourceRef {
-        kind: ResourceKind::Node,
-        namespace: None,
-        name: node.to_string(),
-        uid: Uuid::try_parse(&node_uid)?,
-    };
-
-    let mut relationships = Vec::new();
-    collect_pod_relationships(client, &format!("spec.nodeName={node}"), &mut relationships).await?;
-
-    Ok(ResourceRelationships {
-        source: source_ref,
-        relationships,
-    })
-}
+// pub async fn fetch_node_relaionships(
+//     client: Client,
+//     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
+//     node: &str,
+//     continue_token: Option<&str>,
+// ) -> anyhow::Result<ResourceRelationships> {
+//     let node_uid = fetch_node(client.clone(), sender.clone(), node, continue_token)
+//         .await?
+//         .map(|n| n.name)
+//         .unwrap_or_default();
+//
+//     let source_ref = ResourceRef {
+//         kind: ResourceKind::Node,
+//         namespace: None,
+//         name: node.to_string(),
+//         uid: Uuid::try_parse(&node_uid)?,
+//     };
+//
+//     let mut relationships = Vec::new();
+//     collect_pod_relationships(client, &format!("spec.nodeName={node}"), &mut relationships).await?;
+//
+//     Ok(ResourceRelationships {
+//         source: source_ref,
+//         relationships,
+//     })
+// }
 
 pub async fn fetch_resource_ownership(
     client: Client,
@@ -887,65 +932,65 @@ pub async fn fetch_resource_ownership(
     Ok(owner_ref)
 }
 
-pub async fn fetch_namespace_relaionships(
-    client: Client,
-    sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
-    namespace: &str,
-) -> anyhow::Result<ResourceRelationships> {
-    let ns_uid = fetch_namespace(client.clone(), sender.clone(), namespace)
-        .await?
-        .map(|n| n.uid)
-        .unwrap_or_default();
-
-    let source_ref = ResourceRef {
-        kind: ResourceKind::Namespace,
-        namespace: None,
-        name: namespace.to_string(),
-        uid: Uuid::try_parse(&ns_uid)?,
-    };
-    let pods = fetch_pods_with_namespace(client.clone(), namespace, sender.clone()).await?;
-
-    let mut relationships = Vec::new();
-    for pod in pods {
-        let pod_ref = ResourceRef {
-            kind: ResourceKind::Pod,
-            namespace: Some(namespace.to_string()),
-            name: pod.name,
-            uid: Uuid::try_parse(&pod.uid)?,
-        };
-        relationships.push(Relationship {
-            target: pod_ref,
-            kind: RelationKind::Contains,
-        });
-    }
-
-    let replica_sets = fetch_all_namespaced!(
-        client,
-        k8s_openapi::api::apps::v1::ReplicaSet,
-        ReplicaSet,
-        sender,
-        crate::record_cmds::KubectlResource::ReplicaSets,
-        namespace
-    );
-
-    for rs in replica_sets {
-        let replicaset_ref = ResourceRef {
-            kind: ResourceKind::ReplicaSet,
-            namespace: Some(namespace.to_string()),
-            name: rs.name,
-            uid: Uuid::try_parse(&rs.uid)?,
-        };
-        relationships.push(Relationship {
-            target: replicaset_ref,
-            kind: RelationKind::Contains,
-        });
-    }
-
-    Ok(ResourceRelationships {
-        source: source_ref,
-        relationships,
-    })
-}
+// pub async fn fetch_namespace_relaionships(
+//     client: Client,
+//     sender: &tokio::sync::mpsc::Sender<KubectlCommand>,
+//     namespace: &str,
+// ) -> anyhow::Result<ResourceRelationships> {
+//     let ns_uid = fetch_namespace(client.clone(), sender.clone(), namespace)
+//         .await?
+//         .map(|n| n.uid)
+//         .unwrap_or_default();
+//
+//     let source_ref = ResourceRef {
+//         kind: ResourceKind::Namespace,
+//         namespace: None,
+//         name: namespace.to_string(),
+//         uid: Uuid::try_parse(&ns_uid)?,
+//     };
+//     let pods = fetch_pods_with_namespace(client.clone(), namespace, sender.clone()).await?;
+//
+//     let mut relationships = Vec::new();
+//     for pod in pods {
+//         let pod_ref = ResourceRef {
+//             kind: ResourceKind::Pod,
+//             namespace: Some(namespace.to_string()),
+//             name: pod.name,
+//             uid: Uuid::try_parse(&pod.uid)?,
+//         };
+//         relationships.push(Relationship {
+//             target: pod_ref,
+//             kind: RelationKind::Contains,
+//         });
+//     }
+//
+//     let replica_sets = fetch_all_namespaced!(
+//         client,
+//         k8s_openapi::api::apps::v1::ReplicaSet,
+//         ReplicaSet,
+//         sender,
+//         crate::record_cmds::KubectlResource::ReplicaSets,
+//         namespace
+//     );
+//
+//     for rs in replica_sets {
+//         let replicaset_ref = ResourceRef {
+//             kind: ResourceKind::ReplicaSet,
+//             namespace: Some(namespace.to_string()),
+//             name: rs.name,
+//             uid: Uuid::try_parse(&rs.uid)?,
+//         };
+//         relationships.push(Relationship {
+//             target: replicaset_ref,
+//             kind: RelationKind::Contains,
+//         });
+//     }
+//
+//     Ok(ResourceRelationships {
+//         source: source_ref,
+//         relationships,
+//     })
+// }
 
 pub async fn fetch_pod_relaionships(
     client: Client,
