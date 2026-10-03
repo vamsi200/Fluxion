@@ -16,7 +16,7 @@ use crate::{
         state::SelectedLogType,
         write_init_config,
     },
-    ui::{Button, colors},
+    ui::{Button, colors, themes::FluxionTheme},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -71,6 +71,7 @@ impl ContextSelectionApp {
     fn context_row(
         &mut self,
         ui: &mut egui::Ui,
+        theme: &FluxionTheme,
         name: String,
         status_label: String,
         index: usize,
@@ -79,8 +80,8 @@ impl ContextSelectionApp {
         let selected = connectable && self.selected == index;
 
         egui::Frame::NONE
-            .fill(if selected { colors::BG_1 } else { colors::BG })
-            .stroke(egui::Stroke::new(1.0, colors::LINE))
+            .fill(if selected { theme.bg_sunk } else { theme.bg })
+            .stroke(egui::Stroke::new(1.0, theme.line))
             .inner_margin(egui::Margin::symmetric(14, 10))
             .show(ui, |ui| {
                 let row_resp =
@@ -88,25 +89,25 @@ impl ContextSelectionApp {
                         let (rect, _) =
                             ui.allocate_exact_size(egui::vec2(2.0, 26.0), egui::Sense::hover());
                         if selected {
-                            ui.painter().rect_filled(rect, 0.0, colors::ACCENT);
+                            ui.painter().rect_filled(rect, 0.0, theme.yellow);
                         }
                         ui.add_space(12.0);
 
                         ui.vertical(|ui| {
                             ui.label(egui::RichText::new(name).monospace().color(
                                 if !connectable {
-                                    colors::FG_3
+                                    theme.fg_faint
                                 } else if selected {
-                                    colors::FG
+                                    theme.fg
                                 } else {
-                                    colors::FG_1
+                                    theme.fg_dim
                                 },
                             ));
                             ui.label(
                                 egui::RichText::new(status_label)
                                     .monospace()
                                     .size(11.0)
-                                    .color(colors::FG_3),
+                                    .color(theme.fg_faint),
                             );
                         });
 
@@ -115,17 +116,17 @@ impl ContextSelectionApp {
                                 Self::pill(
                                     ui,
                                     "unreachable",
-                                    colors::FG_3,
-                                    colors::BG_1,
-                                    colors::LINE_2,
+                                    theme.fg_faint,
+                                    theme.bg_raised,
+                                    theme.line_dim,
                                 );
                             } else if selected {
                                 Self::pill(
                                     ui,
                                     "selected",
-                                    colors::GREEN,
-                                    colors::GREEN_BG,
-                                    egui::Color32::from_rgb(0x34, 0x46, 0x2f),
+                                    theme.green,
+                                    theme.green_dim,
+                                    theme.line_dim,
                                 );
                             }
                         });
@@ -146,22 +147,22 @@ impl ContextSelectionApp {
             });
     }
 
-    pub fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState) {
+    pub fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState, theme: &FluxionTheme) {
         egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(colors::BG).inner_margin(egui::Margin::symmetric(60, 40)))
+            .frame(egui::Frame::NONE.fill(theme.bg).inner_margin(egui::Margin::symmetric(60, 40)))
             .show(ctx, |ui| {
 
                 let discovered_config = match &app_state.setup.phase {
                     SetupPhase::ConfigFailed => {
                         ui.add_space(6.0);
                         if ui
-                            .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(colors::FG_2)).sense(egui::Sense::click()))
+                            .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(theme.fg_dim)).sense(egui::Sense::click()))
                             .clicked()
                         {
                             self.result = Some(ContextSelectionResult::Back);
                             app_state.setup_view = SetupView::ConfigSource;
                         }
-                        ui.label(egui::RichText::new("failed").color(colors::FG_1));
+                        ui.label(egui::RichText::new("failed").color(theme.fg_dim));
                         return;
 
                     }
@@ -170,7 +171,7 @@ impl ContextSelectionApp {
                             config.clone()
                         }else {
                         ui.add_space(6.0);
-                        ui.label(egui::RichText::new("Reading kubeconfig...").color(colors::FG_1));
+                        ui.label(egui::RichText::new("Reading kubeconfig...").color(theme.fg_dim));
                             return;
                         }
                     }
@@ -181,14 +182,14 @@ impl ContextSelectionApp {
 
                 // brand
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("◆").color(colors::ACCENT));
-                    ui.label(egui::RichText::new("fluxion").strong().color(colors::FG));
+                    ui.label(egui::RichText::new("◆").color(theme.yellow));
+                    ui.label(egui::RichText::new("fluxion").strong().color(theme.fg));
                 });
                 ui.add_space(14.0);
 
                 // back link
                 if ui
-                    .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(colors::FG_2)).sense(egui::Sense::click()))
+                    .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(theme.fg_dim)).sense(egui::Sense::click()))
                     .clicked()
                 {
                     self.result = Some(ContextSelectionResult::Back);
@@ -197,38 +198,38 @@ impl ContextSelectionApp {
                 ui.add_space(14.0);
 
                 // intro
-                ui.label(egui::RichText::new("Start exploring").size(20.0).strong().color(colors::FG));
+                ui.label(egui::RichText::new("Start exploring").size(20.0).strong().color(theme.fg));
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(
                         "Fluxion read the kubeconfig below. Nothing is registered or connected to a Fluxion server.",
                     )
-                    .color(colors::FG_1),
+                    .color(theme.fg_dim),
                 );
                 ui.add_space(20.0);
 
                 // machine card
                 egui::Frame::NONE
-                    .fill(colors::BG_1)
-                    .stroke(egui::Stroke::new(1.0, colors::LINE))
+                    .fill(theme.bg_raised)
+                    .stroke(egui::Stroke::new(1.0, theme.line))
                     .inner_margin(egui::Margin::symmetric(16, 12))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
                             egui::Frame::NONE
-                                .stroke(egui::Stroke::new(1.0, colors::LINE_2))
+                                .stroke(egui::Stroke::new(1.0, theme.line_dim))
                                 .inner_margin(egui::Margin::symmetric(6, 4))
                                 .show(ui, |ui| {
-                                    ui.label(egui::RichText::new("▣").monospace().color(colors::FG_2));
+                                    ui.label(egui::RichText::new("▣").monospace().color(theme.fg_dim));
                                 });
                             ui.add_space(12.0);
 
                             ui.vertical(|ui| {
-                                ui.label(egui::RichText::new("This machine").color(colors::FG));
-                                ui.label(egui::RichText::new(Self::machine_path(&discovered_config)).monospace().size(11.0).color(colors::FG_3));
+                                ui.label(egui::RichText::new("This machine").color(theme.fg));
+                                ui.label(egui::RichText::new(Self::machine_path(&discovered_config)).monospace().size(11.0).color(theme.fg_faint));
                             });
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                Self::pill(ui, "local", colors::FG_2, colors::BG_1, colors::LINE_2);
+                                Self::pill(ui, "local", theme.fg_dim, theme.bg_raised, theme.line_dim);
                             });
                         });
                     });
@@ -236,7 +237,7 @@ impl ContextSelectionApp {
                 ui.add_space(20.0);
 
                 // contexts
-                ui.label(egui::RichText::new("CONTEXTS").size(10.0).color(colors::FG_3));
+                ui.label(egui::RichText::new("CONTEXTS").size(10.0).color(theme.fg_faint));
                 ui.add_space(6.0);
 
               for i in 0..discovered_config.init.contexts.len() {
@@ -244,10 +245,10 @@ impl ContextSelectionApp {
                     let name = ctx.name.clone();
                     match &ctx.context_status {
                         ContextStatus::Connected { version } => {
-                            self.context_row(ui, name, format!("Kubernetes {version}"), i, true);
+                            self.context_row(ui, theme, name, format!("Kubernetes {version}"), i, true);
                         }
                         ContextStatus::Unreachable => {
-                            self.context_row(ui, name, "unreachable".to_string(), i, false);
+                            self.context_row(ui, theme, name, "unreachable".to_string(), i, false);
                         }
                     }
                 }
@@ -260,7 +261,7 @@ impl ContextSelectionApp {
                         egui::RichText::new(format!("{} contexts found", discovered_config.init.contexts.len()))
                             .monospace()
                             .size(11.0)
-                            .color(colors::FG_2),
+                            .color(theme.fg_dim),
                     );
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

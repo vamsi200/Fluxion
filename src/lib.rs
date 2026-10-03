@@ -16,6 +16,8 @@ pub mod setup;
 pub mod ui;
 
 pub const BATCH_LIST_LIMIT: u32 = 1;
+pub const SEARCH_RESULT_LIMIT: i64 = 10;
+pub const MEMORY_BATCH_LIMIT: i64 = 3;
 
 pub static PROJECT_DIRS: LazyLock<ProjectDirs> = LazyLock::new(|| {
     ProjectDirs::from("", "", env!("CARGO_PKG_NAME"))

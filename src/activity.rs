@@ -10,6 +10,8 @@ use k8s_openapi::{serde, serde_json};
 use kube::Client;
 use kube::ResourceExt;
 use kube::api::LogParams;
+use rusqlite::types::FromSql;
+use rusqlite::types::ValueRef::Real;
 use serde::Serialize;
 use tokio::time::{Sleep, sleep};
 use uuid::Uuid;
@@ -65,6 +67,41 @@ pub enum ResourceKind {
     RoleBinding,
     ClusterRole,
     ClusterRoleBinding,
+}
+
+impl FromSql for ResourceKind {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        let s = value.as_str()?;
+        match s {
+            "Namespace" => Ok(ResourceKind::Namespace),
+            "ReplicaSet" => Ok(ResourceKind::ReplicaSet),
+            "Pod" => Ok(ResourceKind::Pod),
+            "Node" => Ok(ResourceKind::Node),
+            "Deployment" => Ok(ResourceKind::Deployment),
+            "DaemonSet" => Ok(ResourceKind::DaemonSet),
+            "StatefulSet" => Ok(ResourceKind::StatefulSet),
+            "CronJob" => Ok(ResourceKind::CronJob),
+            "Service" => Ok(ResourceKind::Service),
+            "Ingress" => Ok(ResourceKind::Ingress),
+            "NetworkPolicy" => Ok(ResourceKind::NetworkPolicy),
+            "ConfigMap" => Ok(ResourceKind::ConfigMap),
+            "Secret" => Ok(ResourceKind::Secret),
+            "ServiceAccount" => Ok(ResourceKind::ServiceAccount),
+            "PersistentVolume" => Ok(ResourceKind::PersistentVolume),
+            "PersistentVolumeClaim" => Ok(ResourceKind::PersistentVolumeClaim),
+            "StorageClass" => Ok(ResourceKind::StorageClass),
+            "Role" => Ok(ResourceKind::Role),
+            "RoleBinding" => Ok(ResourceKind::RoleBinding),
+            "ClusterRole" => Ok(ResourceKind::ClusterRole),
+            "ClusterRoleBinding" => Ok(ResourceKind::ClusterRoleBinding),
+            other => Err(rusqlite::types::FromSqlError::Other(Box::new(
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("Unknown ResourceKind: {other}"),
+                ),
+            ))),
+        }
+    }
 }
 
 impl ResourceKind {

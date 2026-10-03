@@ -267,28 +267,6 @@ macro_rules! impl_age {
 }
 
 #[macro_export]
-macro_rules! send_object {
-    (
-        $object:expr,
-        $namespace:expr,
-        $index_tx:expr,
-        $app_tx:expr => $object_type:expr,
-        $db_tx:expr => $db_type:expr
-    ) => {
-        tokio::join!(
-            fetch_and_send_index_object($object.clone(), $index_tx.clone(),),
-            fetch_and_send(
-                $object.clone(),
-                $app_tx.clone(),
-                $namespace.clone(),
-                $object_type,
-            ),
-            fetch_and_send($object, $db_tx.clone(), $namespace, $db_type,),
-        )
-    };
-}
-
-#[macro_export]
 macro_rules! build_search_item {
     ($client:expr, $kind:expr, $namespace:expr, $name:expr, $uid:expr) => {
         search_box_data(
@@ -311,10 +289,12 @@ macro_rules! paginate {
         $sender:expr,
         $tx:expr,
         $fetch_fn:path,
-        $variant:path
+        $variant:path,
+        $fetch_type:expr
     ) => {{
         let client = $client.clone();
         let sender = $sender.clone();
+        let fetch_type = $fetch_type.clone();
         let tx = $tx.clone();
 
         async move {
@@ -331,7 +311,10 @@ macro_rules! paginate {
 
                 token = batch.continue_token;
 
-                let object = $variant(Arc::new(batch.objects));
+                let object = ResourceBatch {
+                    objects: $variant(Arc::new(batch.objects)),
+                    scope: ResourceScope::from(&fetch_type),
+                };
 
                 if tx.send(Ok(object)).await.is_err() {
                     break;
@@ -353,7 +336,7 @@ macro_rules! api_info {
         (
             <$ty as kube::Resource>::group(&dt).into_owned(),
             <$ty as kube::Resource>::version(&dt).into_owned(),
-            <$ty as kube::Resource>::kind(&dt).into_owned(),
+            <$ty as kube::Resource>::version(&dt).into_owned(),
         )
     }};
 }

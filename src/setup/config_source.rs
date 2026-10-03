@@ -3,7 +3,7 @@ use egui::{RichText, Ui};
 use crate::{
     app::{app::AppState, state::BackendCommand},
     setup::{ConfigLoadType, SetupView, state::SelectedLogType},
-    ui::{Button, colors},
+    ui::{Button, colors, themes::FluxionTheme},
 };
 
 pub struct ConfigSourceApp {
@@ -68,6 +68,7 @@ impl ConfigSourceApp {
     fn row(
         &mut self,
         ui: &mut egui::Ui,
+        theme: &FluxionTheme,
         variant: SelectedLogType,
         icon: &str,
         name: &str,
@@ -81,12 +82,12 @@ impl ConfigSourceApp {
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
 
         ui.painter()
-            .rect_filled(rect, 0.0, if selected { colors::BG_1 } else { colors::BG });
+            .rect_filled(rect, 0.0, if selected { theme.bg_sunk } else { theme.bg });
 
         ui.painter().rect_stroke(
             rect,
             0.0,
-            egui::Stroke::new(1.0, colors::LINE),
+            egui::Stroke::new(1.0, theme.line),
             egui::StrokeKind::Inside,
         );
 
@@ -98,20 +99,19 @@ impl ConfigSourceApp {
                     ui.allocate_exact_size(egui::vec2(2.0, 30.0), egui::Sense::hover());
 
                 if selected {
-                    ui.painter()
-                        .rect_filled(indicator_rect, 0.0, colors::ACCENT);
+                    ui.painter().rect_filled(indicator_rect, 0.0, theme.yellow);
                 }
 
                 ui.add_space(10.0);
 
                 egui::Frame::NONE
-                    .stroke(egui::Stroke::new(1.0, colors::LINE_2))
+                    .stroke(egui::Stroke::new(1.0, theme.line_dim))
                     .inner_margin(egui::Margin::symmetric(6, 4))
                     .show(ui, |ui| {
                         ui.label(egui::RichText::new(icon).monospace().color(if selected {
-                            colors::ACCENT
+                            theme.yellow
                         } else {
-                            colors::FG_2
+                            theme.fg_dim
                         }));
                     });
 
@@ -119,12 +119,12 @@ impl ConfigSourceApp {
 
                 ui.vertical(|ui| {
                     ui.label(egui::RichText::new(name).monospace().color(if selected {
-                        colors::FG
+                        theme.fg
                     } else {
-                        colors::FG_1
+                        theme.fg_dim
                     }));
 
-                    ui.label(egui::RichText::new(desc).size(11.0).color(colors::FG_3));
+                    ui.label(egui::RichText::new(desc).size(11.0).color(theme.fg_faint));
                 });
             });
 
@@ -132,6 +132,7 @@ impl ConfigSourceApp {
                 ui.add_space(6.0);
                 match variant {
                     SelectedLogType::LoadFromFile => {
+                        ui.add_space(6.0);
                         ui.add(
                             egui::TextEdit::singleline(&mut self.file_path)
                                 .hint_text("/home/vamsi/.kube/staging.yaml")
@@ -140,6 +141,7 @@ impl ConfigSourceApp {
                     }
 
                     SelectedLogType::LoadFromYaml => {
+                        ui.add_space(6.0);
                         ui.add(
                             egui::TextEdit::multiline(&mut self.yaml_content)
                                 .hint_text("apiVersion: v1\nkind: Config\n...")
@@ -166,11 +168,11 @@ impl ConfigSourceApp {
         ui.add_space(6.0);
     }
 
-    pub fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState) {
+    pub fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState, theme: &FluxionTheme) {
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(colors::BG)
+                    .fill(theme.bg)
                     .inner_margin(egui::Margin::symmetric(60, 40)),
             )
             .show(ctx, |ui| {
@@ -184,12 +186,12 @@ impl ConfigSourceApp {
                                 RichText::new("FLUXION")
                                     .strong()
                                     .size(12.0)
-                                    .color(colors::FG),
+                                    .color(theme.fg),
                             );
 
                             ui.add_space(10.0);
 
-                            ui.label(RichText::new("SETUP").size(10.0).color(colors::FG_1));
+                            ui.label(RichText::new("SETUP").size(10.0).color(theme.fg_dim));
                         });
 
                         ui.allocate_ui_with_layout(
@@ -202,7 +204,7 @@ impl ConfigSourceApp {
                                     RichText::new("Load configuration")
                                         .size(20.0)
                                         .strong()
-                                        .color(colors::FG),
+                                        .color(theme.fg),
                                 );
 
                                 ui.add_space(5.0);
@@ -212,7 +214,7 @@ impl ConfigSourceApp {
                                         "Choose where Fluxion should read your kubeconfig from.",
                                     )
                                     .size(12.0)
-                                    .color(colors::FG_1),
+                                    .color(theme.fg_dim),
                                 );
 
                                 ui.add_space(24.0);
@@ -221,13 +223,14 @@ impl ConfigSourceApp {
                                     RichText::new("SOURCE")
                                         .size(10.0)
                                         .strong()
-                                        .color(colors::FG_3),
+                                        .color(theme.fg_faint),
                                 );
 
                                 ui.add_space(7.0);
 
                                 self.row(
                                     ui,
+                                    theme,
                                     SelectedLogType::Local,
                                     "▣",
                                     "Local",
@@ -236,6 +239,7 @@ impl ConfigSourceApp {
 
                                 self.row(
                                     ui,
+                                    theme,
                                     SelectedLogType::LoadFromEnv,
                                     "$",
                                     "Environment",
@@ -244,6 +248,7 @@ impl ConfigSourceApp {
 
                                 self.row(
                                     ui,
+                                    theme,
                                     SelectedLogType::LoadFromFile,
                                     "▤",
                                     "File path",
@@ -252,6 +257,7 @@ impl ConfigSourceApp {
 
                                 self.row(
                                     ui,
+                                    theme,
                                     SelectedLogType::LoadFromYaml,
                                     "{ }",
                                     "Inline YAML",
@@ -265,7 +271,7 @@ impl ConfigSourceApp {
                                         RichText::new(self.status_text())
                                             .monospace()
                                             .size(11.0)
-                                            .color(colors::FG_2),
+                                            .color(theme.fg_dim),
                                     );
 
                                     ui.with_layout(
@@ -278,7 +284,7 @@ impl ConfigSourceApp {
                                                 .clicked()
                                             {
                                                 self.result = Some(self.build());
-                                                  if let Ok(_) = app_state
+                                                if let Ok(_) = app_state
                                                     .backend_handle
                                                     .as_ref()
                                                     .unwrap()

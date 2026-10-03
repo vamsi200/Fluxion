@@ -19,7 +19,6 @@ use crate::{
     model::resource::*,
     namespaced_owner,
     record_cmds::KubectlCommand,
-    send_object,
     setup::{Cluster, get_init_config},
 };
 
@@ -196,30 +195,6 @@ where
 
     app_event_tx
         .send(AppEvent::SearchDataAdded(object_search_data))
-        .await?;
-
-    Ok(())
-}
-
-async fn fetch_and_send<F>(
-    object: Arc<Vec<F>>,
-    app_event_tx: tokio::sync::mpsc::Sender<AppEvent>,
-    namespace: Option<String>,
-    object_type: impl Fn(Arc<Vec<F>>) -> ObjectType,
-) -> anyhow::Result<()>
-where
-    F: std::fmt::Debug,
-{
-    let scope = match namespace {
-        Some(ns) => ResourceScope::Namespace(ns),
-        None => ResourceScope::Cluster,
-    };
-
-    app_event_tx
-        .send(AppEvent::ObjectLoaded {
-            scope,
-            object: object_type(object),
-        })
         .await?;
 
     Ok(())
@@ -840,7 +815,7 @@ async fn collect_pod_relationships(
 pub async fn fetch_resource_ownership(
     client: Client,
     resource_kind: ResourceKind,
-    namespace: &str, // should I just make it &str?
+    namespace: &str,
     resource_name: &str,
 ) -> anyhow::Result<Option<Vec<OwnerReference>>> {
     let owner_ref = match resource_kind {

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     activity::ResourceRef,
-    cluster::search::SearchData,
+    cluster::{fetch::FetchType, search::SearchData},
     model::resource::*,
     setup::{ConfigLoadType, ContextSelectionResult, DiscoveredConfig, SetupView},
     ui::search::SearchItem,
@@ -12,6 +12,15 @@ use crate::{
 pub enum ResourceScope {
     Cluster,
     Namespace(String),
+}
+
+impl From<&FetchType> for ResourceScope {
+    fn from(value: &FetchType) -> Self {
+        match value {
+            FetchType::Fetch => Self::Cluster,
+            FetchType::WithNamespaced(ns) => Self::Namespace(ns.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +76,13 @@ impl ObjectType {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    pub fn search_items(&self) -> Vec<SearchItem> {
+        match self {
+            Self::Pods(pods) => pods.iter().map(Pod::search_item).collect(),
+            _ => Vec::new(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -94,6 +110,7 @@ pub enum AppEvent {
     ContextConnectionFailed(String),
 
     ObjectLoaded {
+        batch_id: i64,
         scope: ResourceScope,
         object: ObjectType,
     },

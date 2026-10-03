@@ -66,11 +66,15 @@ pub struct SearchData {
 }
 
 impl ToSql for SearchData {
-    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        let json = serde_json::to_string(self)
-            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        let r = &self.resource;
+        let mut parts = vec![format!("{:?}", r.kind), r.name.clone(), r.uid.to_string()];
 
-        Ok(ToSqlOutput::Owned(Value::Text(json)))
+        parts.extend(r.namespace.iter().cloned());
+        parts.extend(r.resource_version.iter().cloned());
+        parts.extend(self.terms.iter().cloned());
+
+        Ok(ToSqlOutput::Owned(Value::Text(parts.join(" "))))
     }
 }
 

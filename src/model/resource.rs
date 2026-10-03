@@ -6,14 +6,15 @@ use crate::{
     },
     error::ConvertError,
     get_image_generic, impl_age, object_condition, object_taints,
+    ui::search::SearchItem,
 };
 use k8s_openapi::{
     api::core::v1::{NodeCondition, PodCondition},
-    apimachinery::pkg::apis::meta::v1::Time,
+    apimachinery::pkg::apis::meta::v1::{OwnerReference, Time},
     serde_json,
 };
 use kube::ResourceExt;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -369,7 +370,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Namespace> for Namespace {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pod {
     pub uid: String,
     pub namespace: String,
@@ -378,6 +379,7 @@ pub struct Pod {
     pub pod_condition: Vec<PodCondition>,
     pub creation_time: Option<Time>,
     pub resource_version: Option<String>,
+    pub owner_references: Option<Vec<OwnerReference>>,
     pub labels: String,
 }
 
@@ -415,6 +417,23 @@ impl Pod {
         serde_json::to_string(labels_map).unwrap_or_default()
     }
 
+    pub fn search_item(&self) -> SearchItem {
+        let data = self.search_data();
+        let object_name = self
+            .owner_references
+            .as_ref()
+            .and_then(|refs| refs.iter().find(|owner| owner.controller == Some(true)))
+            .map(|owner| owner.name.clone())
+            .unwrap_or_else(|| self.name.clone());
+
+        SearchItem {
+            type_: data.resource.kind,
+            uuid: data.resource.uid,
+            resource_name: data.resource.name,
+            object_name,
+        }
+    }
+
     impl_age!();
     object_condition!(k8s_openapi::api::core::v1::Node);
 }
@@ -422,8 +441,11 @@ impl Pod {
 impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Pod) -> Result<Self, Self::Error> {
+        let labels = Self::convert_labels(&value.labels());
+        let owner_ref = value.metadata.owner_references;
+
         Ok(Self {
-            labels: Self::convert_labels(&value.labels()),
+            labels,
             uid: value
                 .metadata
                 .uid
@@ -436,6 +458,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
                 .metadata
                 .name
                 .ok_or(ConvertError::MissingField("[Pod] metadata.name"))?,
+            owner_references: owner_ref,
             status: value.status.as_ref().and_then(|s| s.phase.clone()),
             resource_version: value.metadata.resource_version,
             pod_condition: value

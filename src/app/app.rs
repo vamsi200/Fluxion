@@ -19,6 +19,7 @@ use crate::{
         namespaces::namespace_view,
         nodes::{node_overview, nodes_collection},
         search::{CommandPalette, SearchItem, SearchItems},
+        themes::FluxionTheme,
         *,
     },
 };
@@ -33,6 +34,55 @@ use tokio::sync::{
     Notify,
     mpsc::{Receiver, Sender},
 };
+
+// STORAGE / MEMORY MODEL:
+// Three storage layers:
+//
+// 1. GUI working set (RAM)
+//      ObjectType -> Arc<Vec<T>>
+//      - Contains only the currently relevant/visible resource batches.
+//      - Bounded to N objects/batches.
+//      - Old/off-screen batches can be dropped from RAM.
+//
+// 2. Moka cache
+//      Cache<ResourceKey, Arc<ResourceObject>>
+//      - Cache for individually hydrated resources.
+//      - NOT the GUI working set.
+//      - Initially mostly/entirely empty.
+//      - Populated lazily by get() when an object must be loaded from SQLite.
+//      - Avoids repeated SQLite + Zstd + RMP work.
+//      - Invalidated when WATCH modifies/deletes a cached resource.
+//
+// 3. SQLite
+//      resources table
+//      - Canonical current-state store.
+//      - Contains ALL currently known resources.
+//      - Objects stored individually as RMP -> Zstd -> BLOB.
+//      - FTS5 indexes lightweight searchable metadata.
+//      - Current resources can be rebuilt/reset from Kubernetes LIST.
+//
+//      resource_history table
+//      - Persistent historical state.
+//      - Append-only historical observations/events.
+//      - Survives Fluxion restarts.
+//      - Completely separate from the current GUI/Moka state.
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ResourceObject {
+    Pod(Pod),
+    Node(Node),
+    Namespace(Namespace),
+    Deployment(Deployment),
+}
+
+impl ResourceObject {
+    pub fn search_item(&self) -> Option<SearchItem> {
+        match self {
+            Self::Pod(pod) => Some(pod.search_item()),
+            _ => None,
+        }
+    }
+}
 
 pub struct BackendHandle {
     pub commands: Sender<BackendCommand>,
@@ -108,7 +158,11 @@ impl App {
             }
             AppEvent::SearchItemsAdded(item) => self.search_items.extend(item),
             AppEvent::ResourcesFailed(err) => self.state.setup.phase = SetupPhase::ResourcesFailed,
-            AppEvent::ObjectLoaded { scope, object } => {
+            AppEvent::ObjectLoaded {
+                scope,
+                object,
+                batch_id,
+            } => {
                 match scope {
                     ResourceScope::Cluster => match object {
                         ObjectType::Nodes(nodes) => {
@@ -195,6 +249,7 @@ impl App {
         let mut get_config_result = None;
         let mut boot_app = BootApp::new(get_config_result);
         let mut cmd_pallete = CommandPalette::default();
+        let theme = FluxionTheme::default();
 
         eframe::run_ui_native("App", options, move |ctx, _frame| {
             while let Ok(msg) = self
@@ -210,13 +265,13 @@ impl App {
 
             match self.state.setup_view {
                 SetupView::Boot => {
-                    boot_app.update(ctx, &mut self.state);
+                    boot_app.update(ctx, &mut self.state, &theme);
                 }
                 SetupView::ConfigSource => {
-                    config_source_app.update(ctx, &mut self.state);
+                    config_source_app.update(ctx, &mut self.state, &theme);
                 }
                 SetupView::ContextSelection => {
-                    context_selection_app.update(ctx, &mut self.state);
+                    context_selection_app.update(ctx, &mut self.state, &theme);
                 }
                 SetupView::Main => {
                     if let Some(uid) = cmd_pallete.show(&ctx, self.search_items.as_slice()) {

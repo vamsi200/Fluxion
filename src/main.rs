@@ -9,6 +9,7 @@ use std::{
 use Fluxion::{
     DB_PATH,
     activity::ResourceKind,
+    api_info,
     app::{
         app::{App, BackendHandle, ClusterConfigInfo},
         state::{
@@ -18,8 +19,8 @@ use Fluxion::{
     },
     cluster::{
         fetch::{
-            connect_to_cluster, fetch_deployments, fetch_namespaces, fetch_nodes, fetch_pods,
-            fetch_resource_ownership,
+            FetchType, connect_to_cluster, fetch_deployments, fetch_namespaces, fetch_nodes,
+            fetch_pods, fetch_resource_ownership,
         },
         init::{get_batches, get_objects_in_batches, write_batch},
         search::{OwnerRefData, SearchData, Searchable, index_cmds, search_box_data},
@@ -164,7 +165,8 @@ async fn main() -> anyhow::Result<()> {
     //
     // println!("{:?}", matched);
 
-    let client = Client::try_default().await?;
+    // let client = Client::try_default().await?;
+    // panic!("{:?}", api_info!(k8s_openapi::api::core::v1::Pod));
     // let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
     //
     // //let mut entries = Vec::new();
@@ -232,7 +234,7 @@ async fn main() -> anyhow::Result<()> {
     // write_init_config(&config)?;
     // println!("{:?}", get_init_config()?);
 
-    // let mut fluxion = App::default();
+    let mut fluxion = App::default();
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
     let (index_cmds_tx, mut index_cmds_rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
@@ -240,33 +242,33 @@ async fn main() -> anyhow::Result<()> {
     let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
     let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
 
-    let client = Client::try_default().await?;
+    // let client = Client::try_default().await?;
+    //
+    // let mut stream = get_objects_in_batches(client, producer, FetchType::Fetch);
 
-    let mut stream = get_objects_in_batches(client, producer);
-
-    let mut connection = Connection::open(&*DB_PATH)?;
+    // let mut connection = Connection::open(&*DB_PATH)?;
     // init_dirs()?;
 
     // init_db(&DB_PATH)?;
     // write_batch(&mut stream, &mut connection, 0).await?;
 
-    get_batches(&mut connection);
-    // let tx_clone = tx.clone();
-    // tokio::task::spawn(async move {
-    //     spawn_cluster_fetcher(tx_clone, index_cmds_tx, db_tx, bc_rx, producer).await;
-    // });
+    // get_batches(&mut connection);
+    let tx_clone = tx.clone();
+    tokio::task::spawn(async move {
+        spawn_cluster_fetcher(tx_clone, index_cmds_tx, db_tx, bc_rx, producer).await;
+    });
     //
     // tokio::task::spawn(async move {
     //     index_cmds(client.clone(), tx, index_cmds_rx).await.unwrap();
     // });
     //
-    // let backend_handle = BackendHandle {
-    //     commands: bc_tx,
-    //     events: rx,
-    // };
-    //
-    // fluxion.state.backend_handle = Some(backend_handle);
-    // fluxion.app().await.unwrap();
+    let backend_handle = BackendHandle {
+        commands: bc_tx,
+        events: rx,
+    };
+
+    fluxion.state.backend_handle = Some(backend_handle);
+    fluxion.app().await.unwrap();
 
     // //
     // let client = Client::try_default().await?;

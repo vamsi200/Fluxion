@@ -11,6 +11,7 @@ use crate::{
     setup::{Config, ConfigLoadType, SetupView, get_init_config, state::SelectedLogType},
     ui::{
         Button, colors,
+        themes::FluxionTheme,
         ui_error::{ErrorInfo, Severity, error_panel},
     },
 };
@@ -63,32 +64,32 @@ impl BootApp {
         }
     }
 
-    fn status(&self) -> (&'static str, egui::Color32, bool) {
+    fn status(&self, theme: &FluxionTheme) -> (&'static str, egui::Color32, bool) {
         match self.step {
             BootStep::Kubeconfig => {
                 if self.kubeconfig_state == LineState::Fail {
-                    ("Failed to load kubeconfig", colors::RED, true)
+                    ("Failed to load kubeconfig", theme.red, true)
                 } else {
-                    ("Loading kubeconfig", colors::FG_1, false)
+                    ("Loading kubeconfig", theme.fg_dim, false)
                 }
             }
             BootStep::Context => {
                 if self.context_state == LineState::Fail {
-                    ("Failed to connect to context", colors::RED, true)
+                    ("Failed to connect to context", theme.red, true)
                 } else if self.context_state == LineState::NotFound {
-                    ("Context not found", colors::RED, true)
+                    ("Context not found", theme.red, true)
                 } else {
-                    ("Connecting to context", colors::FG_1, false)
+                    ("Connecting to context", theme.fg_dim, false)
                 }
             }
             BootStep::Resources => {
                 if self.resources_state == LineState::Fail {
-                    ("Failed to load resources", colors::RED, true)
+                    ("Failed to load resources", theme.red, true)
                 } else {
-                    ("Loading resources", colors::FG_1, false)
+                    ("Loading resources", theme.fg_dim, false)
                 }
             }
-            BootStep::Done => ("Ready", colors::FG_3, false),
+            BootStep::Done => ("Ready", theme.fg_faint, false),
         }
     }
 
@@ -105,28 +106,23 @@ impl BootApp {
         completed as f32 / 3.0
     }
 
-    pub fn update(&mut self, ctx: &mut egui::Ui, app_state: &mut AppState) {
+    pub fn update(&mut self, ctx: &mut egui::Ui, app_state: &mut AppState, theme: &FluxionTheme) {
         let mut configure_clicked = false;
         let mut confirm_source_change = false;
 
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::NONE
-                    .fill(colors::BG)
+                    .fill(theme.bg)
                     .inner_margin(egui::Margin::symmetric(28, 22)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new("FLUXION")
-                            .strong()
-                            .size(12.0)
-                            .color(colors::FG),
-                    );
+                    ui.label(RichText::new("FLUXION").strong().size(12.0).color(theme.fg));
 
                     ui.add_space(10.0);
 
-                    ui.label(RichText::new("SETUP").size(10.0).color(colors::FG_1));
+                    ui.label(RichText::new("SETUP").size(10.0).color(theme.fg_dim));
                 });
 
                 ui.add_space(20.0);
@@ -144,7 +140,7 @@ impl BootApp {
                             RichText::new("No cluster configured")
                                 .size(17.0)
                                 .strong()
-                                .color(colors::FG),
+                                .color(theme.fg),
                         );
 
                         ui.add_space(8.0);
@@ -152,7 +148,7 @@ impl BootApp {
                         ui.label(
                             RichText::new("Fluxion needs a kubeconfig to connect to your cluster.")
                                 .size(12.5)
-                                .color(colors::FG_1),
+                                .color(theme.fg_dim),
                         );
 
                         ui.add_space(18.0);
@@ -164,7 +160,7 @@ impl BootApp {
                             configure_clicked = true;
                         }
                     } else {
-                        let (status_text, status_color, failed) = self.status();
+                        let (status_text, status_color, failed) = self.status(theme);
                         let progress = self.progress().clamp(0.0, 1.0);
 
                         ui.label(
@@ -181,7 +177,7 @@ impl BootApp {
                             egui::vec2(content_w, bar_h),
                             egui::Sense::hover(),
                         );
-                        ui.painter().rect_filled(bar_rect, 2.0, colors::BG_1);
+                        ui.painter().rect_filled(bar_rect, 2.0, theme.bg_raised);
 
                         let fill_w = bar_rect.width() * progress;
                         if fill_w > 0.0 {
@@ -190,7 +186,7 @@ impl BootApp {
                             ui.painter().rect_filled(
                                 fill_rect,
                                 2.0,
-                                if failed { colors::RED } else { colors::FG },
+                                if failed { theme.red } else { theme.fg },
                             );
                         }
 

@@ -17,10 +17,14 @@ use std::{
 };
 
 use crate::{
-    BATCH_LIST_LIMIT, api_info,
-    app::state::ObjectType,
+    BATCH_LIST_LIMIT, MEMORY_BATCH_LIMIT, api_info,
+    app::{
+        app::ResourceObject,
+        query::ResourceKey,
+        state::{AppEvent, ObjectType, ResourceScope},
+    },
     cluster::{
-        fetch::{fetch_namespaces, fetch_nodes, fetch_pods},
+        fetch::{FetchType, fetch_namespaces, fetch_nodes, fetch_pods},
         search::Searchable,
     },
     model::resource::Pod,
@@ -34,17 +38,23 @@ use kube::{Client, api::ListParams};
 use rusqlite::{Connection, params};
 use serde::de::DeserializeOwned;
 
+#[derive(Debug, Clone)]
+pub struct ResourceBatch {
+    pub objects: ObjectType,
+    pub scope: ResourceScope,
+}
+
 pub struct ObjectBatch<T> {
     pub objects: Vec<T>,
     pub continue_token: Option<String>,
 }
 
 pub struct ObjectStream {
-    pub rx: tokio::sync::mpsc::Receiver<anyhow::Result<ObjectType>>,
+    pub rx: tokio::sync::mpsc::Receiver<anyhow::Result<ResourceBatch>>,
 }
 
 impl Stream for ObjectStream {
-    type Item = anyhow::Result<ObjectType>;
+    type Item = anyhow::Result<ResourceBatch>;
 
     fn poll_next(
         self: std::pin::Pin<&mut Self>,
@@ -57,14 +67,29 @@ impl Stream for ObjectStream {
 pub fn get_objects_in_batches(
     client: Client,
     sender: tokio::sync::mpsc::Sender<KubectlCommand>,
+    fetch_type: FetchType,
 ) -> ObjectStream {
-    let (tx, rx) = tokio::sync::mpsc::channel(100);
+    let (tx, rx) = tokio::sync::mpsc::channel(10_000);
 
     tokio::spawn(async move {
         tokio::join!(
-            paginate!(client, sender, tx, fetch_pods, ObjectType::Pods),
-            paginate!(client, sender, tx, fetch_namespaces, ObjectType::Namespaces),
-            paginate!(client, sender, tx, fetch_nodes, ObjectType::Nodes),
+            paginate!(client, sender, tx, fetch_pods, ObjectType::Pods, fetch_type),
+            paginate!(
+                client,
+                sender,
+                tx,
+                fetch_namespaces,
+                ObjectType::Namespaces,
+                fetch_type
+            ),
+            paginate!(
+                client,
+                sender,
+                tx,
+                fetch_nodes,
+                ObjectType::Nodes,
+                fetch_type
+            ),
         );
     });
 
@@ -74,6 +99,7 @@ pub fn get_objects_in_batches(
 fn generate_pods(count: usize) -> Vec<Pod> {
     (0..count)
         .map(|i| Pod {
+            owner_references: None,
             uid: uuid::Uuid::new_v4().to_string(),
             namespace: format!("namespace-{}", i % 100),
             name: format!("pod-{i}"),
@@ -97,9 +123,17 @@ fn generate_pods(count: usize) -> Vec<Pod> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum ResourceUpdate {
+    Upsert(ResourceObject),
+    Delete(ResourceKey),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub enum DbCommand {
     WriteBatch,
-    UpdateBatch,
+    UpdateResource(ResourceUpdate),
+    WriteHistory,
+    DecompressBatch,
 }
 
 pub fn compress_object<T: serde::Serialize>(data: T) -> anyhow::Result<Vec<u8>> {
@@ -116,18 +150,53 @@ where
     Ok(object)
 }
 
-pub async fn write_batch(
-    stream: &mut ObjectStream,
+pub async fn handle_batches(
     connection: &mut Connection,
+    stream: &mut ObjectStream,
+    gui_tx: &tokio::sync::mpsc::Sender<AppEvent>,
+    cluster_id: i64,
+    db_command: DbCommand,
+) -> anyhow::Result<()> {
+    let mut batch_id = 0;
+
+    while let Some(batch) = stream.rx.recv().await {
+        let batch = batch?;
+
+        if batch_id < MEMORY_BATCH_LIMIT {
+            gui_tx
+                .send(AppEvent::ObjectLoaded {
+                    batch_id,
+                    scope: batch.scope.clone(),
+                    object: batch.objects.clone(),
+                })
+                .await?;
+        }
+
+        let batch_len = batch.objects.len() as i64;
+
+        match db_command {
+            DbCommand::WriteBatch => {
+                write_batch(connection, batch.objects, cluster_id, batch_id, batch_len)?;
+            }
+            _ => {}
+        }
+
+        batch_id += 1;
+    }
+
+    Ok(())
+}
+
+pub fn write_batch(
+    connection: &mut Connection,
+    objects: ObjectType,
     cluster_id: i64,
     batch_id: i64,
     batch_len: i64,
 ) -> anyhow::Result<()> {
-    while let Some(obj) = stream.rx.recv().await {
-        let obj = obj?;
-        let tx = connection.transaction()?;
-        let mut stmt = tx.prepare_cached(
-            " INSERT INTO resources (
+    let tx = connection.transaction()?;
+    let mut stmt = tx.prepare_cached(
+        " INSERT INTO resources (
                     cluster_id,
                     uid,
                     group_name,
@@ -157,57 +226,44 @@ pub async fn write_batch(
                     data_blob        = excluded.data_blob,
                     search_text      = excluded.search_text
            ",
-        )?;
+    )?;
 
-        match obj {
-            ObjectType::Pods(ref pods) => {
-                let (group_name, version, kind) = api_info!(k8s_openapi::api::core::v1::Pod);
-                let now = chrono::Utc::now().timestamp();
+    let (group_name, version, kind) = api_info!(k8s_openapi::api::core::v1::Pod);
+    let now = chrono::Utc::now().timestamp();
 
-                for pod in pods.as_slice() {
-                    let search_text = pod.search_data();
-
-                    let compressed = compress_object(pod)?;
-                    stmt.execute(params![
-                        cluster_id,
-                        &pod.uid,
-                        &group_name,
-                        &version,
-                        &pod.resource_version,
-                        kind,
-                        &pod.namespace,
-                        &pod.name,
-                        now,
-                        pod.labels,
-                        batch_id,
-                        compressed,
-                        search_text,
-                    ])?;
-                }
+    match objects {
+        ObjectType::Pods(pods) => {
+            for pod in pods.as_slice() {
+                let search_text = pod.search_data();
+                let compressed_obj = compress_object(&pod)?;
+                stmt.execute(params![
+                    cluster_id,
+                    &pod.uid,
+                    &group_name,
+                    &version,
+                    &pod.resource_version,
+                    kind,
+                    &pod.namespace,
+                    &pod.name,
+                    now,
+                    pod.labels,
+                    batch_id,
+                    compressed_obj,
+                    search_text,
+                ])?;
             }
-            ObjectType::Namespaces(ref ns) => {
-                for p in ns.as_slice() {
-                    println!("{}", p.name);
-                }
-            }
-            ObjectType::Nodes(ref ns) => {
-                for p in ns.as_slice() {
-                    println!("{}", p.name);
-                }
-            }
-
-            _ => {}
         }
-
-        let now = chrono::Utc::now().timestamp();
-        tx.execute(
-            "UPDATE ingestion_batches SET completed_at = ?1, item_count = ?2 WHERE batch_id = ?3",
-            params![now, batch_len, batch_id],
-        )?;
-
-        drop(stmt);
-        tx.commit()?;
+        _ => {}
     }
+
+    let now = chrono::Utc::now().timestamp();
+    tx.execute(
+        "UPDATE ingestion_batches SET completed_at = ?1, item_count = ?2 WHERE batch_id = ?3",
+        params![now, batch_len, batch_id],
+    )?;
+
+    drop(stmt);
+    tx.commit()?;
 
     Ok(())
 }
