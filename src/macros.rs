@@ -299,6 +299,7 @@ macro_rules! paginate {
 
         async move {
             let mut token: Option<String> = None;
+            let mut page_idx = 0;
 
             loop {
                 let batch = match $fetch_fn(client.clone(), &sender, token.as_deref()).await {
@@ -313,11 +314,14 @@ macro_rules! paginate {
 
                 let object = ResourceBatch {
                     objects: $variant(Arc::new(batch.objects)),
+                    page_idx,
                     scope: ResourceScope::from(&fetch_type),
                 };
 
                 if tx.send(Ok(object)).await.is_err() {
                     break;
+                } else {
+                    page_idx += 1;
                 }
 
                 if token.is_none() {

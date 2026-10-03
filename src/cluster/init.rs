@@ -41,6 +41,7 @@ use serde::de::DeserializeOwned;
 #[derive(Debug, Clone)]
 pub struct ResourceBatch {
     pub objects: ObjectType,
+    pub page_idx: i64,
     pub scope: ResourceScope,
 }
 
@@ -162,21 +163,29 @@ pub async fn handle_batches(
     while let Some(batch) = stream.rx.recv().await {
         let batch = batch?;
 
-        if batch_id < MEMORY_BATCH_LIMIT {
-            gui_tx
+        if batch.page_idx < MEMORY_BATCH_LIMIT {
+            if let Err(_) = gui_tx
                 .send(AppEvent::ObjectLoaded {
                     batch_id,
                     scope: batch.scope.clone(),
                     object: batch.objects.clone(),
                 })
-                .await?;
+                .await
+            {
+                log::info!("FAILED to send!");
+            }
         }
 
         let batch_len = batch.objects.len() as i64;
 
         match db_command {
             DbCommand::WriteBatch => {
-                write_batch(connection, batch.objects, cluster_id, batch_id, batch_len)?;
+                if let Err(e) =
+                    write_batch(connection, batch.objects, cluster_id, batch_id, batch_len)
+                {
+                    eprintln!("{e:?}");
+                    continue;
+                }
             }
             _ => {}
         }

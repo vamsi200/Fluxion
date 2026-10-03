@@ -22,7 +22,10 @@ use Fluxion::{
             FetchType, connect_to_cluster, fetch_deployments, fetch_namespaces, fetch_nodes,
             fetch_pods, fetch_resource_ownership,
         },
-        init::{get_batches, get_objects_in_batches, write_batch},
+        init::{
+            DbCommand, ObjectStream, get_batches, get_objects_in_batches, handle_batches,
+            write_batch,
+        },
         search::{OwnerRefData, SearchData, Searchable, index_cmds, search_box_data},
     },
     db::resources::init_db,
@@ -46,17 +49,20 @@ use uuid::Uuid;
 
 async fn spawn_cluster_fetcher(
     tx: tokio::sync::mpsc::Sender<AppEvent>,
-    index_cmds_tx: tokio::sync::mpsc::Sender<AppEvent>,
-    db_tx: tokio::sync::mpsc::Sender<AppEvent>,
     mut rx: tokio::sync::mpsc::Receiver<BackendCommand>,
-    producer: tokio::sync::mpsc::Sender<KubectlCommand>,
+    kc_tx: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) {
     let mut cluster: Option<Cluster> = None;
+    let mut cluster_id = 0;
+    let mut connection = Connection::open(&*DB_PATH).unwrap();
 
     while let Some(command) = rx.recv().await {
         match command {
             BackendCommand::ConnectCluster => match connect_to_cluster(&tx).await {
-                Ok(c) => cluster = Some(c),
+                Ok(c) => {
+                    cluster = Some(c);
+                    cluster_id += 1;
+                }
                 Err(e) => {
                     let _ = tx
                         .send(AppEvent::ContextConnectionFailed(e.to_string()))
@@ -65,23 +71,30 @@ async fn spawn_cluster_fetcher(
             },
 
             BackendCommand::LoadResources => {
-                // if let Some(cluster) = &cluster {
-                //     if let Err(e) = fetch_objects(
-                //         Fluxion::cluster::fetch::FetchType::Fetch,
-                //         cluster.client.clone(),
-                //         tx.clone(),
-                //         index_cmds_tx.clone(),
-                //         db_tx.clone(),
-                //         producer.clone(),
-                //     )
-                //     .await
-                //     {
-                //         let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                //     } else {
-                //         tx.send(AppEvent::ResourcesLoaded).await.unwrap();
-                //         log::info!("resources sent..");
-                //     }
-                // }
+                let client = Client::try_default().await.unwrap();
+
+                if let Some(cluster) = &cluster {
+                    let mut stream = get_objects_in_batches(
+                        cluster.client.clone(),
+                        kc_tx.clone(),
+                        FetchType::Fetch,
+                    );
+
+                    if let Err(e) = handle_batches(
+                        &mut connection,
+                        &mut stream,
+                        &tx,
+                        cluster_id,
+                        DbCommand::WriteBatch,
+                    )
+                    .await
+                    {
+                        let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                        log::info!("failed to start handle_batches");
+                    } else {
+                        let _ = tx.send(AppEvent::ResourcesLoaded).await;
+                    }
+                }
             }
 
             BackendCommand::WatchResources => {}
@@ -242,26 +255,15 @@ async fn main() -> anyhow::Result<()> {
     let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
     let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
 
-    // let client = Client::try_default().await?;
-    //
-    // let mut stream = get_objects_in_batches(client, producer, FetchType::Fetch);
-
-    // let mut connection = Connection::open(&*DB_PATH)?;
     // init_dirs()?;
 
-    // init_db(&DB_PATH)?;
-    // write_batch(&mut stream, &mut connection, 0).await?;
+    init_db(&DB_PATH)?;
 
     // get_batches(&mut connection);
     let tx_clone = tx.clone();
     tokio::task::spawn(async move {
-        spawn_cluster_fetcher(tx_clone, index_cmds_tx, db_tx, bc_rx, producer).await;
+        spawn_cluster_fetcher(tx, bc_rx, producer).await;
     });
-    //
-    // tokio::task::spawn(async move {
-    //     index_cmds(client.clone(), tx, index_cmds_rx).await.unwrap();
-    // });
-    //
     let backend_handle = BackendHandle {
         commands: bc_tx,
         events: rx,

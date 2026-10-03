@@ -44,17 +44,10 @@ pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
         (),
     )?;
 
-    connection.execute(
-        "CREATE INDEX IF NOT EXISTS idx_resources_gvk_ns_name 
-    ON resources(kind, namespace, name);
-
-CREATE INDEX IF NOT EXISTS idx_resources_ns_kind 
-    ON resources(namespace, kind);
-
-CREATE INDEX IF NOT EXISTS idx_resources_batch 
-    ON resources(last_batch_id);
-    ",
-        (),
+    connection.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_resources_gvk_ns_name ON resources(kind, namespace, name);
+     CREATE INDEX IF NOT EXISTS idx_resources_ns_kind ON resources(namespace, kind);
+     CREATE INDEX IF NOT EXISTS idx_resources_batch ON resources(last_batch_id);",
     )?;
 
     // source is just whether its from a list or watch
@@ -90,14 +83,10 @@ CREATE INDEX IF NOT EXISTS idx_resources_batch
         (),
     )?;
 
-    connection.execute(
-        "CREATE INDEX IF NOT EXISTS idx_history_time_uid 
-    ON resource_history(timestamp DESC, uid);
-
-CREATE INDEX IF NOT EXISTS idx_history_range_kind 
-    ON resource_history(timestamp, kind, namespace);",
-        (),
-    )?;
+    connection.execute_batch(
+    "CREATE INDEX IF NOT EXISTS idx_history_time_uid ON resource_history(observed_at DESC, uid);
+     CREATE INDEX IF NOT EXISTS idx_history_range_kind ON resource_history(observed_at, kind, namespace);",
+)?;
 
     // search_text will be joined from SearchData's struct
     connection.execute(
@@ -141,6 +130,6 @@ END;",
 
 pub fn init_db(path: &Path) -> anyhow::Result<()> {
     let mut connection = Connection::open(path)?;
-    create_tables(&connection);
+    create_tables(&connection)?;
     Ok(())
 }
