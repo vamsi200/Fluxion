@@ -10,6 +10,7 @@ use k8s_openapi::{serde, serde_json};
 use kube::Client;
 use kube::ResourceExt;
 use kube::api::LogParams;
+use rusqlite::ToSql;
 use rusqlite::types::FromSql;
 use rusqlite::types::ValueRef::Real;
 use serde::Serialize;
@@ -67,6 +68,14 @@ pub enum ResourceKind {
     RoleBinding,
     ClusterRole,
     ClusterRoleBinding,
+}
+
+impl ToSql for ResourceKind {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::Owned(
+            rusqlite::types::Value::Text(format!("{self:?}")),
+        ))
+    }
 }
 
 impl FromSql for ResourceKind {

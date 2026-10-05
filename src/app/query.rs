@@ -69,6 +69,14 @@ pub struct ResourceKey {
     pub uid: String,
 }
 
+fn fts_literal(term: &str) -> String {
+    format!("\"{}\"", term.replace('"', "\"\""))
+}
+
+fn fts_prefix(term: &str) -> String {
+    format!("{}*", fts_literal(term))
+}
+
 // Before typing, load SearchItems using suggestions(), fetched from the LRU cache.
 // Maybe in the future add recently searched, frequently accessed, etc..
 // this is the flow, after typing something in command palette:
@@ -78,32 +86,49 @@ pub struct ResourceKey {
 //    - hit  = ResourceObject
 //    - miss = SQLite blob > Zstd > RMP > ResourceObject
 
-trait ResourceStore: Send + Sync {
-    /// Retrieve a single resource, checking the LRU cache before SQLite. (for CmdPallete)
-    async fn get(&self, key: ResourceKey) -> anyhow::Result<Option<Arc<ResourceObject>>>;
+use std::future::Future;
 
-    /// Search all persisted resource metadata through FTS5.
-    async fn search(&self, cluster_id: i64, term: &str) -> anyhow::Result<Vec<SearchItem>>;
+pub trait ResourceStore: Send + Sync {
+    fn get(
+        &self,
+        key: ResourceKey,
+    ) -> impl Future<Output = anyhow::Result<Option<Arc<ResourceObject>>>> + Send;
 
-    /// Retrieve historical resource states/events.
-    async fn history(&self, query: HistoryQuery) -> anyhow::Result<Vec<ResourceObject>>;
+    fn search(
+        &self,
+        cluster_id: i64,
+        term: &str,
+    ) -> impl Future<Output = anyhow::Result<Vec<SearchItem>>> + Send;
 
-    /// Get initial command-palette suggestions from memory.
-    fn suggestions(&self) -> Vec<SearchItem>;
+    fn history(
+        &self,
+        query: HistoryQuery,
+    ) -> impl Future<Output = anyhow::Result<Vec<ResourceObject>>> + Send;
 
-    /// Retrieve a complete persisted batch/page for collection views.
-    async fn get_batch(
+    fn get_batch(
         &self,
         cluster_id: i64,
         batch_id: i64,
         query: ResourceQuery,
-    ) -> anyhow::Result<Option<ObjectType>>;
+    ) -> impl Future<Output = anyhow::Result<Option<ObjectType>>> + Send;
 }
 
 pub struct FluxionStorage {
     pub lru_cache: moka::future::Cache<ResourceKey, Arc<ResourceObject>>,
     pub db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
-    pub in_memory_batches: Vec<ObjectType>,
+}
+
+impl FluxionStorage {
+    pub fn new(db_path: impl AsRef<std::path::Path>) -> anyhow::Result<Self> {
+        let manager = r2d2_sqlite::SqliteConnectionManager::file(db_path);
+
+        let db_pool = r2d2::Pool::builder().max_size(4).build(manager)?;
+
+        Ok(Self {
+            lru_cache: moka::future::Cache::builder().max_capacity(1_000).build(),
+            db_pool,
+        })
+    }
 }
 
 impl ResourceStore for FluxionStorage {
@@ -150,7 +175,7 @@ impl ResourceStore for FluxionStorage {
 
     async fn search(&self, cluster_id: i64, term: &str) -> anyhow::Result<Vec<SearchItem>> {
         let pool = self.db_pool.clone();
-        let term = term.to_owned();
+        let term = fts_prefix(term);
 
         tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<SearchItem>> {
             let conn = pool.get()?;
@@ -188,13 +213,6 @@ impl ResourceStore for FluxionStorage {
 
     async fn history(&self, query: HistoryQuery) -> anyhow::Result<Vec<ResourceObject>> {
         todo!()
-    }
-
-    fn suggestions(&self) -> Vec<SearchItem> {
-        self.in_memory_batches
-            .iter()
-            .flat_map(|x| x.search_items())
-            .collect()
     }
 
     async fn get_batch(

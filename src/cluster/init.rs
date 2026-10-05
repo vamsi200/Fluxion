@@ -97,31 +97,31 @@ pub fn get_objects_in_batches(
     ObjectStream { rx }
 }
 
-fn generate_pods(count: usize) -> Vec<Pod> {
-    (0..count)
-        .map(|i| Pod {
-            owner_references: None,
-            uid: uuid::Uuid::new_v4().to_string(),
-            namespace: format!("namespace-{}", i % 100),
-            name: format!("pod-{i}"),
-            labels: String::new(),
-            status: Some(
-                match i % 4 {
-                    0 => "Running",
-                    1 => "Pending",
-                    2 => "Succeeded",
-                    _ => "Failed",
-                }
-                .to_string(),
-            ),
-
-            pod_condition: Vec::new(),
-
-            resource_version: None,
-            creation_time: None,
-        })
-        .collect()
-}
+// fn generate_pods(count: usize) -> Vec<Pod> {
+//     (0..count)
+//         .map(|i| Pod {
+//             owner_references: None,
+//             uid: uuid::Uuid::new_v4().to_string(),
+//             namespace: format!("namespace-{}", i % 100),
+//             name: format!("pod-{i}"),
+//             labels: String::new(),
+//             status: Some(
+//                 match i % 4 {
+//                     0 => "Running",
+//                     1 => "Pending",
+//                     2 => "Succeeded",
+//                     _ => "Failed",
+//                 }
+//                 .to_string(),
+//             ),
+//
+//             pod_condition: Vec::new(),
+//
+//             resource_version: None,
+//             creation_time: None,
+//         })
+//         .collect()
+// }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResourceUpdate {
@@ -138,7 +138,10 @@ pub enum DbCommand {
 }
 
 pub fn compress_object<T: serde::Serialize>(data: T) -> anyhow::Result<Vec<u8>> {
-    Ok(zstd::encode_all(rmp_serde::to_vec(&data)?.as_slice(), 1)?)
+    Ok(zstd::encode_all(
+        rmp_serde::to_vec_named(&data)?.as_slice(),
+        1,
+    )?)
 }
 
 pub fn decompress_object<T>(data: &[u8]) -> anyhow::Result<T>
@@ -174,6 +177,13 @@ pub async fn handle_batches(
             {
                 log::info!("FAILED to send!");
             }
+        }
+
+        if let Err(_) = gui_tx
+            .send(AppEvent::SearchItemsAdded(batch.objects.search_items()))
+            .await
+        {
+            log::info!("Search thingies not sent");
         }
 
         let batch_len = batch.objects.len() as i64;
@@ -237,7 +247,7 @@ pub fn write_batch(
            ",
     )?;
 
-    let (group_name, version, kind) = api_info!(k8s_openapi::api::core::v1::Pod);
+    let (group_name, version) = api_info!(k8s_openapi::api::core::v1::Pod);
     let now = chrono::Utc::now().timestamp();
 
     match objects {
@@ -251,7 +261,7 @@ pub fn write_batch(
                     &group_name,
                     &version,
                     &pod.resource_version,
-                    kind,
+                    search_text.resource.kind,
                     &pod.namespace,
                     &pod.name,
                     now,

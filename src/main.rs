@@ -7,11 +7,12 @@ use std::{
 };
 
 use Fluxion::{
-    DB_PATH,
+    CONFIG_PATH, DB_PATH,
     activity::ResourceKind,
     api_info,
     app::{
         app::{App, BackendHandle, ClusterConfigInfo},
+        query::{FluxionStorage, ResourceStore},
         state::{
             AppEvent::{self},
             BackendCommand, ObjectType,
@@ -28,10 +29,13 @@ use Fluxion::{
         },
         search::{OwnerRefData, SearchData, Searchable, index_cmds, search_box_data},
     },
-    db::resources::init_db,
+    db::resources::{get_stuff, init_db},
     init_dirs,
     record_cmds::KubectlCommand,
-    setup::{Cluster, get_kube_contexts},
+    setup::{
+        Cluster, construct_config, get_init_config, get_kube_contexts, get_or_create_cluster_id,
+        write_init_config,
+    },
 };
 use chrono::{DateTime, Local};
 use eframe::egui_wgpu::capture;
@@ -53,7 +57,7 @@ async fn spawn_cluster_fetcher(
     kc_tx: tokio::sync::mpsc::Sender<KubectlCommand>,
 ) {
     let mut cluster: Option<Cluster> = None;
-    let mut cluster_id = 0;
+    let mut cluster_id: Option<i64> = None;
     let mut connection = Connection::open(&*DB_PATH).unwrap();
 
     while let Some(command) = rx.recv().await {
@@ -61,7 +65,6 @@ async fn spawn_cluster_fetcher(
             BackendCommand::ConnectCluster => match connect_to_cluster(&tx).await {
                 Ok(c) => {
                     cluster = Some(c);
-                    cluster_id += 1;
                 }
                 Err(e) => {
                     let _ = tx
@@ -71,14 +74,23 @@ async fn spawn_cluster_fetcher(
             },
 
             BackendCommand::LoadResources => {
-                let client = Client::try_default().await.unwrap();
-
                 if let Some(cluster) = &cluster {
                     let mut stream = get_objects_in_batches(
                         cluster.client.clone(),
                         kc_tx.clone(),
                         FetchType::Fetch,
                     );
+
+                    let cluster_id = if let Some(cluster_id) = cluster_id {
+                        cluster_id
+                    } else {
+                        let config = get_init_config().unwrap();
+                        get_or_create_cluster_id(
+                            &connection,
+                            &config.config.selected_context.unwrap(),
+                        )
+                        .unwrap()
+                    };
 
                     if let Err(e) = handle_batches(
                         &mut connection,
@@ -109,6 +121,7 @@ async fn spawn_cluster_fetcher(
                     let _ = tx.send(AppEvent::ConfigFailed(e.to_string())).await;
                 }
             },
+
             BackendCommand::ReloadConfig => {
                 let cluster = match connect_to_cluster(&tx).await {
                     Ok(cluster) => cluster,
@@ -120,20 +133,34 @@ async fn spawn_cluster_fetcher(
                     }
                 };
 
-                // if let Err(e) = fetch_objects(
-                //     Fluxion::cluster::fetch::FetchType::Fetch,
-                //     cluster.client.clone(),
-                //     tx.clone(),
-                //     index_cmds_tx.clone(),
-                //     db_tx.clone(),
-                //     producer.clone(),
-                // )
-                // .await
-                // {
-                //     let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                //     continue;
-                // }
+                let mut stream =
+                    get_objects_in_batches(cluster.client, kc_tx.clone(), FetchType::Fetch);
+
+                let cluster_id = if let Some(cluster_id) = cluster_id {
+                    cluster_id
+                } else {
+                    let config = get_init_config().unwrap();
+                    get_or_create_cluster_id(&connection, &config.config.selected_context.unwrap())
+                        .unwrap()
+                };
+
+                if let Err(e) = handle_batches(
+                    &mut connection,
+                    &mut stream,
+                    &tx,
+                    cluster_id,
+                    DbCommand::WriteBatch,
+                )
+                .await
+                {
+                    let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                    log::info!("failed to start handle_batches");
+                } else {
+                    let _ = tx.send(AppEvent::ResourcesLoaded).await;
+                    log::info!("resources loaded..");
+                }
             }
+
             BackendCommand::WithNamespace(namespace) => {
                 log::info!("loading data for namespace: {namespace}");
                 let cluster = match connect_to_cluster(&tx).await {
@@ -160,6 +187,29 @@ async fn spawn_cluster_fetcher(
                 //     continue;
                 // }
             }
+
+            BackendCommand::WriteConfig(config) => {
+                if let Ok(config) = construct_config(config) {
+                    log::info!("writing config..");
+                    if write_init_config(&config).is_err() {
+                        eprintln!(
+                            "failed to write to {}, returning...",
+                            CONFIG_PATH.as_path().display()
+                        );
+                        return;
+                    }
+                    let _ = tx.send(AppEvent::ConfigWritten).await;
+                } else {
+                    eprintln!("Failed to construct config, returning...");
+                    return;
+                }
+            }
+
+            BackendCommand::WriteContextInfoToDb(c_info) => {
+                for info in c_info {
+                    cluster_id = Some(get_or_create_cluster_id(&connection, &info.name).unwrap());
+                }
+            }
         }
     }
 
@@ -169,6 +219,11 @@ async fn spawn_cluster_fetcher(
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
+    let storage = FluxionStorage::new(DB_PATH.as_path())?;
+    // println!("{:?}", storage.search(1, "a2d548cc-").await?);
+
+    // get_stuff(&DB_PATH)?;
+    // panic!();
     // let needle = "test";
     // let haystacks = ["st", "te", "er", "sdm", "test"];
     //
@@ -270,7 +325,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     fluxion.state.backend_handle = Some(backend_handle);
-    fluxion.app().await.unwrap();
+    fluxion.app(storage).await.unwrap();
 
     // //
     // let client = Client::try_default().await?;

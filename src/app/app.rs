@@ -1,10 +1,13 @@
 #![allow(unused)]
 
 use crate::{
-    app::state::{
-        AppEvent, BackendCommand, ObjectType, ResourceScope,
-        SetupPhase::{self, Ready, ResourcesLoaded},
-        SetupState,
+    app::{
+        query::{FluxionStorage, ResourceStore},
+        state::{
+            AppEvent, BackendCommand, ObjectType, ResourceScope,
+            SetupPhase::{self, Ready, ResourcesLoaded},
+            SetupState,
+        },
     },
     cluster::search::{SearchData, SearchIndex, Searchable},
     model::resource::{
@@ -148,8 +151,7 @@ impl App {
                 self.state.setup.phase = super::state::SetupPhase::ContextNotFound
             }
             AppEvent::ResourcesLoaded => {
-                self.state.setup.phase = ResourcesLoaded;
-                self.state.setup.phase = Ready;
+                self.state.setup_view = SetupView::Main;
             }
             AppEvent::SearchDataAdded(data) => {
                 for sd in data {
@@ -210,6 +212,17 @@ impl App {
                 self.state.data.error = Some(err);
                 self.state.data.loading = false;
             }
+            AppEvent::ConfigWritten => {
+                self.state.setup.phase = SetupPhase::ConfigWritten;
+                log::info!("ConfigWritten");
+
+                if let Some(backend) = &self.state.backend_handle {
+                    if let Err(error) = backend.commands.try_send(BackendCommand::ReloadConfig) {
+                        log::error!("Failed to send ReloadConfig: {error}");
+                    }
+                }
+            }
+
             _ => {}
         }
 
@@ -236,7 +249,7 @@ pub struct ClusterConfigInfo {
 }
 
 impl App {
-    pub async fn app(mut self) -> eframe::Result<()> {
+    pub async fn app(mut self, storage: FluxionStorage) -> eframe::Result<()> {
         let options = eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
@@ -275,7 +288,8 @@ impl App {
                 }
                 SetupView::Main => {
                     if let Some(uid) = cmd_pallete.show(&ctx, self.search_items.as_slice()) {
-                        println!("{:?}", self.search_index.get(&uid));
+                        println!("{uid}");
+                        //println!("{:?}", self.search_index.get(&uid));
                     }
 
                     egui::containers::panel::Panel::left("left")

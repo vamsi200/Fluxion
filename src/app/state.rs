@@ -4,7 +4,10 @@ use crate::{
     activity::ResourceRef,
     cluster::{fetch::FetchType, search::SearchData},
     model::resource::*,
-    setup::{ConfigLoadType, ContextSelectionResult, DiscoveredConfig, SetupView},
+    setup::{
+        ConfigLoadType, ConstructConfig, ContextInfo, ContextSelectionResult, DiscoveredConfig,
+        SetupView,
+    },
     ui::search::SearchItem,
 };
 
@@ -80,6 +83,8 @@ impl ObjectType {
     pub fn search_items(&self) -> Vec<SearchItem> {
         match self {
             Self::Pods(pods) => pods.iter().map(Pod::search_item).collect(),
+            Self::Namespaces(ns) => ns.iter().map(Namespace::search_item).collect(),
+            Self::Nodes(nd) => nd.iter().map(Node::search_item).collect(),
             _ => Vec::new(),
         }
     }
@@ -105,6 +110,7 @@ pub enum AppEvent {
     ContextSelected(ContextSelectionResult),
 
     //setup
+    ConfigWritten,
     ContextConnected,
     ContextNotFound,
     ContextConnectionFailed(String),
@@ -128,6 +134,8 @@ pub enum AppEvent {
 pub enum BackendCommand {
     LoadConfig(ConfigLoadType),
     WithNamespace(String),
+    WriteContextInfoToDb(Vec<ContextInfo>),
+    WriteConfig(ConstructConfig),
     ConnectCluster,
     LoadResources,
     ReloadConfig,
@@ -138,6 +146,7 @@ pub enum BackendCommand {
 pub enum SetupPhase {
     #[default]
     ConfigLoading,
+    ConfigWritten,
     ConfigLoaded,
 
     ContextFound,

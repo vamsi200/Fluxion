@@ -5,7 +5,7 @@ use crate::{
         search::{SearchData, Searchable},
     },
     error::ConvertError,
-    get_image_generic, impl_age, object_condition, object_taints,
+    get_image_generic, impl_age, impl_search_item, object_condition, object_taints,
     ui::search::SearchItem,
 };
 use k8s_openapi::{
@@ -19,7 +19,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct Condition {
     pub type_: String,
     pub status: String,
@@ -39,7 +39,7 @@ pub struct Taint {
 // impl_object_condition!(k8s_openapi::api::apps::v1::DaemonSet);
 // impl_object_condition!(k8s_openapi::api::core::v1::Service);
 
-#[derive(Debug, Clone, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Node {
     pub uid: String,
     pub name: String,
@@ -54,6 +54,7 @@ pub struct Node {
     pub unschedulable: Option<bool>,
     pub conditions: Option<Vec<Condition>>,
     pub taints: Option<Vec<Taint>>,
+    pub owner_references: Option<Vec<OwnerReference>>,
 }
 
 impl Searchable for Node {
@@ -209,6 +210,7 @@ impl Node {
     impl_age!();
     object_condition!(k8s_openapi::api::core::v1::Node);
     object_taints!(k8s_openapi::api::core::v1::Node);
+    impl_search_item!();
 }
 
 impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
@@ -217,6 +219,8 @@ impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
         let conditions = Self::get_object_condition(&value).as_ref().cloned();
         let taints = Self::get_object_taints(&value).as_ref().cloned();
         let labels = value.metadata.labels.unwrap_or_default();
+        let owner_references = value.metadata.owner_references;
+
         let node_condition = value
             .status
             .as_ref()
@@ -247,6 +251,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
         };
 
         Ok(Self {
+            owner_references,
             uid: value
                 .metadata
                 .uid
@@ -323,6 +328,7 @@ pub struct Namespace {
     pub name: String,
     pub status: Option<String>,
     pub creation_time: Option<Time>,
+    pub owner_references: Option<Vec<OwnerReference>>,
     pub resource_version: Option<String>,
 }
 
@@ -349,12 +355,15 @@ impl Searchable for Namespace {
 
 impl Namespace {
     impl_age!();
+    impl_search_item!();
+    object_condition!(k8s_openapi::api::core::v1::Namespace);
 }
 
 impl TryFrom<k8s_openapi::api::core::v1::Namespace> for Namespace {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Namespace) -> Result<Self, Self::Error> {
         Ok(Self {
+            owner_references: value.metadata.owner_references,
             uid: value
                 .metadata
                 .uid
@@ -377,6 +386,7 @@ pub struct Pod {
     pub name: String,
     pub status: Option<String>,
     pub pod_condition: Vec<PodCondition>,
+    pub conditions: Option<Vec<Condition>>,
     pub creation_time: Option<Time>,
     pub resource_version: Option<String>,
     pub owner_references: Option<Vec<OwnerReference>>,
@@ -417,34 +427,20 @@ impl Pod {
         serde_json::to_string(labels_map).unwrap_or_default()
     }
 
-    pub fn search_item(&self) -> SearchItem {
-        let data = self.search_data();
-        let object_name = self
-            .owner_references
-            .as_ref()
-            .and_then(|refs| refs.iter().find(|owner| owner.controller == Some(true)))
-            .map(|owner| owner.name.clone())
-            .unwrap_or_else(|| self.name.clone());
-
-        SearchItem {
-            type_: data.resource.kind,
-            uuid: data.resource.uid,
-            resource_name: data.resource.name,
-            object_name,
-        }
-    }
-
+    impl_search_item!();
     impl_age!();
-    object_condition!(k8s_openapi::api::core::v1::Node);
+    object_condition!(k8s_openapi::api::core::v1::Pod);
 }
 
 impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Pod) -> Result<Self, Self::Error> {
+        let conditions = Self::get_object_condition(&value).as_ref().cloned();
         let labels = Self::convert_labels(&value.labels());
         let owner_ref = value.metadata.owner_references;
 
         Ok(Self {
+            conditions,
             labels,
             uid: value
                 .metadata
@@ -690,6 +686,7 @@ impl Deployment {
     }
 
     impl_age!();
+    object_condition!(k8s_openapi::api::apps::v1::Deployment);
 }
 
 impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployment {
@@ -729,6 +726,7 @@ pub struct StatefulSet {
 
 impl StatefulSet {
     get_image_generic!(get_image, k8s_openapi::api::apps::v1::StatefulSet);
+    object_condition!(k8s_openapi::api::apps::v1::StatefulSet);
     impl_age!();
 }
 

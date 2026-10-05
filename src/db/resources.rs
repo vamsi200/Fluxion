@@ -28,7 +28,7 @@ pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
         uid                 TEXT NOT NULL,
         group_name          TEXT NOT NULL,
         version             TEXT NOT NULL,
-        kind                INTEGER NOT NULL,
+        kind                TEXT NOT NULL,
         namespace           TEXT,
         name                TEXT NOT NULL,
         resource_version    TEXT NOT NULL,
@@ -38,7 +38,7 @@ pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
         labels_json         TEXT,
         search_text         TEXT NOT NULL DEFAULT '',
         last_batch_id       INTEGER,
-        PRIMARY KEY (cluster_id, uid)
+        PRIMARY KEY (cluster_id, uid),
         FOREIGN KEY (cluster_id) REFERENCES clusters(id)
     )",
         (),
@@ -131,5 +131,18 @@ END;",
 pub fn init_db(path: &Path) -> anyhow::Result<()> {
     let mut connection = Connection::open(path)?;
     create_tables(&connection)?;
+    Ok(())
+}
+
+pub fn get_stuff(path: &Path) -> anyhow::Result<()> {
+    let connection = Connection::open(path)?;
+    let mut stmt = connection.prepare("SELECT * FROM clusters")?;
+
+    let mut rows = stmt.query([])?;
+
+    while let Some(row) = rows.next()? {
+        println!("{row:?}");
+    }
+
     Ok(())
 }

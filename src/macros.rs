@@ -340,7 +340,28 @@ macro_rules! api_info {
         (
             <$ty as kube::Resource>::group(&dt).into_owned(),
             <$ty as kube::Resource>::version(&dt).into_owned(),
-            <$ty as kube::Resource>::version(&dt).into_owned(),
         )
     }};
+}
+
+#[macro_export]
+macro_rules! impl_search_item {
+    () => {
+        pub fn search_item(&self) -> SearchItem {
+            let data = self.search_data();
+            let object_name = self
+                .owner_references
+                .as_ref()
+                .and_then(|refs| refs.iter().find(|owner| owner.controller == Some(true)))
+                .map(|owner| owner.name.clone())
+                .unwrap_or_else(|| self.name.clone());
+
+            SearchItem {
+                type_: data.resource.kind,
+                uuid: data.resource.uid,
+                resource_name: data.resource.name,
+                object_name,
+            }
+        }
+    };
 }

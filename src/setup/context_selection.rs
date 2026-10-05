@@ -10,13 +10,13 @@ use crate::{
         state::{AppEvent, BackendCommand, SetupPhase, SetupState},
     },
     setup::{
-        Config, ConfigLoadType,
+        Config, ConfigLoadType, ConstructConfig,
         ContextStatus::{self, Unreachable},
         DiscoveredConfig, InitConfig, SetupView, construct_config, get_init_config,
         state::SelectedLogType,
         write_init_config,
     },
-    ui::{Button, colors, themes::FluxionTheme},
+    ui::{Button, ViewState, colors, themes::FluxionTheme},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -264,25 +264,32 @@ impl ContextSelectionApp {
                             .color(theme.fg_dim),
                     );
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(Button::new("Continue")).clicked(){
-                            if let Ok(config) = construct_config(discovered_config.clone(), &discovered_config.init.contexts.get(self.selected).unwrap().name) {
-                                log::info!("writing config..");
-                                if write_init_config(&config).is_err() {
-                                    eprintln!("failed to write to {}, returning...", CONFIG_PATH.as_path().display());
-                                    return;
+                    if let Some(backend) = &app_state.backend_handle {
+                                if let Err(error) = backend.commands.try_send(
+                                    BackendCommand::WriteContextInfoToDb(discovered_config.init.contexts.clone()),
+                                ) {
+                                    log::error!("Failed to send WriteConfig: {error}");
                                 }
-                                app_state.backend_handle.as_ref().unwrap().commands.try_send(BackendCommand::ReloadConfig);
-
-                                log::info!("notified..");
-                                app_state.setup_view = SetupView::Main;
-
-                            } else {
-                                eprintln!("Failed to construct config, returning...");
-                                return;
                             }
 
-                            // ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(Button::new("Continue")).clicked() {
+                            let config = ConstructConfig {
+                                discovered_config: discovered_config.clone(),
+                                selected_context: discovered_config.init.contexts
+                                    .get(self.selected)
+                                    .unwrap()
+                                    .name
+                                    .clone(),
+                            };
+
+                            if let Some(backend) = &app_state.backend_handle {
+                                if let Err(error) = backend.commands.try_send(
+                                    BackendCommand::WriteConfig(config),
+                                ) {
+                                    log::error!("Failed to send WriteConfig: {error}");
+                                }
+                            }
                         }
                     });
                 });

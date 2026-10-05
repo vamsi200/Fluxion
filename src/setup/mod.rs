@@ -13,6 +13,7 @@ use kube::{
     Client,
     config::{KubeConfigOptions, Kubeconfig},
 };
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -58,12 +59,16 @@ pub fn get_init_config() -> anyhow::Result<Config> {
     Ok(config)
 }
 
-pub fn construct_config(
-    discovered_config: DiscoveredConfig,
-    selected_context: &str,
-) -> anyhow::Result<Config> {
+#[derive(Debug, Clone)]
+pub struct ConstructConfig {
+    pub discovered_config: DiscoveredConfig,
+    pub selected_context: String,
+}
+
+pub fn construct_config(config: ConstructConfig) -> anyhow::Result<Config> {
     let mut contexts = Vec::new();
-    discovered_config
+    config
+        .discovered_config
         .init
         .contexts
         .iter()
@@ -71,9 +76,9 @@ pub fn construct_config(
 
     Ok(Config {
         config: ClusterConfig {
-            source: discovered_config.source,
+            source: config.discovered_config.source,
             contexts,
-            selected_context: Some(selected_context.to_string()),
+            selected_context: Some(config.selected_context),
         },
     })
 }
@@ -268,4 +273,24 @@ pub async fn get_kube_contexts(
             contexts,
         },
     })
+}
+
+#[derive(Clone, Debug)]
+pub struct ConnectedContext {
+    pub context_id: i64,
+    pub context_name: String,
+}
+
+pub fn get_or_create_cluster_id(connection: &Connection, context: &str) -> rusqlite::Result<i64> {
+    connection.execute(
+        "INSERT INTO clusters (context) VALUES (?1)
+         ON CONFLICT(context) DO NOTHING",
+        [context],
+    )?;
+
+    connection.query_row(
+        "SELECT id FROM clusters WHERE context = ?1",
+        [context],
+        |row| row.get(0),
+    )
 }
