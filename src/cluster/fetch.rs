@@ -351,75 +351,85 @@ pub async fn fetch_pods_with_namespace(
     client: Client,
     namespace: &str,
     tx: tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<Pod>> {
-    Ok(fetch_all_namespaced!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<Pod>> {
+    fetch_all_namespaced!(
         client,
-        k8s_openapi::api::core::v1::Pod,
-        Pod,
         tx,
+        k8s_openapi::api::core::v1::Pod,
         crate::record_cmds::KubectlResource::Pods,
-        namespace
-    ))
+        Pod,
+        namespace,
+        continue_token
+    )
 }
 
 pub async fn fetch_deployments_with_namespace(
     client: Client,
     namespace: &str,
     tx: tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<Deployment>> {
-    Ok(fetch_all_namespaced!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<Deployment>> {
+    fetch_all_namespaced!(
         client,
-        k8s_openapi::api::apps::v1::Deployment,
-        Deployment,
         tx,
+        k8s_openapi::api::apps::v1::Deployment,
         crate::record_cmds::KubectlResource::Deployments,
-        namespace
-    ))
+        Deployment,
+        namespace,
+        continue_token
+    )
 }
 
 pub async fn fetch_services_with_namespace(
     client: Client,
     namespace: &str,
     tx: tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<ServiceAccount>> {
-    Ok(fetch_all_namespaced!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<ServiceAccount>> {
+    fetch_all_namespaced!(
         client,
-        k8s_openapi::api::core::v1::ServiceAccount,
-        ServiceAccount,
         tx,
+        k8s_openapi::api::core::v1::ServiceAccount,
         crate::record_cmds::KubectlResource::ServiceAccounts,
-        namespace
-    ))
+        ServiceAccount,
+        namespace,
+        continue_token
+    )
 }
 
 pub async fn fetch_config_maps_with_namespace(
     client: Client,
     namespace: &str,
     tx: tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<ConfigMap>> {
-    Ok(fetch_all_namespaced!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<ConfigMap>> {
+    fetch_all_namespaced!(
         client,
-        k8s_openapi::api::core::v1::ConfigMap,
-        ConfigMap,
         tx,
+        k8s_openapi::api::core::v1::ConfigMap,
         crate::record_cmds::KubectlResource::ConfigMaps,
-        namespace
-    ))
+        ConfigMap,
+        namespace,
+        continue_token
+    )
 }
 
 pub async fn fetch_secrets_with_namespace(
     client: Client,
     namespace: &str,
     tx: tokio::sync::mpsc::Sender<KubectlCommand>,
-) -> anyhow::Result<Vec<Secret>> {
-    Ok(fetch_all_namespaced!(
+    continue_token: Option<&str>,
+) -> anyhow::Result<ObjectBatch<Secret>> {
+    fetch_all_namespaced!(
         client,
-        k8s_openapi::api::core::v1::Secret,
-        Secret,
         tx,
+        k8s_openapi::api::core::v1::Secret,
         crate::record_cmds::KubectlResource::Secrets,
-        namespace
-    ))
+        Secret,
+        namespace,
+        continue_token
+    )
 }
 
 pub async fn fetch_deployments(

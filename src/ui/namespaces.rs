@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Condvar, Mutex},
     thread::sleep,
@@ -10,7 +11,7 @@ use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui, Vec2};
 use egui_extras::{Column, TableBuilder};
 use tokio::sync::{Notify, mpsc::error::TryRecvError};
 
-use crate::{cluster::fetch::convert_time, ui::*};
+use crate::{PREVIEW_LIMIT, cluster::fetch::convert_time, ui::*};
 
 #[derive(PartialEq, Clone, Copy)]
 pub enum Health {
@@ -59,6 +60,81 @@ fn workload_health(d: &Deployment) -> (Health, &'static str, String) {
     h
 }
 
+fn pod_rows(pods: &[Pod], t: &OvTheme) -> Vec<Row> {
+    pods.iter()
+        .map(|p| {
+            let (h, label) = pod_health(p);
+            let ready = if p.is_ready() { "Ready" } else { "NotReady" };
+            Row {
+                name: p.name.clone(),
+                cells: vec![
+                    Cell::plain(ready),
+                    Cell::health(label, h.color(t)),
+                    Cell::plain(p.restarts().to_string()),
+                    Cell::plain(p.node.clone().unwrap_or_else(|| "— ".into())),
+                    Cell::plain(p.age().clone()),
+                ],
+            }
+        })
+        .collect()
+}
+
+fn deployment_rows(deps: &[Deployment], t: &OvTheme) -> Vec<Row> {
+    deps.iter()
+        .map(|d| {
+            let (h, _, _) = workload_health(d);
+            Row {
+                name: d.name.clone(),
+                cells: vec![
+                    // Cell::health(d.ready.clone(), h.color(t)),
+                    Cell::plain(d.images.get(0).unwrap_or(&String::new())),
+                    Cell::plain(d.age().clone()),
+                ],
+            }
+        })
+        .collect()
+}
+
+fn service_rows(svcs: &[NetworkService]) -> Vec<Row> {
+    svcs.iter()
+        .map(|s| Row {
+            name: s.name.clone(),
+            cells: vec![
+                Cell::plain(s._type.clone()),
+                Cell::plain(s.cluster_ip.clone()),
+                Cell::plain(s.ports.clone()),
+                Cell::plain(s.age().clone()),
+            ],
+        })
+        .collect()
+}
+
+fn configmap_rows(cms: &[ConfigMap]) -> Vec<Row> {
+    cms.iter()
+        .map(|c| Row {
+            name: c.name.clone(),
+            cells: vec![
+                Cell::plain(format!("{} keys", c.keys)),
+                Cell::plain(c.age().clone()),
+            ],
+        })
+        .collect()
+}
+
+fn secret_rows(secrets: &[Secret]) -> Vec<Row> {
+    secrets
+        .iter()
+        .map(|s| Row {
+            name: s.name.clone(),
+            cells: vec![
+                Cell::plain(s._type.clone()),
+                Cell::plain(format!("{} keys", s.keys)),
+                Cell::plain(s.age().clone()),
+            ],
+        })
+        .collect()
+}
+
 fn view_head(ui: &mut egui::Ui, t: &OvTheme, kind: &str, name: &str, chip: Option<&str>) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(kind).color(t.muted).size(11.0).strong());
@@ -83,74 +159,76 @@ fn view_head(ui: &mut egui::Ui, t: &OvTheme, kind: &str, name: &str, chip: Optio
 pub fn namespace_view(
     ui: &mut egui::Ui,
     ns: &Namespace,
-    pods: &[Pod],
-    deployments: &[Deployment],
-    services: &[NetworkService],
-    configmaps: &[ConfigMap],
-    secrets: &[Secret],
+    context: &str,
+    meta: &NamespaceMetadata,
+    preview: &NamespacePreview,
+    filter: &mut NamespaceFilter,
     t: &OvTheme,
-    // on_nav: &mut dyn FnMut(&str, &str), // (kind, name) for row clicks
-) {
+    // on_nav: &mut dyn FnMut(&str, &str),
+) -> HeaderActions {
+    let mut actions = HeaderActions::default();
+
     egui::ScrollArea::vertical().show(ui, |ui| {
-        view_head(ui, t, "namespace", &ns.name, Some(&format!("age 0")));
+        actions = generic_header(ui, t, context, &ns.name, meta, filter, false, false);
 
-        let failing = pods
-            .iter()
-            .filter(|p| pod_health(p).0 == Health::Err)
-            .count();
-        let running = pods
-            .iter()
-            .filter(|p| pod_health(p).0 == Health::Ok)
-            .count();
-        let degraded = deployments
-            .iter()
-            .filter(|d| workload_health(d).0 != Health::Ok)
-            .count();
-
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(12.0, 12.0);
-
-            card(ui, t, "Summary", |ui| {
-                row(ui, t, "pods", &pods.len().to_string(), t.value);
-                row(
-                    ui,
-                    t,
-                    "deployments",
-                    &deployments.len().to_string(),
-                    t.value,
-                );
-                row(ui, t, "services", &services.len().to_string(), t.value);
-                row(ui, t, "configmaps", &configmaps.len().to_string(), t.value);
-                row(ui, t, "secrets", &secrets.len().to_string(), t.value);
-            });
-
-            card(ui, t, "Health", |ui| {
-                row(ui, t, "pods running", &running.to_string(), t.ok);
-                let fail_color = if failing > 0 {
-                    Health::Err.color(t)
-                } else {
-                    t.muted
-                };
-                row(ui, t, "pods failing", &failing.to_string(), fail_color);
-                let deg_color = if degraded > 0 {
-                    Health::Err.color(t)
-                } else {
-                    t.muted
-                };
-                row(
-                    ui,
-                    t,
-                    "workloads degraded",
-                    &degraded.to_string(),
-                    deg_color,
-                );
-            });
-        });
-
-        ui.add_space(16.0);
-
-        collection_table(ui, t, deployments, pods, services, configmaps, secrets);
+        if meta.pods > 0 {
+            boxed_table(
+                ui,
+                t,
+                "Pods",
+                meta.pods,
+                &["Name", "Ready", "Status", "Restarts", "Node", "Age"],
+                pod_rows(preview.pods, t),
+                ("pods", &ns.name),
+            );
+        }
+        if meta.deployments > 0 {
+            boxed_table(
+                ui,
+                t,
+                "Deployments",
+                meta.deployments,
+                &["Name", "Ready", "Image", "Age"],
+                deployment_rows(preview.deployments, t),
+                ("deployments", &ns.name),
+            );
+        }
+        if meta.services > 0 {
+            boxed_table(
+                ui,
+                t,
+                "Services",
+                meta.services,
+                &["Name", "Type", "Cluster IP", "Ports", "Age"],
+                service_rows(preview.services),
+                ("services", &ns.name),
+            );
+        }
+        if meta.configmaps > 0 {
+            boxed_table(
+                ui,
+                t,
+                "ConfigMaps",
+                meta.configmaps,
+                &["Name", "Data", "Age"],
+                configmap_rows(preview.configmaps),
+                ("configmaps", &ns.name),
+            );
+        }
+        if meta.secrets > 0 {
+            boxed_table(
+                ui,
+                t,
+                "Secrets",
+                meta.secrets,
+                &["Name", "Type", "Data", "Age"],
+                secret_rows(preview.secrets),
+                ("secrets", &ns.name),
+            );
+        }
     });
+
+    actions
 }
 
 struct ResRow<'a> {
@@ -242,8 +320,8 @@ fn res_table(
 }
 
 fn build_workload_rows<'a>(
-    deployments: &'a [Deployment],
-    pods: &'a [Pod],
+    deployments: &'a [&Deployment],
+    pods: &'a [&Pod],
     t: &'a OvTheme,
 ) -> Vec<ResRow<'a>> {
     let mut rows = Vec::with_capacity(deployments.len() + pods.len());
@@ -275,7 +353,7 @@ fn build_workload_rows<'a>(
     rows
 }
 
-fn build_service_rows<'a>(services: &'a [NetworkService], t: &'a OvTheme) -> Vec<ResRow<'a>> {
+fn build_service_rows<'a>(services: &'a [&NetworkService], t: &'a OvTheme) -> Vec<ResRow<'a>> {
     services
         .iter()
         .map(|s| ResRow {
@@ -290,8 +368,8 @@ fn build_service_rows<'a>(services: &'a [NetworkService], t: &'a OvTheme) -> Vec
 }
 
 fn build_config_rows<'a>(
-    configmaps: &'a [ConfigMap],
-    secrets: &'a [Secret],
+    configmaps: &'a [&ConfigMap],
+    secrets: &'a [&Secret],
     t: &'a OvTheme,
 ) -> Vec<ResRow<'a>> {
     let mut rows = Vec::with_capacity(configmaps.len() + secrets.len());
@@ -321,78 +399,250 @@ fn build_config_rows<'a>(
     rows
 }
 
-pub fn grouped_resources<'a>(
-    ui: &mut egui::Ui,
-    t: &'a OvTheme,
-    deployments: &'a [Deployment],
-    pods: &'a [Pod],
-    services: &'a [NetworkService],
-    configmaps: &'a [ConfigMap],
-    secrets: &'a [Secret],
-) {
-    let workload_rows = build_workload_rows(deployments, pods, t);
-    let service_rows = build_service_rows(services, t);
-    let config_rows = build_config_rows(configmaps, secrets, t);
-
-    section(ui, t, "Workloads", workload_rows.len(), |ui| {
-        res_table(ui, t, &workload_rows, true, "workloads");
-    });
-
-    section(ui, t, "Networking", service_rows.len(), |ui| {
-        res_table(ui, t, &service_rows, false, "networking");
-    });
-
-    section(ui, t, "Configuration", config_rows.len(), |ui| {
-        res_table(ui, t, &config_rows, true, "configuration");
-    });
+#[derive(Default)]
+pub struct NamespaceMetadata {
+    pub pods: usize,
+    pub deployments: usize,
+    pub services: usize,
+    pub configmaps: usize,
+    pub secrets: usize,
+    pub running: usize,
+    pub failing: usize,
+    pub degraded: usize,
 }
 
-fn collection_table(
-    ui: &mut egui::Ui,
-    t: &OvTheme,
-    deployments: &[Deployment],
-    pods: &[Pod],
-    services: &[NetworkService],
-    configmaps: &[ConfigMap],
-    secrets: &[Secret],
-    // on_nav: &mut dyn FnMut(&str, &str),
-) {
-    let workload_rows = build_workload_rows(deployments, pods, t);
-    let service_rows = build_service_rows(services, t);
-    let config_rows = build_config_rows(configmaps, secrets, t);
+pub struct NamespacePreview<'a> {
+    pub pods: &'a [Pod],
+    pub deployments: &'a [Deployment],
+    pub services: &'a [NetworkService],
+    pub configmaps: &'a [ConfigMap],
+    pub secrets: &'a [Secret],
+}
 
-    let total = workload_rows.len() + service_rows.len() + config_rows.len();
+fn preview_slice<T>(batches: &HashMap<i64, Arc<Vec<T>>>) -> &[T] {
+    batches
+        .iter()
+        .filter(|(_, batch)| !batch.is_empty())
+        .min_by_key(|(id, _)| **id)
+        .map(|(_, batch)| &batch[..batch.len().min(PREVIEW_LIMIT)])
+        .unwrap_or(&[])
+}
 
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("resources in this namespace")
-                .color(t.muted)
-                .size(12.0),
-        );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(
-                RichText::new(format!("{} objects", total))
-                    .color(t.key)
-                    .size(12.0),
-            );
-        });
-    });
-    ui.add_space(6.0);
+pub fn make_namespace_data(
+    resources: &NamespaceResources,
+) -> anyhow::Result<(NamespaceMetadata, NamespacePreview<'_>)> {
+    let mut failing = 0;
+    let mut running = 0;
+    let mut degraded = 0;
 
-    if total == 0 {
-        ui.label(RichText::new("no resources").color(t.muted).size(12.0));
-        return;
+    for pod in resources.pods.values().flat_map(|b| b.iter()) {
+        match pod_health(pod).0 {
+            Health::Err => failing += 1,
+            Health::Ok => running += 1,
+            _ => {}
+        }
     }
 
-    section(ui, t, "Workloads", workload_rows.len(), |ui| {
-        res_table(ui, t, &workload_rows, true, "table_workload");
-    });
+    for dep in resources.deployments.values().flat_map(|b| b.iter()) {
+        if workload_health(dep).0 != Health::Ok {
+            degraded += 1;
+        }
+    }
 
-    section(ui, t, "Networking", service_rows.len(), |ui| {
-        res_table(ui, t, &service_rows, false, "table_networking");
-    });
+    let meta = NamespaceMetadata {
+        pods: resources.pods.values().map(|b| b.len()).sum(),
+        deployments: resources.deployments.values().map(|b| b.len()).sum(),
+        services: resources.network_services.values().map(|b| b.len()).sum(),
+        configmaps: resources.configmaps.values().map(|b| b.len()).sum(),
+        secrets: resources.secrets.values().map(|b| b.len()).sum(),
+        running,
+        failing,
+        degraded,
+    };
 
-    section(ui, t, "Configuration", config_rows.len(), |ui| {
-        res_table(ui, t, &config_rows, true, "table_config");
-    });
+    let ns_prev = NamespacePreview {
+        pods: preview_slice(&resources.pods),
+        deployments: preview_slice(&resources.deployments),
+        services: preview_slice(&resources.network_services),
+        configmaps: preview_slice(&resources.configmaps),
+        secrets: preview_slice(&resources.secrets),
+    };
+
+    Ok((meta, ns_prev))
+}
+
+struct Cell {
+    text: String,
+    color: Option<Color32>,
+    dot: bool,
+}
+
+impl Cell {
+    fn plain(s: impl Into<String>) -> Self {
+        Self {
+            text: s.into(),
+            color: None,
+            dot: false,
+        }
+    }
+    fn health(s: impl Into<String>, c: Color32) -> Self {
+        Self {
+            text: s.into(),
+            color: Some(c),
+            dot: true,
+        }
+    }
+}
+
+struct Row {
+    name: String,
+    cells: Vec<Cell>,
+}
+
+fn boxed_table(
+    ui: &mut egui::Ui,
+    t: &OvTheme,
+    kind: &str,
+    total: usize,
+    headers: &[&str],
+    rows: Vec<Row>,
+    salt: impl std::hash::Hash + core::fmt::Debug,
+    // on_nav: &mut dyn FnMut(&str, &str),
+) {
+    let base = ui.make_persistent_id(salt);
+
+    egui::Frame::NONE
+        .stroke(Stroke::new(1.0, t.card_border))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
+
+            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+                ui.ctx(),
+                base.with("collapse"),
+                true,
+            );
+
+            // header strip
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let open = state.is_open();
+                    let r = ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(if open { "[-] " } else { "[+] " })
+                                .monospace()
+                                .size(10.0)
+                                .color(t.muted),
+                        );
+                        ui.label(RichText::new(kind).monospace().strong().color(t.title));
+                        ui.label(
+                            RichText::new(format!(" [{total}]"))
+                                .monospace()
+                                .size(9.0)
+                                .color(t.muted),
+                        );
+                        ui.add_space((ui.available_width() - 70.0).max(0.0));
+                        if ui
+                            .add(egui::Button::new(
+                                RichText::new("View all → ").size(9.0).color(t.muted),
+                            ))
+                            .clicked()
+                        {
+                            // on_nav(kind, "");
+                        }
+                    });
+                    if r.response.interact(Sense::click()).clicked() {
+                        state.toggle(ui);
+                    }
+                });
+
+            state.show_body_unindented(ui, |ui| {
+                ui.painter().hline(
+                    ui.max_rect().x_range(),
+                    ui.cursor().top(),
+                    Stroke::new(1.0, t.card_border),
+                );
+
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        egui::ScrollArea::horizontal()
+                            .id_salt(base.with("scroll"))
+                            .show(ui, |ui| {
+                                egui::Grid::new(base.with("grid"))
+                                    .num_columns(headers.len())
+                                    .spacing([28.0, 7.0])
+                                    .show(ui, |ui| {
+                                        for h in headers {
+                                            ui.label(
+                                                RichText::new(h.to_uppercase())
+                                                    .monospace()
+                                                    .size(9.0)
+                                                    .color(t.muted),
+                                            );
+                                        }
+                                        ui.end_row();
+
+                                        for row in &rows {
+                                            let name = ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&row.name)
+                                                        .monospace()
+                                                        .strong()
+                                                        .color(t.title),
+                                                )
+                                                .sense(Sense::click()),
+                                            );
+                                            if name.clicked() {
+                                                // on_nav(kind, &row.name);
+                                            }
+                                            name.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                            for c in &row.cells {
+                                                let col = c.color.unwrap_or(t.value);
+                                                let txt = if c.dot {
+                                                    format!("● {}", c.text)
+                                                } else {
+                                                    c.text.clone()
+                                                };
+                                                ui.label(
+                                                    RichText::new(txt)
+                                                        .monospace()
+                                                        .size(11.0)
+                                                        .color(col),
+                                                );
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+
+                                if total > rows.len() {
+                                    ui.add_space(6.0);
+                                    if ui
+                                        .add(
+                                            egui::Label::new(
+                                                RichText::new(format!(
+                                                    "+ {} more entries →",
+                                                    total - rows.len()
+                                                ))
+                                                .size(10.0)
+                                                .color(t.muted),
+                                            )
+                                            .sense(Sense::click()),
+                                        )
+                                        .clicked()
+                                    {
+                                        // on_nav(kind, "");
+                                    }
+                                }
+                            });
+                    });
+            });
+
+            state.store(ui.ctx());
+        });
+
+    ui.add_space(12.0);
 }

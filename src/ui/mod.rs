@@ -1,7 +1,10 @@
 #![allow(unused)]
 use std::sync::Arc;
 
-use egui::{Color32, CornerRadius, Margin, RichText, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Panel, RichText, Sense, Stroke,
+    TextFormat, Ui, Vec2, text::LayoutJob,
+};
 use tokio::sync::Notify;
 
 use crate::{
@@ -10,7 +13,8 @@ use crate::{
         state::{AppEvent, BackendCommand},
     },
     model::resource::*,
-    setup::SetupView,
+    setup::{ContextInfo, SetupView},
+    ui::{namespaces::NamespaceMetadata, themes::FluxionTheme},
 };
 
 pub mod namespaces;
@@ -141,16 +145,22 @@ pub struct ViewState {
 }
 
 pub struct Theme {
-    bg: Color32,
-    group_label: Color32,
-    item_fg: Color32,
-    item_hover: Color32,
-    item_active: Color32,
-    active_fg: Color32,
-    badge_bg: Color32,
-    badge_fg: Color32,
-    ico: Color32,
-    border: Color32,
+    pub bg: Color32,
+    pub group_label: Color32,
+    pub item_fg: Color32,
+    pub item_hover: Color32,
+    pub item_active: Color32,
+    pub active_fg: Color32,
+    pub badge_bg: Color32,
+    pub badge_fg: Color32,
+    pub ico: Color32,
+    pub border: Color32,
+
+    pub panel: Color32,
+    pub raised: Color32,
+    pub ok: Color32,
+    pub warn: Color32,
+    pub err: Color32,
 }
 
 impl Default for Theme {
@@ -166,6 +176,12 @@ impl Default for Theme {
             badge_fg: Color32::from_rgb(0x9a, 0xa4, 0xb4),
             ico: Color32::from_rgb(0x7c, 0x88, 0x9c),
             border: Color32::from_rgb(0x25, 0x2a, 0x33),
+
+            panel: Color32::from_rgb(0x1f, 0x23, 0x2a),
+            raised: Color32::from_rgb(0x25, 0x2a, 0x33),
+            ok: Color32::from_rgb(0x4a, 0xde, 0x80),
+            warn: Color32::from_rgb(0xfb, 0xbf, 0x24),
+            err: Color32::from_rgb(0xf8, 0x71, 0x71),
         }
     }
 }
@@ -261,36 +277,33 @@ pub fn sidebar(ui: &mut egui::Ui, state: &mut AppState, open: &mut GroupOpen) {
 
             group(ui, &mut open.namespaces, "Namespaces", |ui| {
                 let ns_active = state.view_state.view == View::Namespaces;
-                if let Some(namespaces) = &state.data.namespace_data {
-                    for n in namespaces.as_ref() {
-                        let act = if let Some(name) = state.view_state.selected_namespace.as_ref() {
-                            &n.name == name && ns_active
-                        } else {
-                            false
-                        };
+                for n in state.data.namespace_data.as_ref() {
+                    let act = if let Some(name) = state.view_state.selected_namespace.as_ref() {
+                        &n.name == name && ns_active
+                    } else {
+                        false
+                    };
 
-                        let name = n.name.clone();
+                    let name = n.name.clone();
 
-                        let response = item(ui, "▪", &name, None, act);
+                    let response = item(ui, "▪", &name, None, act);
 
-                        if response.hovered
-                            && state.view_state.prefetched_namespace.as_deref()
-                                != Some(name.as_str())
-                        {
-                            state.view_state.prefetched_namespace = Some(name.clone());
+                    if response.hovered
+                        && state.view_state.prefetched_namespace.as_deref() != Some(name.as_str())
+                    {
+                        state.view_state.prefetched_namespace = Some(name.clone());
 
-                            let _ = state
-                                .backend_handle
-                                .as_ref()
-                                .unwrap()
-                                .commands
-                                .try_send(BackendCommand::WithNamespace(name.clone()));
-                        }
+                        let _ = state
+                            .backend_handle
+                            .as_ref()
+                            .unwrap()
+                            .commands
+                            .try_send(BackendCommand::WithNamespace(name.clone()));
+                    }
 
-                        if response.clicked {
-                            state.view_state.selected_namespace = Some(name.clone());
-                            state.view_state.view = View::Namespaces;
-                        }
+                    if response.clicked {
+                        state.view_state.selected_namespace = Some(name.clone());
+                        state.view_state.view = View::Namespaces;
                     }
                 }
             });
@@ -378,6 +391,8 @@ pub struct OvTheme {
     pub muted: Color32,
     pub ok: Color32,
     pub warn: Color32,
+    pub err: Color32,
+    pub raised: Color32,
 }
 
 impl Default for OvTheme {
@@ -391,6 +406,8 @@ impl Default for OvTheme {
             muted: Color32::from_rgb(0x6b, 0x74, 0x84),
             ok: Color32::from_rgb(0x6c, 0xc9, 0x7a),
             warn: Color32::from_rgb(0xe0, 0xa4, 0x5c),
+            err: Color32::from_rgb(0xe0, 0x6c, 0x6c),
+            raised: Color32::from_rgb(0x25, 0x2a, 0x33),
         }
     }
 }
@@ -439,4 +456,150 @@ fn s<'a>(val: &'a Option<String>) -> &'a str {
 
 fn s_vec<'a>(val: &'a Option<Vec<String>>) -> &'a [String] {
     val.as_deref().unwrap_or_default()
+}
+
+#[derive(Default)]
+pub struct NamespaceFilter {
+    pub query: String,
+    pub kind: String,
+    pub state: String,
+}
+
+#[derive(Default)]
+pub struct HeaderActions {
+    pub back: bool,
+    pub forward: bool,
+    pub toggle_inspector: bool,
+    pub reset: bool,
+}
+
+const KINDS: &[&str] = &[
+    "All",
+    "Pods",
+    "Deployments",
+    "StatefulSets",
+    "DaemonSets",
+    "Jobs",
+    "CronJobs",
+    "Services",
+    "Ingresses",
+    "ConfigMaps",
+    "Secrets",
+    "PVCs",
+    "NetworkPolicies",
+];
+const STATES: &[&str] = &[
+    "All states",
+    "Running",
+    "Pending",
+    "CrashLoopBackOff",
+    "Completed",
+];
+
+fn bordered_button(ui: &mut egui::Ui, t: &OvTheme, text: &str, enabled: bool) -> bool {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(RichText::new(text).monospace().size(11.0).color(t.value))
+            .fill(t.card_bg)
+            .stroke(Stroke::new(1.0, t.card_border))
+            .corner_radius(2.0),
+    )
+    .clicked()
+}
+
+pub fn generic_header(
+    ui: &mut egui::Ui,
+    t: &OvTheme,
+    context: &str,
+    ns: &str,
+    meta: &NamespaceMetadata,
+    filter: &mut NamespaceFilter,
+    can_back: bool,
+    can_forward: bool,
+) -> HeaderActions {
+    let mut actions = HeaderActions::default();
+    let symbols = meta.pods + meta.deployments + meta.services + meta.configmaps + meta.secrets;
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
+        ui.label(
+            RichText::new(ns)
+                .monospace()
+                .size(15.0)
+                .strong()
+                .color(t.title),
+        );
+
+        egui::Frame::NONE
+            .stroke(Stroke::new(1.0, t.card_border))
+            .corner_radius(2.0)
+            .inner_margin(Margin::symmetric(5, 2))
+            .show(ui, |ui| {
+                ui.label(RichText::new("ACTIVE").monospace().size(9.0).color(t.ok));
+            });
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
+            if bordered_button(ui, t, "[INS]", true) {
+                actions.toggle_inspector = true;
+            }
+            if bordered_button(ui, t, ">>", can_forward) {
+                actions.forward = true;
+            }
+            if bordered_button(ui, t, "<<", can_back) {
+                actions.back = true;
+            }
+        });
+    });
+
+    ui.add_space(6.0);
+
+    ui.label(
+        RichText::new(format!(
+            "{context} / {ns} · symbols: {symbols} · pods: {}",
+            meta.pods
+        ))
+        .monospace()
+        .size(10.0)
+        .color(t.muted),
+    );
+
+    ui.add_space(8.0);
+
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
+
+        ui.add(
+            egui::TextEdit::singleline(&mut filter.query)
+                .hint_text("Filter memory/objects… [/]")
+                .font(egui::TextStyle::Monospace)
+                .desired_width(280.0),
+        );
+
+        egui::ComboBox::from_id_salt(("ns_kind_filter", ns))
+            .selected_text(&filter.kind)
+            .show_ui(ui, |ui| {
+                for k in KINDS {
+                    ui.selectable_value(&mut filter.kind, k.to_string(), *k);
+                }
+            });
+
+        egui::ComboBox::from_id_salt(("ns_state_filter", ns))
+            .selected_text(&filter.state)
+            .show_ui(ui, |ui| {
+                for s in STATES {
+                    ui.selectable_value(&mut filter.state, s.to_string(), *s);
+                }
+            });
+
+        if bordered_button(ui, t, "Reset", true) {
+            filter.query.clear();
+            filter.kind = "All".into();
+            filter.state = "All states".into();
+            actions.reset = true;
+        }
+    });
+
+    ui.add_space(14.0);
+    actions
 }

@@ -24,7 +24,11 @@ use crate::{
         state::{AppEvent, ObjectType, ResourceScope},
     },
     cluster::{
-        fetch::{FetchType, fetch_namespaces, fetch_nodes, fetch_pods},
+        fetch::{
+            FetchType, fetch_deployments, fetch_deployments_with_namespace, fetch_namespaces,
+            fetch_nodes, fetch_pods, fetch_pods_with_namespace, fetch_services,
+            fetch_services_with_namespace,
+        },
         search::Searchable,
     },
     model::resource::Pod,
@@ -74,12 +78,21 @@ pub fn get_objects_in_batches(
 
     tokio::spawn(async move {
         tokio::join!(
-            paginate!(client, sender, tx, fetch_pods, ObjectType::Pods, fetch_type),
+            paginate!(
+                client,
+                sender,
+                tx,
+                fetch_pods,
+                [fetch_pods_with_namespace],
+                ObjectType::Pods,
+                fetch_type
+            ),
             paginate!(
                 client,
                 sender,
                 tx,
                 fetch_namespaces,
+                [],
                 ObjectType::Namespaces,
                 fetch_type
             ),
@@ -88,7 +101,17 @@ pub fn get_objects_in_batches(
                 sender,
                 tx,
                 fetch_nodes,
+                [],
                 ObjectType::Nodes,
+                fetch_type
+            ),
+            paginate!(
+                client,
+                sender,
+                tx,
+                fetch_deployments,
+                [fetch_deployments_with_namespace],
+                ObjectType::Deployments,
                 fetch_type
             ),
         );
@@ -166,10 +189,13 @@ pub async fn handle_batches(
     while let Some(batch) = stream.rx.recv().await {
         let batch = batch?;
 
+        let batch_len = batch.objects.len() as i64;
+
         if batch.page_idx < MEMORY_BATCH_LIMIT {
             if let Err(_) = gui_tx
                 .send(AppEvent::ObjectLoaded {
                     batch_id,
+                    batch_len,
                     scope: batch.scope.clone(),
                     object: batch.objects.clone(),
                 })
@@ -186,16 +212,12 @@ pub async fn handle_batches(
             log::info!("Search thingies not sent");
         }
 
-        let batch_len = batch.objects.len() as i64;
-
         match db_command {
             DbCommand::WriteBatch => {
-                if let Err(e) =
-                    write_batch(connection, batch.objects, cluster_id, batch_id, batch_len)
-                {
-                    eprintln!("{e:?}");
-                    continue;
-                }
+                write_batch(connection, batch.objects, cluster_id, batch_id, batch_len)?;
+            }
+            DbCommand::UpdateResource(resource) => {
+                todo!()
             }
             _ => {}
         }

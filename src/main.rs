@@ -11,7 +11,7 @@ use Fluxion::{
     activity::ResourceKind,
     api_info,
     app::{
-        app::{App, BackendHandle, ClusterConfigInfo},
+        app::{App, BackendHandle, ClusterConfigInfo, ResourceObject},
         query::{FluxionStorage, ResourceStore},
         state::{
             AppEvent::{self},
@@ -28,6 +28,7 @@ use Fluxion::{
             write_batch,
         },
         search::{OwnerRefData, SearchData, Searchable, index_cmds, search_box_data},
+        watch::{ResourceEvent, watch_pods},
     },
     db::resources::{get_stuff, init_db},
     init_dirs,
@@ -58,7 +59,8 @@ async fn spawn_cluster_fetcher(
 ) {
     let mut cluster: Option<Cluster> = None;
     let mut cluster_id: Option<i64> = None;
-    let mut connection = Connection::open(&*DB_PATH).unwrap();
+    let storage = FluxionStorage::new(DB_PATH.as_path()).unwrap();
+    let mut connection = storage.db_pool.get().unwrap();
 
     while let Some(command) = rx.recv().await {
         match command {
@@ -173,19 +175,35 @@ async fn spawn_cluster_fetcher(
                     }
                 };
 
-                // if let Err(e) = fetch_objects(
-                //     Fluxion::cluster::fetch::FetchType::WithNamespaced(namespace),
-                //     cluster.client.clone(),
-                //     tx.clone(),
-                //     index_cmds_tx.clone(),
-                //     db_tx.clone(),
-                //     producer.clone(),
-                // )
-                // .await
-                // {
-                //     let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                //     continue;
-                // }
+                let mut stream = get_objects_in_batches(
+                    cluster.client,
+                    kc_tx.clone(),
+                    FetchType::WithNamespaced(namespace),
+                );
+
+                let cluster_id = if let Some(cluster_id) = cluster_id {
+                    cluster_id
+                } else {
+                    let config = get_init_config().unwrap();
+                    get_or_create_cluster_id(&connection, &config.config.selected_context.unwrap())
+                        .unwrap()
+                };
+
+                if let Err(e) = handle_batches(
+                    &mut connection,
+                    &mut stream,
+                    &tx,
+                    cluster_id,
+                    DbCommand::WriteBatch,
+                )
+                .await
+                {
+                    let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+                    log::info!("failed to start handle_batches");
+                } else {
+                    let _ = tx.send(AppEvent::ResourcesLoaded).await;
+                    log::info!("resources loaded..");
+                }
             }
 
             BackendCommand::WriteConfig(config) => {
@@ -219,7 +237,6 @@ async fn spawn_cluster_fetcher(
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
-    let storage = FluxionStorage::new(DB_PATH.as_path())?;
     // println!("{:?}", storage.search(1, "a2d548cc-").await?);
 
     // get_stuff(&DB_PATH)?;
@@ -310,6 +327,8 @@ async fn main() -> anyhow::Result<()> {
     let (producer, mut consumer) = tokio::sync::mpsc::channel::<KubectlCommand>(1024);
     let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
 
+    let (rtx, mut rrx) = tokio::sync::mpsc::channel::<ResourceEvent>(1024);
+
     // init_dirs()?;
 
     init_db(&DB_PATH)?;
@@ -324,8 +343,19 @@ async fn main() -> anyhow::Result<()> {
         events: rx,
     };
 
+    tokio::task::spawn(async move {
+        while let Some(ev) = rrx.recv().await {
+            tx_clone.send(AppEvent::WatchEvents(ev)).await.unwrap();
+        }
+    });
+    let (watch_send, mut watch_recv) = tokio::sync::watch::channel(false);
+
+    tokio::task::spawn(async move {
+        watch_pods(Client::try_default().await.unwrap(), rtx, watch_recv).await;
+    });
+
     fluxion.state.backend_handle = Some(backend_handle);
-    fluxion.app(storage).await.unwrap();
+    fluxion.app().await.unwrap();
 
     // //
     // let client = Client::try_default().await?;

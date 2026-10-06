@@ -9,14 +9,16 @@ use crate::{
     ui::search::SearchItem,
 };
 use k8s_openapi::{
-    api::core::v1::{NodeCondition, PodCondition},
+    api::core::v1::{NodeCondition, PodCondition, PodStatus},
     apimachinery::pkg::apis::meta::v1::{OwnerReference, Time},
     serde_json,
 };
 use kube::ResourceExt;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -315,11 +317,11 @@ impl NodeStatus {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NamespaceResources {
-    pub pods: Arc<Vec<Pod>>,
-    pub deployments: Arc<Vec<Deployment>>,
-    pub network_services: Arc<Vec<NetworkService>>,
-    pub configmaps: Arc<Vec<ConfigMap>>,
-    pub secrets: Arc<Vec<Secret>>,
+    pub pods: HashMap<i64, Arc<Vec<Pod>>>,
+    pub deployments: HashMap<i64, Arc<Vec<Deployment>>>,
+    pub network_services: HashMap<i64, Arc<Vec<NetworkService>>>,
+    pub configmaps: HashMap<i64, Arc<Vec<ConfigMap>>>,
+    pub secrets: HashMap<i64, Arc<Vec<Secret>>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -383,13 +385,15 @@ impl TryFrom<k8s_openapi::api::core::v1::Namespace> for Namespace {
 pub struct Pod {
     pub uid: String,
     pub namespace: String,
+    pub node: Option<String>,
     pub name: String,
     pub status: Option<String>,
-    pub pod_condition: Vec<PodCondition>,
+    pub pod_condition: Option<Vec<PodCondition>>,
     pub conditions: Option<Vec<Condition>>,
     pub creation_time: Option<Time>,
     pub resource_version: Option<String>,
     pub owner_references: Option<Vec<OwnerReference>>,
+    pub pod_status: Option<PodStatus>,
     pub labels: String,
 }
 
@@ -416,15 +420,26 @@ impl Searchable for Pod {
 
 impl Pod {
     pub fn is_ready(&self) -> bool {
-        self.pod_condition
-            .iter()
-            .find(|x| x.type_ == "Ready")
-            .map(|y| y.status == "True")
-            .unwrap_or(false)
+        if let Some(pc) = self.pod_condition.as_ref() {
+            pc.iter()
+                .find(|x| x.type_ == "Ready")
+                .map(|y| y.status == "True")
+                .unwrap_or(false)
+        } else {
+            false
+        }
     }
 
     fn convert_labels(labels_map: &BTreeMap<String, String>) -> String {
         serde_json::to_string(labels_map).unwrap_or_default()
+    }
+
+    pub fn restarts(&self) -> i32 {
+        self.pod_status
+            .as_ref()
+            .and_then(|s| s.container_statuses.as_ref())
+            .map(|containers| containers.iter().map(|c| c.restart_count).sum())
+            .unwrap_or(0)
     }
 
     impl_search_item!();
@@ -456,12 +471,11 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
                 .ok_or(ConvertError::MissingField("[Pod] metadata.name"))?,
             owner_references: owner_ref,
             status: value.status.as_ref().and_then(|s| s.phase.clone()),
+            node: value.spec.as_ref().and_then(|spec| spec.node_name.clone()),
             resource_version: value.metadata.resource_version,
-            pod_condition: value
-                .status
-                .and_then(|s| s.conditions.clone())
-                .ok_or(ConvertError::MissingField("[Pod] PodCondition"))?,
+            pod_condition: value.status.as_ref().and_then(|s| s.conditions.clone()),
             creation_time: value.metadata.creation_timestamp,
+            pod_status: value.status,
         })
     }
 }

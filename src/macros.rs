@@ -38,15 +38,40 @@ macro_rules! fetch_batch {
 
 #[macro_export]
 macro_rules! fetch_all_namespaced {
-    ($client:expr, $k8s:ty, $out:ty, $sender:expr, $resource:expr, $ns:expr) => {{
+    (
+        $client:expr,
+        $sender:expr,
+        $k8s:ty,
+        $resource:expr,
+        $out:ty,
+        $ns:expr,
+        $continue_token:expr
+    ) => {{
         let command = KubectlCommand::get($resource);
         $sender.send(command).await?;
+
         let api = kube::Api::<$k8s>::namespaced($client, $ns);
-        let params = kube::api::ListParams::default().limit(BATCH_LIST_LIMIT);
+
+        let mut params = kube::api::ListParams::default().limit(BATCH_LIST_LIMIT);
+
+        if let Some(token) = $continue_token {
+            params = params.continue_token(token);
+        }
+
         let list = api.list(&params).await?;
-        list.into_iter()
+
+        let continue_token = list.metadata.continue_.clone();
+
+        let objects = list
+            .items
+            .into_iter()
             .map(TryInto::try_into)
-            .collect::<Result<Vec<$out>, _>>()?
+            .collect::<Result<Vec<$out>, _>>()?;
+
+        Ok::<_, anyhow::Error>(ObjectBatch {
+            objects,
+            continue_token,
+        })
     }};
 }
 
@@ -190,13 +215,13 @@ macro_rules! impl_watch_template {
                 Some(status) = stream.next() => {
                     match status {
                         Ok(kube::api::WatchEvent::Added(s)) => {
-                            $sender.send(ResourceEvent::Added(Resource::$resource_name(s.try_into()?))).await?;
+                            $sender.send(ResourceEvent::Added(ResourceObject::$resource_name(s.try_into()?))).await?;
                         }
                         Ok(kube::api::WatchEvent::Modified(s)) => {
-                            $sender.send(ResourceEvent::Modified(Resource::$resource_name(s.try_into()?))).await?;
+                            $sender.send(ResourceEvent::Modified(ResourceObject::$resource_name(s.try_into()?))).await?;
                         }
                         Ok(kube::api::WatchEvent::Deleted(s)) => {
-                            $sender.send(ResourceEvent::Deleted(Resource::$resource_name(s.try_into()?))).await?;
+                            $sender.send(ResourceEvent::Deleted(ResourceObject::$resource_name(s.try_into()?))).await?;
                         }
                         Ok(kube::api::WatchEvent::Error(e)) => {
                             eprintln!("watch error: {e:?}");
@@ -289,20 +314,45 @@ macro_rules! paginate {
         $sender:expr,
         $tx:expr,
         $fetch_fn:path,
+        [$($ns_fn:path)?],
         $variant:path,
         $fetch_type:expr
     ) => {{
         let client = $client.clone();
         let sender = $sender.clone();
-        let fetch_type = $fetch_type.clone();
         let tx = $tx.clone();
+        let fetch_type = $fetch_type.clone();
 
         async move {
+            let scope = ResourceScope::from(&FetchType::Fetch);
+            $(
+                let scope = {
+                    let _ = stringify!($ns_fn);
+                    ResourceScope::from(&fetch_type)
+                };
+            )?
+
             let mut token: Option<String> = None;
             let mut page_idx = 0;
 
             loop {
-                let batch = match $fetch_fn(client.clone(), &sender, token.as_deref()).await {
+                let result = match &fetch_type {
+                    $(
+                        FetchType::WithNamespaced(ns) => {
+                            $ns_fn(
+                                client.clone(),
+                                ns.as_str(),
+                                sender.clone(),
+                                token.as_deref(),
+                            ).await
+                        }
+                    )?
+                    _ => {
+                        $fetch_fn(client.clone(), &sender, token.as_deref()).await
+                    }
+                };
+
+                let batch = match result {
                     Ok(batch) => batch,
                     Err(e) => {
                         let _ = tx.send(Err(e)).await;
@@ -315,16 +365,16 @@ macro_rules! paginate {
                 let object = ResourceBatch {
                     objects: $variant(Arc::new(batch.objects)),
                     page_idx,
-                    scope: ResourceScope::from(&fetch_type),
+                    scope: scope.clone(),
                 };
 
                 if tx.send(Ok(object)).await.is_err() {
                     break;
-                } else {
-                    page_idx += 1;
                 }
 
-                if token.is_none() {
+                page_idx += 1;
+
+                if token.as_deref().is_none_or(str::is_empty) {
                     break;
                 }
             }

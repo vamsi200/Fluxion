@@ -9,7 +9,10 @@ use crate::{
             SetupState,
         },
     },
-    cluster::search::{SearchData, SearchIndex, Searchable},
+    cluster::{
+        search::{SearchData, SearchIndex, Searchable},
+        watch::ResourceEvent,
+    },
     model::resource::{
         ConfigMap, Deployment, Namespace, NamespaceResources, NetworkService, Node, Pod, Secret,
         ServiceAccount,
@@ -19,7 +22,7 @@ use crate::{
         ContextSelectionResult, SetupView, get_kube_contexts,
     },
     ui::{
-        namespaces::namespace_view,
+        namespaces::{NamespaceMetadata, make_namespace_data, namespace_view},
         nodes::{node_overview, nodes_collection},
         search::{CommandPalette, SearchItem, SearchItems},
         themes::FluxionTheme,
@@ -94,10 +97,10 @@ pub struct BackendHandle {
 
 #[derive(Default)]
 pub struct Data {
-    pub node_data: Option<Arc<Vec<Node>>>,
-    pub namespace_data: Option<Arc<Vec<Namespace>>>,
+    pub node_data: Arc<Vec<Node>>,
+    pub namespace_data: Arc<Vec<Namespace>>,
     pub namespace_resources: HashMap<String, NamespaceResources>,
-    pub pod_data: Option<Vec<Pod>>,
+    pub pod_data: Vec<Pod>,
     pub deployment_data: Option<Vec<Deployment>>,
     pub service_data: Option<Vec<ServiceAccount>>,
     pub config_maps_data: Option<Vec<ConfigMap>>,
@@ -108,6 +111,8 @@ pub struct Data {
 
 #[derive(Default)]
 pub struct AppState {
+    pub batch_id: i64,
+    pub selected_page: usize,
     pub data: Data,
     pub view_state: ViewState,
     pub setup: SetupState,
@@ -164,14 +169,17 @@ impl App {
                 scope,
                 object,
                 batch_id,
+                batch_len,
             } => {
+                self.state.batch_id = batch_id;
+
                 match scope {
                     ResourceScope::Cluster => match object {
                         ObjectType::Nodes(nodes) => {
-                            self.state.data.node_data = Some(nodes);
+                            self.state.data.node_data = nodes;
                         }
                         ObjectType::Namespaces(namespaces) => {
-                            self.state.data.namespace_data = Some(namespaces);
+                            self.state.data.namespace_data = namespaces;
                         }
                         _ => {}
                     },
@@ -186,19 +194,21 @@ impl App {
 
                         match object {
                             ObjectType::Pods(pods) => {
-                                resources.pods = pods;
+                                resources.pods.insert(self.state.batch_id, pods);
                             }
                             ObjectType::Deployments(deployments) => {
-                                resources.deployments = deployments;
+                                resources
+                                    .deployments
+                                    .insert(self.state.batch_id, deployments);
                             }
                             ObjectType::NetworkServices(ns) => {
-                                resources.network_services = ns;
+                                resources.network_services.insert(self.state.batch_id, ns);
                             }
                             ObjectType::ConfigMaps(cm) => {
-                                resources.configmaps = cm;
+                                resources.configmaps.insert(self.state.batch_id, cm);
                             }
                             ObjectType::Secrets(secrets) => {
-                                resources.secrets = secrets;
+                                resources.secrets.insert(self.state.batch_id, secrets);
                             }
                             _ => {}
                         }
@@ -222,6 +232,42 @@ impl App {
                     }
                 }
             }
+            AppEvent::WatchEvents(ev) => match ev {
+                ResourceEvent::Modified(obj) => match obj {
+                    ResourceObject::Pod(pod) => {
+                        let resources = self
+                            .state
+                            .data
+                            .namespace_resources
+                            .get_mut(&pod.namespace)
+                            .unwrap();
+
+                        for batch in resources.pods.values_mut() {
+                            if let Some(index) = batch.iter().position(|p| p.uid == pod.uid) {
+                                Arc::make_mut(batch)[index] = pod;
+                                break;
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+                ResourceEvent::Deleted(obj) => match obj {
+                    ResourceObject::Pod(pod) => {
+                        if let Some(resources) =
+                            self.state.data.namespace_resources.get_mut(&pod.namespace)
+                        {
+                            for batch in resources.pods.values_mut() {
+                                if let Some(index) = batch.iter().position(|p| p.uid == pod.uid) {
+                                    Arc::make_mut(batch).swap_remove(index);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            },
 
             _ => {}
         }
@@ -249,7 +295,7 @@ pub struct ClusterConfigInfo {
 }
 
 impl App {
-    pub async fn app(mut self, storage: FluxionStorage) -> eframe::Result<()> {
+    pub async fn app(mut self) -> eframe::Result<()> {
         let options = eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
@@ -263,6 +309,7 @@ impl App {
         let mut boot_app = BootApp::new(get_config_result);
         let mut cmd_pallete = CommandPalette::default();
         let theme = FluxionTheme::default();
+        let mut ns_filter = NamespaceFilter::default();
 
         eframe::run_ui_native("App", options, move |ctx, _frame| {
             while let Ok(msg) = self
@@ -306,28 +353,30 @@ impl App {
                     match self.state.view_state.view {
                         View::Nodes => {
                             central_panel.show(ctx, |ui| {
-                                if let Some(nodes) = self.state.data.node_data.as_ref() {
-                                    match self.state.view_state.selected_node.as_deref() {
-                                        Some(node_name) => {
-                                            if let Some(node) =
-                                                nodes.iter().find(|n| n.name == node_name)
-                                            {
-                                                node_overview(
-                                                    ui,
-                                                    node,
-                                                    &OvTheme::default(),
-                                                    &mut self.state.view_state.selected_node,
-                                                );
-                                            }
-                                        }
-
-                                        None => {
-                                            nodes_collection(
+                                match self.state.view_state.selected_node.as_deref() {
+                                    Some(node_name) => {
+                                        if let Some(node) = self
+                                            .state
+                                            .data
+                                            .node_data
+                                            .iter()
+                                            .find(|n| n.name == node_name)
+                                        {
+                                            node_overview(
                                                 ui,
+                                                node,
+                                                &OvTheme::default(),
                                                 &mut self.state.view_state.selected_node,
-                                                nodes,
                                             );
                                         }
+                                    }
+
+                                    None => {
+                                        nodes_collection(
+                                            ui,
+                                            &mut self.state.view_state.selected_node,
+                                            self.state.data.node_data.as_ref(),
+                                        );
                                     }
                                 }
                             });
@@ -341,12 +390,13 @@ impl App {
                                     return;
                                 };
 
-                                let Some(namespace) =
-                                    self.state.data.namespace_data.as_ref().and_then(
-                                        |namespaces| {
-                                            namespaces.iter().find(|n| n.name == namespace_name)
-                                        },
-                                    )
+                                let Some(namespace) = self
+                                    .state
+                                    .data
+                                    .namespace_data
+                                    .as_ref()
+                                    .iter()
+                                    .find(|n| n.name == namespace_name)
                                 else {
                                     return;
                                 };
@@ -354,16 +404,19 @@ impl App {
                                 if let Some(resources) =
                                     self.state.data.namespace_resources.get(namespace_name)
                                 {
-                                    namespace_view(
-                                        ui,
-                                        namespace,
-                                        &resources.pods,
-                                        &resources.deployments,
-                                        &resources.network_services,
-                                        &resources.configmaps,
-                                        &resources.secrets,
-                                        &OvTheme::default(),
-                                    );
+                                    if let Ok((meta, nsp)) = make_namespace_data(resources) {
+                                        {
+                                            namespace_view(
+                                                ui,
+                                                namespace,
+                                                "",
+                                                &meta,
+                                                &nsp,
+                                                &mut ns_filter,
+                                                &OvTheme::default(),
+                                            );
+                                        }
+                                    }
                                 }
                             });
                         }

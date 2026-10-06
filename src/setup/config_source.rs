@@ -142,12 +142,17 @@ impl ConfigSourceApp {
 
                     SelectedLogType::LoadFromYaml => {
                         ui.add_space(6.0);
-                        ui.add(
-                            egui::TextEdit::multiline(&mut self.yaml_content)
-                                .hint_text("apiVersion: v1\nkind: Config\n...")
-                                .desired_rows(4)
-                                .desired_width(ui.available_width()),
-                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt("yaml_popup_scroll")
+                            .show(ui, |ui| {
+                                ui.add(
+                                    egui::TextEdit::multiline(&mut self.yaml_content)
+                                        .font(egui::TextStyle::Monospace)
+                                        .hint_text("apiVersion: v1\nkind: Config\n...")
+                                        .desired_rows(20)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            });
                     }
 
                     _ => {}

@@ -3,25 +3,16 @@ use futures::{FutureExt, StreamExt, TryStreamExt};
 use kube::{Api, Client, ResourceExt, api::WatchParams};
 
 use crate::{
+    app::app::ResourceObject,
     impl_watch_template,
     model::resource::{Deployment, Namespace, Node, Pod, ReplicaSet, ServiceAccount},
 };
 
-#[derive(Debug, Clone)]
-pub enum Resource {
-    Pod(Pod),
-    Namespace(Namespace),
-    Deployment(Deployment),
-    ReplicaSet(ReplicaSet),
-    Node(Node),
-    Service(ServiceAccount),
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ResourceEvent {
-    Added(Resource),
-    Modified(Resource),
-    Deleted(Resource),
+    Added(ResourceObject),
+    Modified(ResourceObject),
+    Deleted(ResourceObject),
 }
 
 pub async fn watch_nodes(

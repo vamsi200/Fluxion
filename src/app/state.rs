@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     activity::ResourceRef,
-    cluster::{fetch::FetchType, search::SearchData},
+    cluster::{fetch::FetchType, search::SearchData, watch::ResourceEvent},
     model::resource::*,
     setup::{
         ConfigLoadType, ConstructConfig, ContextInfo, ContextSelectionResult, DiscoveredConfig,
@@ -117,6 +117,7 @@ pub enum AppEvent {
 
     ObjectLoaded {
         batch_id: i64,
+        batch_len: i64,
         scope: ResourceScope,
         object: ObjectType,
     },
@@ -128,6 +129,8 @@ pub enum AppEvent {
 
     SearchItemsAdded(Vec<SearchItem>),
     SearchDataAdded(Vec<SearchData>),
+
+    WatchEvents(ResourceEvent),
 }
 
 // UI to backend communication
