@@ -77,7 +77,7 @@ fn fts_prefix(term: &str) -> String {
     format!("{}*", fts_literal(term))
 }
 
-// Before typing, load SearchItems using suggestions(), fetched from the LRU cache.
+// load SearchItems from the initial thread.
 // Maybe in the future add recently searched, frequently accessed, etc..
 // this is the flow, after typing something in command palette:
 // "nginx" > FTS5 MATCH > SearchItem { cluster_id, uid, kind, name...}
@@ -111,6 +111,8 @@ pub trait ResourceStore: Send + Sync {
         batch_id: i64,
         query: ResourceQuery,
     ) -> impl Future<Output = anyhow::Result<Option<ObjectType>>> + Send;
+
+    fn suggestion(&self) -> impl Future<Output = anyhow::Result<Vec<SearchItem>>> + Send;
 }
 
 pub struct FluxionStorage {
@@ -157,6 +159,10 @@ impl ResourceStore for FluxionStorage {
             let blob: Vec<u8> = row.get(1)?;
             let obj = match kind {
                 ResourceKind::Pod => ResourceObject::Pod(decompress_object::<Pod>(&blob)?),
+                ResourceKind::Namespace => {
+                    ResourceObject::Namespace(decompress_object::<Namespace>(&blob)?)
+                }
+                ResourceKind::Node => ResourceObject::Node(decompress_object::<Node>(&blob)?),
                 _ => anyhow::bail!("Unsupported resource kind: {:?}", kind),
             };
 
@@ -222,5 +228,35 @@ impl ResourceStore for FluxionStorage {
         query: ResourceQuery,
     ) -> anyhow::Result<Option<ObjectType>> {
         todo!()
+    }
+
+    async fn suggestion(&self) -> anyhow::Result<Vec<SearchItem>> {
+        let pool = self.db_pool.clone();
+
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<SearchItem>> {
+            let conn = pool.get()?;
+            let mut stmt = conn.prepare_cached("SELECT kind, data_blob from resources")?;
+
+            let mut rows = stmt.query([])?;
+            let mut search_items = Vec::new();
+
+            while let Some(row) = rows.next()? {
+                let kind: ResourceKind = row.get(0)?;
+                let blob: Vec<u8> = row.get(1)?;
+
+                let obj = match kind {
+                    ResourceKind::Pod => ResourceObject::Pod(decompress_object::<Pod>(&blob)?),
+                    ResourceKind::Node => ResourceObject::Node(decompress_object::<Node>(&blob)?),
+                    _ => anyhow::bail!("Unsupported resource kind: {:?}", kind),
+                };
+
+                if let Some(item) = obj.search_item() {
+                    search_items.push(item);
+                }
+            }
+
+            Ok(search_items)
+        })
+        .await?
     }
 }

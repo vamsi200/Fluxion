@@ -15,7 +15,7 @@ use Fluxion::{
         query::{FluxionStorage, ResourceStore},
         state::{
             AppEvent::{self},
-            BackendCommand, ObjectType,
+            BackendCommand, Context, ObjectType,
         },
     },
     cluster::{
@@ -83,16 +83,25 @@ async fn spawn_cluster_fetcher(
                         FetchType::Fetch,
                     );
 
+                    let items = storage.suggestion().await.unwrap();
+                    tx.send(AppEvent::SearchItemsAdded(items)).await;
+
+                    let config = get_init_config().unwrap();
+                    let selected_context = config.config.selected_context.as_ref();
+                    assert_ne!(selected_context, None);
+
                     let cluster_id = if let Some(cluster_id) = cluster_id {
                         cluster_id
                     } else {
-                        let config = get_init_config().unwrap();
-                        get_or_create_cluster_id(
-                            &connection,
-                            &config.config.selected_context.unwrap(),
-                        )
-                        .unwrap()
+                        get_or_create_cluster_id(&connection, &selected_context.unwrap()).unwrap()
                     };
+
+                    tx.send(AppEvent::ContextInfo(Context {
+                        context_id: cluster_id,
+                        selected_context: selected_context.unwrap().clone(),
+                        context_names: config.cluster_name().unwrap_or_default(),
+                    }))
+                    .await;
 
                     if let Err(e) = handle_batches(
                         &mut connection,
@@ -228,6 +237,15 @@ async fn spawn_cluster_fetcher(
                     cluster_id = Some(get_or_create_cluster_id(&connection, &info.name).unwrap());
                 }
             }
+
+            BackendCommand::SearchDaThing(key) => {
+                println!("received: {key:?}");
+                if let Ok(resource) = storage.get(key).await {
+                    if let Some(obj) = resource {
+                        tx.send(AppEvent::NavigateToResource(obj)).await;
+                    }
+                }
+            }
         }
     }
 
@@ -239,7 +257,7 @@ async fn main() -> anyhow::Result<()> {
     env_logger::init();
     // println!("{:?}", storage.search(1, "a2d548cc-").await?);
 
-    // get_stuff(&DB_PATH)?;
+    get_stuff(&DB_PATH)?;
     // panic!();
     // let needle = "test";
     // let haystacks = ["st", "te", "er", "sdm", "test"];

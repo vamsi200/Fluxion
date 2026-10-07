@@ -1,7 +1,8 @@
 use std::collections::HashSet;
 
 use egui::{
-    Align, Align2, Context, Key, Label, Layout, Modifiers, RichText, ScrollArea, Sense, TextEdit,
+    Align, Align2, Color32, Context, FontId, Key, Label, Layout, Modifiers, Pos2, RichText,
+    ScrollArea, Sense, Stroke, TextEdit, Vec2,
 };
 use kube::Client;
 use uuid::Uuid;
@@ -9,6 +10,7 @@ use uuid::Uuid;
 use crate::{
     activity::ResourceKind,
     cluster::{fetch::fetch_resource_ownership, search::SearchData},
+    ui::OvTheme,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -112,7 +114,13 @@ impl CommandPalette {
         (ni == needle.len()).then_some(score)
     }
 
-    pub fn show(&mut self, ctx: &Context, items: &[SearchItem], is_called: bool) -> Option<Uuid> {
+    pub fn show(
+        &mut self,
+        ctx: &Context,
+        t: &OvTheme,
+        items: &[SearchItem],
+        is_called: bool,
+    ) -> Option<Uuid> {
         if is_called {
             if self.open {
                 self.close();
@@ -141,6 +149,7 @@ impl CommandPalette {
                 })
                 .collect()
         };
+
         scored.sort_by(|a, b| b.0.cmp(&a.0));
         scored.truncate(MAX_RESULTS);
 
@@ -174,17 +183,39 @@ impl CommandPalette {
             .fold(min_width, f32::max)
             .min(max_width);
 
+        let frame = egui::Frame::NONE
+            .fill(t.card_bg)
+            .stroke(Stroke::new(1.0, t.card_border))
+            .corner_radius(3.0)
+            .shadow(egui::Shadow {
+                offset: [0, 20],
+                blur: 60,
+                spread: 0,
+                color: Color32::from_black_alpha(200),
+            });
+
         egui::Window::new("command_palette")
             .id(egui::Id::new("fluxion_command_palette"))
             .title_bar(false)
             .resizable(false)
             .collapsible(false)
+            .frame(frame)
             .anchor(Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
             .default_width(max_content_width)
             .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::ZERO;
+
                 let input_resp = ui.add(
                     TextEdit::singleline(&mut self.query)
-                        .hint_text("jump to any resource…")
+                        .hint_text(
+                            RichText::new("jump to any resource…")
+                                .monospace()
+                                .size(13.0)
+                                .color(t.muted),
+                        )
+                        .font(FontId::monospace(13.0))
+                        .text_color(t.title)
+                        .margin(egui::Margin::symmetric(14, 14))
                         .desired_width(f32::INFINITY),
                 );
                 if self.focus_pending {
@@ -195,69 +226,122 @@ impl CommandPalette {
                     self.error = None;
                 }
 
+                let y = ui.cursor().top();
+                ui.painter()
+                    .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, t.card_border));
+
                 if let Some(msg) = &error {
-                    ui.colored_label(ui.visuals().error_fg_color, msg);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.label(RichText::new(msg).monospace().size(10.0).color(t.err));
+                    });
+                    ui.add_space(6.0);
                 }
 
-                ui.separator();
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::same(6))
+                    .show(ui, |ui| {
+                        ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
 
-                ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
-                    if scored.is_empty() {
-                        ui.weak("no matching resources");
-                    }
+                            if scored.is_empty() {
+                                ui.add_space(30.0);
+                                ui.vertical_centered(|ui| {
+                                    ui.label(
+                                        RichText::new("no matching resources")
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(t.muted),
+                                    );
+                                });
+                                ui.add_space(30.0);
+                            }
 
-                    for (row, &(_, item)) in scored.iter().enumerate() {
-                        let is_selected = row == new_selected;
+                            for (row, &(_, item)) in scored.iter().enumerate() {
+                                let is_selected = row == new_selected;
 
-                        let resp = ui
-                            .horizontal(|ui| {
-                                ui.set_width(ui.available_width());
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    Vec2::new(ui.available_width(), 28.0),
+                                    Sense::click(),
+                                );
+
                                 if is_selected {
-                                    ui.painter().rect_filled(
-                                        ui.max_rect(),
+                                    ui.painter().rect(
+                                        rect,
                                         2.0,
-                                        ui.visuals().selection.bg_fill,
+                                        t.selection,
+                                        Stroke::new(1.0, t.accent),
+                                        egui::StrokeKind::Inside,
                                     );
                                 }
 
-                                ui.label(RichText::new(item.type_.label()).monospace().weak());
+                                let painter = ui.painter_at(rect);
+                                let mid = rect.center().y;
+                                let name_color = if is_selected { t.accent } else { t.value };
 
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.add(
-                                        Label::new(
-                                            RichText::new(&item.object_name).monospace().weak(),
-                                        )
-                                        .truncate(),
-                                    );
+                                painter.text(
+                                    Pos2::new(rect.left() + 8.0, mid),
+                                    Align2::LEFT_CENTER,
+                                    format!("[{}]", item.type_.label()),
+                                    FontId::monospace(9.0),
+                                    t.muted,
+                                );
 
-                                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                                        ui.add(
-                                            Label::new(
-                                                RichText::new(&item.resource_name).monospace(),
-                                            )
-                                            .truncate(),
-                                        );
-                                    });
-                                });
-                            })
-                            .response
-                            .interact(Sense::click());
+                                let right = painter.layout_no_wrap(
+                                    item.object_name.clone(),
+                                    FontId::monospace(9.0),
+                                    t.muted,
+                                );
+                                let right_w = right.size().x;
+                                painter.galley(
+                                    Pos2::new(
+                                        rect.right() - 8.0 - right_w,
+                                        mid - right.size().y / 2.0,
+                                    ),
+                                    right,
+                                    t.muted,
+                                );
 
-                        if resp.hovered() {
-                            new_selected = row;
-                        }
-                        if resp.clicked() || (is_selected && enter_pressed) {
-                            picked_idx = Some(row);
-                        }
-                    }
-                });
+                                let name_left = rect.left() + 8.0 + 75.0 + 10.0;
+                                let name_right =
+                                    (rect.right() - 8.0 - right_w - 12.0).max(name_left);
+                                let name_clip = egui::Rect::from_min_max(
+                                    Pos2::new(name_left, rect.top()),
+                                    Pos2::new(name_right, rect.bottom()),
+                                );
+                                painter.with_clip_rect(name_clip).text(
+                                    Pos2::new(name_left, mid),
+                                    Align2::LEFT_CENTER,
+                                    &item.resource_name,
+                                    FontId::monospace(11.0),
+                                    name_color,
+                                );
 
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.weak("↑↓ nav");
-                    ui.weak("↵  open");
-                    ui.weak("esc close");
-                });
+                                if resp.hovered() {
+                                    new_selected = row;
+                                }
+                                if resp.clicked() || (is_selected && enter_pressed) {
+                                    picked_idx = Some(row);
+                                }
+                            }
+                        });
+                    });
+
+                let y = ui.cursor().top();
+                ui.painter()
+                    .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, t.card_border));
+                egui::Frame::NONE
+                    .inner_margin(egui::Margin::symmetric(10, 8))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(
+                            RichText::new("↑ ↓ select · Enter open · Esc close")
+                                .monospace()
+                                .size(9.0)
+                                .color(t.muted),
+                        );
+                    });
             });
 
         self.selected = new_selected;

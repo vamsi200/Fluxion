@@ -205,12 +205,12 @@ pub async fn handle_batches(
             }
         }
 
-        if let Err(_) = gui_tx
-            .send(AppEvent::SearchItemsAdded(batch.objects.search_items()))
-            .await
-        {
-            log::info!("Search thingies not sent");
-        }
+        // if let Err(_) = gui_tx
+        //     .send(AppEvent::SearchItemsAdded(batch.objects.search_items()))
+        //     .await
+        // {
+        //     log::info!("Search thingies not sent");
+        // }
 
         match db_command {
             DbCommand::WriteBatch => {
@@ -276,6 +276,7 @@ pub fn write_batch(
         ObjectType::Pods(pods) => {
             for pod in pods.as_slice() {
                 let search_text = pod.search_data();
+
                 let compressed_obj = compress_object(&pod)?;
                 stmt.execute(params![
                     cluster_id,
@@ -288,6 +289,27 @@ pub fn write_batch(
                     &pod.name,
                     now,
                     pod.labels,
+                    batch_id,
+                    compressed_obj,
+                    search_text,
+                ])?;
+            }
+        }
+        ObjectType::Nodes(nodes) => {
+            for node in nodes.as_slice() {
+                let search_text = node.search_data();
+                let compressed_obj = compress_object(&node)?;
+                stmt.execute(params![
+                    cluster_id,
+                    &node.uid,
+                    &group_name,
+                    &version,
+                    &node.resource_version,
+                    search_text.resource.kind,
+                    "",
+                    &node.name,
+                    now,
+                    node.labels,
                     batch_id,
                     compressed_obj,
                     search_text,

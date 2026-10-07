@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::{
     activity::ResourceRef,
+    app::{app::ResourceObject, query::ResourceKey},
     cluster::{fetch::FetchType, search::SearchData, watch::ResourceEvent},
     model::resource::*,
     setup::{
@@ -131,6 +132,15 @@ pub enum AppEvent {
     SearchDataAdded(Vec<SearchData>),
 
     WatchEvents(ResourceEvent),
+    ContextInfo(Context),
+    NavigateToResource(Arc<ResourceObject>),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Context {
+    pub context_id: i64,
+    pub context_names: Vec<String>,
+    pub selected_context: String,
 }
 
 // UI to backend communication
@@ -143,6 +153,7 @@ pub enum BackendCommand {
     LoadResources,
     ReloadConfig,
     WatchResources,
+    SearchDaThing(ResourceKey),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]

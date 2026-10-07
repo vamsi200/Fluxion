@@ -27,7 +27,7 @@ pub struct Condition {
     pub status: String,
 }
 
-#[derive(Debug, Clone, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct Taint {
     pub key: String,
     pub value: String,
@@ -41,7 +41,7 @@ pub struct Taint {
 // impl_object_condition!(k8s_openapi::api::apps::v1::DaemonSet);
 // impl_object_condition!(k8s_openapi::api::core::v1::Service);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Node {
     pub uid: String,
     pub name: String,
@@ -57,6 +57,7 @@ pub struct Node {
     pub conditions: Option<Vec<Condition>>,
     pub taints: Option<Vec<Taint>>,
     pub owner_references: Option<Vec<OwnerReference>>,
+    pub labels: String,
 }
 
 impl Searchable for Node {
@@ -85,7 +86,7 @@ impl Searchable for Node {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, PartialOrd, Default)]
+#[derive(Debug, Clone, PartialEq, PartialOrd, Default, Serialize, Deserialize)]
 pub struct NodeCapacity {
     pub cpu: Cpu,
     pub memory: Memory,
@@ -137,19 +138,19 @@ impl NodeCapacity {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, PartialOrd, Default)]
+#[derive(Debug, Clone, PartialEq, PartialOrd, Default, Serialize, Deserialize)]
 pub struct Cpu {
     pub cap: String,
     pub alloc: String,
 }
 
-#[derive(Debug, Clone, PartialEq, PartialOrd, Default)]
+#[derive(Debug, Clone, PartialEq, PartialOrd, Default, Serialize, Deserialize)]
 pub struct Memory {
     pub cap: String,
     pub alloc: String,
 }
 
-#[derive(Debug, Clone, PartialEq, PartialOrd, Default)]
+#[derive(Debug, Clone, PartialEq, PartialOrd, Default, Serialize, Deserialize)]
 pub struct Pods_ {
     pub cap: String,
     pub alloc: String,
@@ -209,6 +210,10 @@ impl Node {
         }
     }
 
+    fn convert_labels(labels_map: &BTreeMap<String, String>) -> String {
+        serde_json::to_string(labels_map).unwrap_or_default()
+    }
+
     impl_age!();
     object_condition!(k8s_openapi::api::core::v1::Node);
     object_taints!(k8s_openapi::api::core::v1::Node);
@@ -218,9 +223,10 @@ impl Node {
 impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Node) -> Result<Self, Self::Error> {
+        let labels = Self::convert_labels(&value.labels());
         let conditions = Self::get_object_condition(&value).as_ref().cloned();
         let taints = Self::get_object_taints(&value).as_ref().cloned();
-        let labels = value.metadata.labels.unwrap_or_default();
+        let labels_map = value.metadata.labels.unwrap_or_default();
         let owner_references = value.metadata.owner_references;
 
         let node_condition = value
@@ -263,7 +269,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
                 .name
                 .ok_or(ConvertError::MissingField("[Node] metadata.name"))?,
             status: node_status,
-            roles: Self::get_roles(&labels),
+            roles: Self::get_roles(&labels_map),
             kubelet_version: value.status.as_ref().and_then(|status| {
                 status
                     .node_info
@@ -278,17 +284,18 @@ impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
             unschedulable: value.spec.as_ref().and_then(|x| x.unschedulable),
             conditions,
             taints,
+            labels,
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq, PartialOrd)]
+#[derive(Debug, Clone, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct SysInfo {
     pub os: String,
     pub arch: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum NodeStatus {
     Ready,
     NotReady,
@@ -324,7 +331,7 @@ pub struct NamespaceResources {
     pub secrets: HashMap<i64, Arc<Vec<Secret>>>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Namespace {
     pub uid: String,
     pub name: String,

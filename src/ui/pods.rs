@@ -25,7 +25,7 @@ pub fn pods_view<'a>(
     context: &str,
     meta: &NamespaceMetadata,
     filter: &mut NamespaceFilter,
-    selected: Option<&str>,
+    selected_uid: Option<&str>,
     pods: impl Iterator<Item = &'a Pod>,
 ) -> CollectionActions {
     let mut out = CollectionActions::default();
@@ -35,8 +35,8 @@ pub fn pods_view<'a>(
         .show(ui, |ui| {
             out.header = generic_header(ui, t, "Pods", context, ns, meta, filter, false, false);
 
-            // apply filters
             let q = filter.query.to_lowercase();
+
             let rows: Vec<&Pod> = pods
                 .filter(|p| {
                     let (_, label) = pod_health(*p);
@@ -49,16 +49,18 @@ pub fn pods_view<'a>(
                 })
                 .collect();
 
-            // j / k navigation when no text field has focus
+            let selected_idx: Option<usize> = selected_uid
+                .as_deref()
+                .and_then(|uid| rows.iter().position(|p| p.uid == uid));
+
             if !ui.ctx().egui_wants_keyboard_input() && !rows.is_empty() {
-                let idx = selected.and_then(|s| rows.iter().position(|p| p.name == s));
                 let step = ui.input(|i| {
                     (i.key_pressed(egui::Key::J) as i32) - (i.key_pressed(egui::Key::K) as i32)
                 });
                 if step != 0 {
-                    let next = (idx.map(|i| i as i32).unwrap_or(-1) + step)
+                    let next = (selected_idx.map(|i| i as i32).unwrap_or(-1) + step)
                         .clamp(0, rows.len() as i32 - 1) as usize;
-                    out.select = Some(rows[next].name.clone());
+                    out.select = Some(rows[next].uid.clone());
                 }
             }
 
@@ -76,7 +78,6 @@ pub fn pods_view<'a>(
                 return;
             }
 
-            // boxed table
             egui::Frame::NONE
                 .fill(t.card_bg)
                 .stroke(Stroke::new(1.0, t.card_border))
@@ -85,7 +86,6 @@ pub fn pods_view<'a>(
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
 
-                    // selection look: accent-tinted row, no striping
                     ui.visuals_mut().selection.bg_fill = t.raised;
                     ui.visuals_mut().widgets.hovered.bg_fill = t.raised;
 
@@ -119,9 +119,10 @@ pub fn pods_view<'a>(
                         })
                         .body(|body| {
                             body.rows(24.0, rows.len(), |mut row| {
-                                let p = rows[row.index()];
+                                let idx = row.index();
+                                let p = rows[idx];
                                 let (h, label) = pod_health(p);
-                                row.set_selected(selected == Some(p.name.as_str()));
+                                row.set_selected(selected_idx == Some(idx));
 
                                 row.col(|ui| {
                                     ui.add_space(8.0);
@@ -178,7 +179,7 @@ pub fn pods_view<'a>(
                                         )
                                         .clicked()
                                     {
-                                        out.select = Some(p.name.clone());
+                                        out.select = Some(p.uid.clone());
                                         out.logs = Some(p.name.clone());
                                     }
                                 });
@@ -187,7 +188,7 @@ pub fn pods_view<'a>(
                                 if r.double_clicked() {
                                     out.open = Some(p.name.clone());
                                 } else if r.clicked() {
-                                    out.select = Some(p.name.clone());
+                                    out.select = Some(p.uid.clone());
                                 }
                             });
                         });

@@ -107,6 +107,14 @@ pub struct Config {
 }
 
 impl Config {
+    pub fn cluster_name(&self) -> anyhow::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for name in &self.config.contexts {
+            names.push(name.clone());
+        }
+        Ok(names)
+    }
+
     pub async fn clusters(&self) -> anyhow::Result<Vec<Cluster>> {
         let kubeconfig = self.load_kubeconfig()?;
         let mut clusters = Vec::new();

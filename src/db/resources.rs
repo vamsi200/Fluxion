@@ -136,7 +136,7 @@ pub fn init_db(path: &Path) -> anyhow::Result<()> {
 
 pub fn get_stuff(path: &Path) -> anyhow::Result<()> {
     let connection = Connection::open(path)?;
-    let mut stmt = connection.prepare("SELECT * FROM clusters")?;
+    let mut stmt = connection.prepare("SELECT kind, data_blob from resources")?;
 
     let mut rows = stmt.query([])?;
 

@@ -478,6 +478,8 @@ pub struct OvTheme {
     pub warn: Color32,
     pub err: Color32,
     pub raised: Color32,
+    pub accent: Color32,
+    pub selection: Color32,
 }
 
 impl Default for OvTheme {
@@ -493,6 +495,8 @@ impl Default for OvTheme {
             warn: Color32::from_rgb(0xe0, 0xa4, 0x5c),
             err: Color32::from_rgb(0xe0, 0x6c, 0x6c),
             raised: Color32::from_rgb(0x25, 0x2a, 0x33),
+            accent: Color32::from_rgb(0x61, 0xaf, 0xef),
+            selection: Color32::from_rgb(0x24, 0x34, 0x4d),
         }
     }
 }

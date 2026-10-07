@@ -2,7 +2,7 @@
 
 use crate::{
     app::{
-        query::{FluxionStorage, ResourceStore},
+        query::{FluxionStorage, ResourceKey, ResourceStore},
         state::{
             AppEvent, BackendCommand, ObjectType, ResourceScope,
             SetupPhase::{self, Ready, ResourcesLoaded},
@@ -42,6 +42,7 @@ use tokio::sync::{
     Notify,
     mpsc::{Receiver, Sender},
 };
+use uuid::Uuid;
 
 // STORAGE / MEMORY MODEL:
 // Three storage layers:
@@ -87,6 +88,8 @@ impl ResourceObject {
     pub fn search_item(&self) -> Option<SearchItem> {
         match self {
             Self::Pod(pod) => Some(pod.search_item()),
+            Self::Node(node) => Some(node.search_item()),
+            Self::Namespace(ns) => Some(ns.search_item()),
             _ => None,
         }
     }
@@ -102,7 +105,7 @@ pub struct Data {
     pub node_data: Arc<Vec<Node>>,
     pub namespace_data: Arc<Vec<Namespace>>,
     pub namespace_resources: HashMap<String, NamespaceResources>,
-    pub pod_data: Vec<Pod>,
+    pub pod_data: Arc<Vec<Pod>>,
     pub deployment_data: Vec<Deployment>,
     pub service_data: Option<Vec<ServiceAccount>>,
     pub config_maps_data: Option<Vec<ConfigMap>>,
@@ -122,9 +125,14 @@ pub struct AppState {
     pub backend_handle: Option<BackendHandle>,
 }
 
+#[derive(Default)]
 pub struct App {
     pub search_index: SearchIndex,
     pub search_items: SearchItems,
+    pub context_id: i64,
+    pub contexts: Vec<String>,
+    pub selected_context: String,
+    pub selected_resource: Option<String>,
     pub state: AppState,
     pub open: GroupOpen,
     pub theme: Theme,
@@ -183,6 +191,10 @@ impl App {
                         ObjectType::Namespaces(namespaces) => {
                             self.state.data.namespace_data = namespaces;
                         }
+                        ObjectType::Pods(pods) => {
+                            self.state.data.pod_data = pods;
+                        }
+
                         _ => {}
                     },
 
@@ -234,6 +246,11 @@ impl App {
                     }
                 }
             }
+            AppEvent::ContextInfo(context) => {
+                self.selected_context = context.selected_context;
+                self.contexts.extend(context.context_names);
+                self.context_id = context.context_id;
+            }
             AppEvent::WatchEvents(ev) => match ev {
                 ResourceEvent::Modified(obj) => match obj {
                     ResourceObject::Pod(pod) => {
@@ -284,25 +301,24 @@ impl App {
                     }
                     _ => {}
                 },
-                _ => {}
             },
 
+            AppEvent::NavigateToResource(res) => match res.as_ref() {
+                ResourceObject::Pod(pod) => {
+                    self.state.view_state.view = View::Pods;
+                    self.selected_resource = Some(pod.uid.clone());
+                }
+                ResourceObject::Node(node) => {
+                    self.state.view_state.view = View::Nodes;
+                    self.selected_resource = Some(node.uid.clone());
+                }
+
+                _ => {}
+            },
             _ => {}
         }
 
         Ok(())
-    }
-}
-
-impl Default for App {
-    fn default() -> Self {
-        Self {
-            search_items: SearchItems::default(),
-            search_index: SearchIndex::default(),
-            state: AppState::default(),
-            open: GroupOpen::default(),
-            theme: Theme::default(),
-        }
     }
 }
 
@@ -313,16 +329,24 @@ pub struct ClusterConfigInfo {
 }
 
 impl App {
-    pub fn pods<'a>(&'a self, namespace: Option<&'a str>) -> impl Iterator<Item = &'a Pod> + 'a {
-        self.state
-            .data
-            .namespace_resources
-            .iter()
-            .filter(move |(name, _)| namespace.map_or(true, |selected| name.as_str() == selected))
-            .flat_map(|(_, resources)| resources.pods.values())
-            .flat_map(|batch| batch.iter())
-    }
+    pub fn pods<'a>(
+        &'a self,
+        namespace: Option<&'a str>,
+    ) -> Box<dyn Iterator<Item = &'a Pod> + 'a> {
+        match namespace {
+            None => Box::new(self.state.data.pod_data.iter()),
 
+            Some(ns) => Box::new(
+                self.state
+                    .data
+                    .namespace_resources
+                    .get(ns)
+                    .into_iter()
+                    .flat_map(|resources| resources.pods.values())
+                    .flat_map(|batch| batch.iter()),
+            ),
+        }
+    }
     pub fn deployments<'a>(
         &'a self,
         namespace: Option<&'a str>,
@@ -379,20 +403,26 @@ impl App {
                     let actions = top_bar(
                         ctx,
                         &OvTheme::default(),
-                        &mut String::new(),
-                        &[
-                            String::from("one"),
-                            String::from("two"),
-                            String::from("three"),
-                        ],
+                        &mut self.selected_context,
+                        &self.contexts,
                         false,
                     );
 
-                    if let Some(uid) =
-                        cmd_pallete.show(&ctx, self.search_items.as_slice(), actions.palette)
-                    {
-                        println!("{uid}");
-                        //println!("{:?}", self.search_index.get(&uid));
+                    if let Some(uid) = cmd_pallete.show(
+                        &ctx,
+                        &ov_theme,
+                        self.search_items.as_slice(),
+                        actions.palette,
+                    ) {
+                        self.state
+                            .backend_handle
+                            .as_ref()
+                            .unwrap()
+                            .commands
+                            .try_send(BackendCommand::SearchDaThing(ResourceKey {
+                                cluster_id: self.context_id,
+                                uid: uid.to_string(),
+                            }));
                     }
 
                     egui::Panel::left("nav")
@@ -490,22 +520,18 @@ impl App {
 
                         View::Pods => {
                             central_panel.show(ctx, |ui| {
-                                // let resources = self
-                                //     .state
-                                //     .data
-                                //     .namespace_resources
-                                //     .values()
-                                //     .flat_map(|v| v.pods.clone())
-                                //     .collect::<Vec<_>>();
-
                                 pods_view(
                                     ui,
                                     &ov_theme,
-                                    "All",
-                                    "",
+                                    self.state
+                                        .view_state
+                                        .selected_namespace
+                                        .as_deref()
+                                        .unwrap_or_default(),
+                                    self.selected_context.as_ref(),
                                     &NamespaceMetadata::default(),
                                     &mut ns_filter,
-                                    self.state.view_state.selected_namespace.as_deref(),
+                                    self.selected_resource.as_deref(),
                                     self.pods(self.state.view_state.selected_namespace.as_deref()),
                                 );
                             });
