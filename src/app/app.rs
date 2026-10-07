@@ -22,14 +22,16 @@ use crate::{
         ContextSelectionResult, SetupView, get_kube_contexts,
     },
     ui::{
+        deployments::deployments_view,
         namespaces::{NamespaceMetadata, make_namespace_data, namespace_view},
         nodes::{node_overview, nodes_collection},
+        pods::pods_view,
         search::{CommandPalette, SearchItem, SearchItems},
         themes::FluxionTheme,
         *,
     },
 };
-use egui::ThemePreference;
+use egui::{Margin, Stroke, ThemePreference};
 use log::info;
 use rayon::iter::IntoParallelRefIterator;
 use std::{
@@ -101,7 +103,7 @@ pub struct Data {
     pub namespace_data: Arc<Vec<Namespace>>,
     pub namespace_resources: HashMap<String, NamespaceResources>,
     pub pod_data: Vec<Pod>,
-    pub deployment_data: Option<Vec<Deployment>>,
+    pub deployment_data: Vec<Deployment>,
     pub service_data: Option<Vec<ServiceAccount>>,
     pub config_maps_data: Option<Vec<ConfigMap>>,
     pub secrets_data: Option<Vec<Secret>>,
@@ -111,7 +113,7 @@ pub struct Data {
 
 #[derive(Default)]
 pub struct AppState {
-    pub batch_id: i64,
+    pub page_idx: i64,
     pub selected_page: usize,
     pub data: Data,
     pub view_state: ViewState,
@@ -168,10 +170,10 @@ impl App {
             AppEvent::ObjectLoaded {
                 scope,
                 object,
-                batch_id,
+                page_idx,
                 batch_len,
             } => {
-                self.state.batch_id = batch_id;
+                self.state.page_idx = page_idx;
 
                 match scope {
                     ResourceScope::Cluster => match object {
@@ -194,21 +196,21 @@ impl App {
 
                         match object {
                             ObjectType::Pods(pods) => {
-                                resources.pods.insert(self.state.batch_id, pods);
+                                resources.pods.insert(self.state.page_idx, pods);
                             }
                             ObjectType::Deployments(deployments) => {
                                 resources
                                     .deployments
-                                    .insert(self.state.batch_id, deployments);
+                                    .insert(self.state.page_idx, deployments);
                             }
                             ObjectType::NetworkServices(ns) => {
-                                resources.network_services.insert(self.state.batch_id, ns);
+                                resources.network_services.insert(self.state.page_idx, ns);
                             }
                             ObjectType::ConfigMaps(cm) => {
-                                resources.configmaps.insert(self.state.batch_id, cm);
+                                resources.configmaps.insert(self.state.page_idx, cm);
                             }
                             ObjectType::Secrets(secrets) => {
-                                resources.secrets.insert(self.state.batch_id, secrets);
+                                resources.secrets.insert(self.state.page_idx, secrets);
                             }
                             _ => {}
                         }
@@ -266,6 +268,22 @@ impl App {
                     }
                     _ => {}
                 },
+
+                ResourceEvent::Added(obj) => match obj {
+                    ResourceObject::Pod(pod) => {
+                        if let Some(resources) =
+                            self.state.data.namespace_resources.get_mut(&pod.namespace)
+                        {
+                            let batch = resources
+                                .pods
+                                .entry(self.state.page_idx)
+                                .or_insert_with(|| Arc::new(Vec::new()));
+
+                            Arc::make_mut(batch).insert(self.state.page_idx as usize, pod);
+                        }
+                    }
+                    _ => {}
+                },
                 _ => {}
             },
 
@@ -295,6 +313,29 @@ pub struct ClusterConfigInfo {
 }
 
 impl App {
+    pub fn pods<'a>(&'a self, namespace: Option<&'a str>) -> impl Iterator<Item = &'a Pod> + 'a {
+        self.state
+            .data
+            .namespace_resources
+            .iter()
+            .filter(move |(name, _)| namespace.map_or(true, |selected| name.as_str() == selected))
+            .flat_map(|(_, resources)| resources.pods.values())
+            .flat_map(|batch| batch.iter())
+    }
+
+    pub fn deployments<'a>(
+        &'a self,
+        namespace: Option<&'a str>,
+    ) -> impl Iterator<Item = &'a Deployment> + 'a {
+        self.state
+            .data
+            .namespace_resources
+            .iter()
+            .filter(move |(name, _)| namespace.map_or(true, |selected| name.as_str() == selected))
+            .flat_map(|(_, resources)| resources.deployments.values())
+            .flat_map(|batch| batch.iter())
+    }
+
     pub async fn app(mut self) -> eframe::Result<()> {
         let options = eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
@@ -310,6 +351,7 @@ impl App {
         let mut cmd_pallete = CommandPalette::default();
         let theme = FluxionTheme::default();
         let mut ns_filter = NamespaceFilter::default();
+        let ov_theme = OvTheme::default();
 
         eframe::run_ui_native("App", options, move |ctx, _frame| {
             while let Ok(msg) = self
@@ -334,17 +376,42 @@ impl App {
                     context_selection_app.update(ctx, &mut self.state, &theme);
                 }
                 SetupView::Main => {
-                    if let Some(uid) = cmd_pallete.show(&ctx, self.search_items.as_slice()) {
+                    let actions = top_bar(
+                        ctx,
+                        &OvTheme::default(),
+                        &mut String::new(),
+                        &[
+                            String::from("one"),
+                            String::from("two"),
+                            String::from("three"),
+                        ],
+                        false,
+                    );
+
+                    if let Some(uid) =
+                        cmd_pallete.show(&ctx, self.search_items.as_slice(), actions.palette)
+                    {
                         println!("{uid}");
                         //println!("{:?}", self.search_index.get(&uid));
                     }
 
-                    egui::containers::panel::Panel::left("left")
-                        .frame(egui::Frame::NONE.fill(colors::BG))
-                        .resizable(true)
-                        .default_size(240.0)
+                    egui::Panel::left("nav")
+                        .exact_size(196.0)
+                        .resizable(false)
+                        .frame(
+                            egui::Frame::NONE
+                                .fill(ov_theme.card_bg)
+                                .inner_margin(Margin::symmetric(0, 8)),
+                        )
                         .show(ctx, |ui| {
-                            sidebar(ui, &mut self.state, &mut self.open);
+                            let r = ui.max_rect();
+                            ui.painter().vline(
+                                r.right(),
+                                r.y_range(),
+                                Stroke::new(1.0, ov_theme.card_border),
+                            );
+
+                            sidebar(ui, &ov_theme, &mut self.state, &mut self.open);
                         });
 
                     let central_panel = egui::containers::panel::CentralPanel::default()
@@ -418,6 +485,44 @@ impl App {
                                         }
                                     }
                                 }
+                            });
+                        }
+
+                        View::Pods => {
+                            central_panel.show(ctx, |ui| {
+                                // let resources = self
+                                //     .state
+                                //     .data
+                                //     .namespace_resources
+                                //     .values()
+                                //     .flat_map(|v| v.pods.clone())
+                                //     .collect::<Vec<_>>();
+
+                                pods_view(
+                                    ui,
+                                    &ov_theme,
+                                    "All",
+                                    "",
+                                    &NamespaceMetadata::default(),
+                                    &mut ns_filter,
+                                    self.state.view_state.selected_namespace.as_deref(),
+                                    self.pods(self.state.view_state.selected_namespace.as_deref()),
+                                );
+                            });
+                        }
+
+                        View::Deployments => {
+                            central_panel.show(ctx, |ui| {
+                                deployments_view(
+                                    ui,
+                                    &ov_theme,
+                                    "All",
+                                    "",
+                                    &NamespaceMetadata::default(),
+                                    &self.state.data.deployment_data,
+                                    &mut ns_filter,
+                                    None,
+                                );
                             });
                         }
                         _ => {}

@@ -2,8 +2,8 @@
 use std::sync::Arc;
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Panel, RichText, Sense, Stroke,
-    TextFormat, Ui, Vec2, text::LayoutJob,
+    Align, Align2, Color32, CornerRadius, FontId, Layout, Margin, Panel, Pos2, RichText, Sense,
+    Shape, Stroke, TextFormat, Ui, Vec2, text::LayoutJob,
 };
 use tokio::sync::Notify;
 
@@ -17,6 +17,7 @@ use crate::{
     ui::{namespaces::NamespaceMetadata, themes::FluxionTheme},
 };
 
+pub mod deployments;
 pub mod namespaces;
 pub mod nodes;
 pub mod pods;
@@ -133,10 +134,18 @@ pub enum View {
     Nodes,
     Namespaces,
     Pods,
+    Deployments,
+}
+
+impl View {
+    pub fn is_namespaced(&self) -> bool {
+        !matches!(self, View::Nodes)
+    }
 }
 
 #[derive(Default)]
 pub struct ViewState {
+    pub ns_query: String,
     pub view: View,
     pub selected_node: Option<String>,
     pub prefetched_namespace: Option<String>,
@@ -190,15 +199,7 @@ impl Default for Theme {
 pub struct GroupOpen {
     nodes: bool,
     namespaces: bool,
-}
-
-impl GroupOpen {
-    fn all_open() -> Self {
-        Self {
-            nodes: false,
-            namespaces: false,
-        }
-    }
+    pods: bool,
 }
 
 fn group(
@@ -243,70 +244,154 @@ struct ItemResponse {
     clicked: bool,
 }
 
-pub fn sidebar(ui: &mut egui::Ui, state: &mut AppState, open: &mut GroupOpen) {
+pub struct NavResponse {
+    pub hovered: bool,
+    pub clicked: bool,
+}
+
+fn nav_item(
+    ui: &mut egui::Ui,
+    t: &OvTheme,
+    label: &str,
+    count: Option<usize>,
+    active: bool,
+) -> NavResponse {
+    let size = Vec2::new(ui.available_width(), 24.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+
+    if active {
+        ui.painter().rect_filled(rect, 0.0, t.raised);
+        let bar = egui::Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height()));
+        ui.painter().rect_filled(bar, 0.0, t.card_border);
+    } else if resp.hovered() {
+        ui.painter().rect_filled(rect, 0.0, t.raised);
+    }
+
+    let fg = if active { t.title } else { t.value };
+    ui.painter().text(
+        Pos2::new(rect.left() + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::monospace(11.0),
+        fg,
+    );
+
+    if let Some(n) = count {
+        ui.painter().text(
+            Pos2::new(rect.right() - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("[{n}]"),
+            FontId::monospace(9.0),
+            t.muted,
+        );
+    }
+
+    resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    NavResponse {
+        hovered: resp.hovered(),
+        clicked: resp.clicked(),
+    }
+}
+
+fn section_label(ui: &mut egui::Ui, t: &OvTheme, text: &str) {
+    ui.add_space(8.0);
+    let y = ui.cursor().top();
+    let x = ui.max_rect().x_range();
+    ui.painter().extend(Shape::dashed_line(
+        &[Pos2::new(x.min, y), Pos2::new(x.max, y)],
+        Stroke::new(1.0, t.card_border),
+        3.0,
+        3.0,
+    ));
+    ui.add_space(8.0);
+
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(text.to_uppercase())
+                .monospace()
+                .size(9.0)
+                .color(t.muted),
+        );
+    });
+    ui.add_space(4.0);
+}
+
+pub fn sidebar(ui: &mut egui::Ui, t: &OvTheme, state: &mut AppState, open: &mut GroupOpen) {
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-            ui.spacing_mut().indent = 14.0;
 
             let nodes_active = state.view_state.view == View::Nodes;
-            let resp = ui
-                .horizontal(|ui| {
-                    ui.add_space(12.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new("NODES")
-                                .monospace()
-                                .color(if nodes_active {
-                                    colors::FG
-                                } else {
-                                    colors::FG_3
-                                })
-                                .size(10.0),
-                        )
-                        .sense(Sense::click())
-                        .selectable(false),
-                    )
-                })
-                .inner;
-
-            if resp.clicked() {
+            if nav_item(ui, t, "Nodes", None, nodes_active).clicked {
                 state.view_state.view = View::Nodes;
             }
 
-            group(ui, &mut open.namespaces, "Namespaces", |ui| {
-                let ns_active = state.view_state.view == View::Namespaces;
-                for n in state.data.namespace_data.as_ref() {
-                    let act = if let Some(name) = state.view_state.selected_namespace.as_ref() {
-                        &n.name == name && ns_active
-                    } else {
-                        false
-                    };
+            section_label(ui, t, "Namespaces");
 
-                    let name = n.name.clone();
-
-                    let response = item(ui, "▪", &name, None, act);
-
-                    if response.hovered
-                        && state.view_state.prefetched_namespace.as_deref() != Some(name.as_str())
-                    {
-                        state.view_state.prefetched_namespace = Some(name.clone());
-
-                        let _ = state
-                            .backend_handle
-                            .as_ref()
-                            .unwrap()
-                            .commands
-                            .try_send(BackendCommand::WithNamespace(name.clone()));
-                    }
-
-                    if response.clicked {
-                        state.view_state.selected_namespace = Some(name.clone());
-                        state.view_state.view = View::Namespaces;
-                    }
-                }
+            ui.horizontal(|ui| {
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.view_state.ns_query)
+                        .hint_text("Filter ns…")
+                        .font(egui::TextStyle::Monospace)
+                        .desired_width(ui.available_width() - 6.0),
+                );
             });
+            ui.add_space(4.0);
+
+            let q = state.view_state.ns_query.to_lowercase();
+            let ns_scoped = state.view_state.view.is_namespaced();
+
+            egui::ScrollArea::vertical()
+                .id_salt("ns_list")
+                .max_height(240.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for n in state.data.namespace_data.as_ref() {
+                        if !q.is_empty() && !n.name.to_lowercase().contains(&q) {
+                            continue;
+                        }
+
+                        let act = match state.view_state.selected_namespace.as_ref() {
+                            Some(name) => &n.name == name && ns_scoped,
+                            None => false,
+                        };
+
+                        let name = n.name.clone();
+                        let response = nav_item(ui, t, &name, None, act);
+
+                        if response.hovered
+                            && state.view_state.prefetched_namespace.as_deref()
+                                != Some(name.as_str())
+                        {
+                            state.view_state.prefetched_namespace = Some(name.clone());
+                            let _ = state
+                                .backend_handle
+                                .as_ref()
+                                .unwrap()
+                                .commands
+                                .try_send(BackendCommand::WithNamespace(name.clone()));
+                        }
+
+                        if response.clicked {
+                            state.view_state.selected_namespace = Some(name.clone());
+                            state.view_state.view = View::Namespaces;
+                        }
+                    }
+                });
+
+            section_label(ui, t, "Resources");
+            let pods_active = state.view_state.view == View::Pods;
+            if nav_item(ui, t, "Pods", None, pods_active).clicked {
+                state.view_state.view = View::Pods;
+            }
+
+            let deployment_active = state.view_state.view == View::Deployments;
+            if nav_item(ui, t, "Deployments", None, deployment_active).clicked {
+                state.view_state.view = View::Deployments;
+            }
         });
 }
 
@@ -458,11 +543,20 @@ fn s_vec<'a>(val: &'a Option<Vec<String>>) -> &'a [String] {
     val.as_deref().unwrap_or_default()
 }
 
-#[derive(Default)]
 pub struct NamespaceFilter {
     pub query: String,
     pub kind: String,
     pub state: String,
+}
+
+impl Default for NamespaceFilter {
+    fn default() -> Self {
+        Self {
+            query: String::new(),
+            kind: String::from("All"),
+            state: String::from("All states"),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -496,7 +590,7 @@ const STATES: &[&str] = &[
     "Completed",
 ];
 
-fn bordered_button(ui: &mut egui::Ui, t: &OvTheme, text: &str, enabled: bool) -> bool {
+pub fn bordered_button(ui: &mut egui::Ui, t: &OvTheme, text: &str, enabled: bool) -> bool {
     ui.add_enabled(
         enabled,
         egui::Button::new(RichText::new(text).monospace().size(11.0).color(t.value))
@@ -510,6 +604,7 @@ fn bordered_button(ui: &mut egui::Ui, t: &OvTheme, text: &str, enabled: bool) ->
 pub fn generic_header(
     ui: &mut egui::Ui,
     t: &OvTheme,
+    title: &str,
     context: &str,
     ns: &str,
     meta: &NamespaceMetadata,
@@ -601,5 +696,143 @@ pub fn generic_header(
     });
 
     ui.add_space(14.0);
+    actions
+}
+
+#[derive(Default)]
+pub struct TopBarActions {
+    pub context_changed: bool,
+    pub namespace_changed: bool,
+    pub history: bool,
+    pub layout: bool,
+    pub command: bool,
+    pub palette: bool,
+}
+
+fn top_button(ui: &mut egui::Ui, t: &OvTheme, text: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(RichText::new(text).monospace().size(10.0).color(t.value))
+            .fill(t.card_bg)
+            .stroke(Stroke::new(1.0, t.card_border))
+            .corner_radius(2.0)
+            .min_size(Vec2::new(0.0, 27.0)),
+    )
+}
+
+fn scope_select(
+    ui: &mut egui::Ui,
+    t: &OvTheme,
+    label: &str,
+    salt: &str,
+    selected: &mut String,
+    options: &[String],
+) -> bool {
+    let mut changed = false;
+    ui.label(RichText::new(label).monospace().size(11.0).color(t.muted));
+    egui::ComboBox::from_id_salt(salt)
+        .selected_text(RichText::new(selected.as_str()).monospace().size(11.0))
+        .show_ui(ui, |ui| {
+            for o in options {
+                if ui.selectable_value(selected, o.clone(), o).changed() {
+                    changed = true;
+                }
+            }
+        });
+    changed
+}
+
+pub fn top_bar(
+    ctx: &mut egui::Ui,
+    t: &OvTheme,
+    context: &mut String,
+    contexts: &[String],
+    history_active: bool,
+) -> TopBarActions {
+    let mut actions = TopBarActions::default();
+
+    egui::Panel::top("top_bar")
+        .exact_size(42.0)
+        .frame(
+            egui::Frame::NONE
+                .fill(t.card_bg)
+                .inner_margin(Margin::symmetric(12, 7)),
+        )
+        .show(ctx, |ui| {
+            let r = ui.max_rect();
+            ui.painter().hline(
+                r.x_range(),
+                r.bottom() + 7.0,
+                Stroke::new(1.0, t.card_border),
+            );
+
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
+
+                ui.label(
+                    RichText::new("fluxion")
+                        .monospace()
+                        .size(14.0)
+                        .strong()
+                        .color(t.title),
+                );
+
+                ui.add_space(6.0);
+
+                actions.context_changed = scope_select(ui, t, "ctx", "top_ctx", context, contexts);
+
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 0.0);
+
+                    if top_button(ui, t, "[Ctrl+K] Cmd palette").clicked() {
+                        actions.palette = true;
+                    }
+                    ui.add_space(6.0);
+                    if top_button(ui, t, ": Command").clicked() {
+                        actions.command = true;
+                    }
+                    if top_button(ui, t, "Layout").clicked() {
+                        actions.layout = true;
+                    }
+                    let hist = if history_active {
+                        "Historical"
+                    } else {
+                        "History"
+                    };
+                    let resp = ui.add(
+                        egui::Button::new(
+                            RichText::new(hist)
+                                .monospace()
+                                .size(10.0)
+                                .color(if history_active { t.warn } else { t.value }),
+                        )
+                        .fill(t.card_bg)
+                        .stroke(Stroke::new(
+                            1.0,
+                            if history_active {
+                                t.warn
+                            } else {
+                                t.card_border
+                            },
+                        ))
+                        .corner_radius(2.0)
+                        .min_size(Vec2::new(0.0, 27.0)),
+                    );
+                    if resp.clicked() {
+                        actions.history = true;
+                    }
+                });
+            });
+        });
+
+    // Ctrl/Cmd+K shortcut
+    if ctx.input_mut(|i| {
+        i.consume_shortcut(&egui::KeyboardShortcut::new(
+            egui::Modifiers::COMMAND,
+            egui::Key::K,
+        ))
+    }) {
+        actions.palette = true;
+    }
+
     actions
 }

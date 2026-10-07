@@ -194,7 +194,7 @@ pub async fn handle_batches(
         if batch.page_idx < MEMORY_BATCH_LIMIT {
             if let Err(_) = gui_tx
                 .send(AppEvent::ObjectLoaded {
-                    batch_id,
+                    page_idx: batch.page_idx,
                     batch_len,
                     scope: batch.scope.clone(),
                     object: batch.objects.clone(),

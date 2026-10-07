@@ -112,8 +112,8 @@ impl CommandPalette {
         (ni == needle.len()).then_some(score)
     }
 
-    pub fn show(&mut self, ctx: &Context, items: &[SearchItem]) -> Option<Uuid> {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {
+    pub fn show(&mut self, ctx: &Context, items: &[SearchItem], is_called: bool) -> Option<Uuid> {
+        if is_called {
             if self.open {
                 self.close();
             } else {

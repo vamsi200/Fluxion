@@ -116,7 +116,7 @@ pub enum AppEvent {
     ContextConnectionFailed(String),
 
     ObjectLoaded {
-        batch_id: i64,
+        page_idx: i64,
         batch_len: i64,
         scope: ResourceScope,
         object: ObjectType,

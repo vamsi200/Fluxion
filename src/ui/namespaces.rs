@@ -21,7 +21,7 @@ pub enum Health {
 }
 
 impl Health {
-    fn color(self, t: &OvTheme) -> Color32 {
+    pub fn color(self, t: &OvTheme) -> Color32 {
         match self {
             Health::Ok => t.ok,
             Health::Warn => t.warn,
@@ -30,7 +30,7 @@ impl Health {
     }
 }
 
-fn pod_health(p: &Pod) -> (Health, &'static str) {
+pub fn pod_health(p: &Pod) -> (Health, &'static str) {
     if let Some(status) = p.status.as_ref() {
         match status.as_ref() {
             "Running" if p.is_ready() => (Health::Ok, "Running"),
@@ -45,7 +45,7 @@ fn pod_health(p: &Pod) -> (Health, &'static str) {
     }
 }
 
-fn workload_health(d: &Deployment) -> (Health, &'static str, String) {
+pub fn workload_health(d: &Deployment) -> (Health, &'static str, String) {
     let label = format!("{}/{}", d.replica_status.ready, d.replica_status.desired);
 
     let h = if d.replica_status.ready == 0 {
@@ -169,7 +169,17 @@ pub fn namespace_view(
     let mut actions = HeaderActions::default();
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        actions = generic_header(ui, t, context, &ns.name, meta, filter, false, false);
+        actions = generic_header(
+            ui,
+            t,
+            "Namespace",
+            context,
+            &ns.name,
+            meta,
+            filter,
+            false,
+            false,
+        );
 
         if meta.pods > 0 {
             boxed_table(
@@ -543,13 +553,8 @@ fn boxed_table(
                                 .size(9.0)
                                 .color(t.muted),
                         );
-                        ui.add_space((ui.available_width() - 70.0).max(0.0));
-                        if ui
-                            .add(egui::Button::new(
-                                RichText::new("View all → ").size(9.0).color(t.muted),
-                            ))
-                            .clicked()
-                        {
+                        ui.add_space((ui.available_width() - 90.0).max(0.0));
+                        if bordered_button(ui, t, "View all → ", true) {
                             // on_nav(kind, "");
                         }
                     });
@@ -624,7 +629,7 @@ fn boxed_table(
                                         .add(
                                             egui::Label::new(
                                                 RichText::new(format!(
-                                                    "+ {} more entries →",
+                                                    "+ {} more entries → ",
                                                     total - rows.len()
                                                 ))
                                                 .size(10.0)
