@@ -17,34 +17,6 @@ use serde::Serialize;
 use tokio::time::{Sleep, sleep};
 use uuid::Uuid;
 
-#[derive(Debug, Clone)]
-pub enum ActivitySource {
-    Log,             // From Containers StdOut/StdErr
-    KubernetesEvent, // From KubernetesEvents
-    Derived,         // From Fluxion own observations
-    Audit,           // From Kubernetes Audits
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Severity {
-    Trace,
-    Debug,
-    Info,
-    Warn,
-    Error,
-    Fatal,
-    Unknown,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum ActivityAction {
-    Create,
-    Delete,
-    Change,
-    Update,
-    Restart,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub enum ResourceKind {
     Namespace,
@@ -164,6 +136,41 @@ pub struct ResourceRef {
     pub resource_version: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Trace,
+    Debug,
+    Info,
+    Warn,
+    Error,
+    Fatal,
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ActivityAction {
+    Create,
+    Delete,
+    Change,
+    Update,
+    Restart,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActivityChange {
+    pub field: String,
+    pub old_value: String,
+    pub new_value: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum ActivitySource {
+    Log,             // From Containers StdOut/StdErr
+    KubernetesEvent, // From KubernetesEvents
+    Derived,         // From Fluxion own observations
+    Audit,           // From Kubernetes Audits
+}
+
 // This is supposed to answer what the hell happened - ActivityTab (normalized from both raw_logs
 // and KubernetesEvent)
 #[derive(Debug, Clone)]
@@ -182,6 +189,12 @@ pub struct ActivityEntry {
     pub message: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum EventType {
+    Normal,
+    Warning,
+}
+
 // Events Tab
 #[derive(Debug, Clone)]
 pub struct KubernetesEvent {
@@ -198,24 +211,73 @@ pub struct KubernetesEvent {
     pub count: Option<i32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub enum EventType {
-    Normal,
-    Warning,
-}
-
 #[derive(Debug, Clone)]
-pub struct ActivityChange {
-    pub field: String,
-    pub old_value: String,
-    pub new_value: String,
+pub struct LogSource {
+    pub resource: ResourceRef,
+    pub container: String,
+    pub container_id: Option<String>,
 }
 
-//Logs Tab
+// Logs Tab
 #[derive(Debug, Clone)]
 pub struct RawLog {
     pub timestamp: DateTime<Utc>,
     pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawLogEntry {
+    pub source: LogSource,
+    pub timestamp: DateTime<Utc>,
+    pub message: String,
+}
+
+pub trait LogParse: Send + Sync {
+    fn parse(&self, message: &str) -> Option<ParsedMessage>;
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedMessage {
+    pub app_timestamp: Option<DateTime<Utc>>,
+    pub severity: Option<Severity>,
+    pub message: String,
+}
+
+pub struct LogfmtParser;
+
+impl LogParse for LogfmtParser {
+    fn parse(&self, message: &str) -> Option<ParsedMessage> {
+        todo!()
+    }
+}
+
+pub struct JsonLogParser;
+
+impl LogParse for JsonLogParser {
+    fn parse(&self, message: &str) -> Option<ParsedMessage> {
+        todo!()
+    }
+}
+
+fn parse_ts(line: &str) -> Option<DateTime<Utc>> {
+    let ts_str = line.split_whitespace().next()?;
+    DateTime::parse_from_rfc3339(ts_str)
+        .ok()
+        .map(|dt| dt.with_timezone(&Utc))
+}
+
+fn detect_severity(message: &str) -> Severity {
+    let text = message.to_ascii_lowercase();
+
+    if text.contains("fatal") || text.contains("panic") {
+        Severity::Fatal
+    } else if text.contains("error") {
+        Severity::Error
+    } else if text.contains("warn") {
+        Severity::Warn
+    } else {
+        Severity::Unknown
+    }
 }
 
 pub async fn fetch_all_logs<K>(
@@ -327,55 +389,7 @@ pub async fn fetch_logs(
     }
 }
 
-fn parse_ts(line: &str) -> Option<DateTime<Utc>> {
-    let ts_str = line.split_whitespace().next()?;
-    DateTime::parse_from_rfc3339(ts_str)
-        .ok()
-        .map(|dt| dt.with_timezone(&Utc))
-}
-
-fn detect_severity(message: &str) -> Severity {
-    let text = message.to_ascii_lowercase();
-
-    if text.contains("fatal") || text.contains("panic") {
-        Severity::Fatal
-    } else if text.contains("error") {
-        Severity::Error
-    } else if text.contains("warn") {
-        Severity::Warn
-    } else {
-        Severity::Unknown
-    }
-}
-
-pub trait LogParse {
-    fn parse(message: &str) -> ParsedMessage;
-}
-
-#[derive(Debug, Clone)]
-pub struct ParsedMessage {
-    pub timestamp: DateTime<Utc>,
-    pub message: String,
-}
-
-pub struct LogfmtParser;
-
-impl LogParse for LogfmtParser {
-    fn parse(message: &str) -> ParsedMessage {
-        todo!()
-    }
-}
-
-pub struct JsonLogParser;
-
-impl LogParse for JsonLogParser {
-    fn parse(message: &str) -> ParsedMessage {
-        todo!()
-    }
-}
-
 //TODO: need to use diff parser types to extract timestamp and message
-
 pub fn process_logs(
     logs: Vec<RawLog>,
     resource: &ResourceRef,

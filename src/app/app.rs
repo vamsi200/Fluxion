@@ -2,6 +2,7 @@
 
 use crate::{
     HIGHLIGHT,
+    activity::ResourceRef,
     app::{
         query::{FluxionStorage, ResourceKey, ResourceStore},
         state::{
@@ -24,6 +25,7 @@ use crate::{
     },
     ui::{
         deployments::deployments_view,
+        logs::{LogLine, LogPane, OpEntry, logs_panel},
         namespaces::{NamespaceMetadata, make_namespace_data, namespace_view},
         nodes::{node_overview, nodes_collection},
         pods::pods_view,
@@ -125,6 +127,8 @@ pub struct AppState {
     pub setup: SetupState,
     pub setup_view: SetupView,
     pub backend_handle: Option<BackendHandle>,
+    pub log_pane: LogPane,
+    pub log_line: Vec<LogLine>,
 }
 
 #[derive(Default)]
@@ -317,6 +321,7 @@ impl App {
 
                 _ => {}
             },
+            AppEvent::LogLine(log) => self.state.log_line = vec![log],
             _ => {}
         }
 
@@ -378,8 +383,9 @@ impl App {
         let theme = FluxionTheme::default();
         let mut ns_filter = NamespaceFilter::default();
         let ov_theme = OvTheme::default();
+        let mut pending_logs: Option<ResourceRef> = None;
 
-        eframe::run_ui_native("App", options, move |ctx, _frame| {
+        eframe::run_ui_native("App", options, move |mut ctx, _frame| {
             while let Ok(msg) = self
                 .state
                 .backend_handle
@@ -408,6 +414,14 @@ impl App {
                         &mut self.selected_context,
                         &self.contexts,
                         false,
+                    );
+
+                    logs_panel(
+                        &mut ctx,
+                        &ov_theme,
+                        &mut self.state.log_pane,
+                        &self.state.log_line,
+                        &[],
                     );
 
                     let palette_action = cmd_pallete.show(
@@ -465,6 +479,35 @@ impl App {
 
                     let central_panel = egui::containers::panel::CentralPanel::default()
                         .frame(egui::Frame::NONE.fill(colors::BG));
+
+                    if let Some(ref resource) = pending_logs {
+                        let ns = self
+                            .state
+                            .view_state
+                            .selected_namespace
+                            .clone()
+                            .unwrap_or_default();
+
+                        self.state.log_pane.open_session(
+                            format!("logs: {}", resource.uid),
+                            "logs",
+                            resource.name.clone(),
+                            format!(
+                                "kubectl --context {} -n {} logs pod/{} --all-containers=true",
+                                self.selected_context, ns, resource.name
+                            ), // making up random bs
+                        );
+
+                        let _ = self
+                            .state
+                            .backend_handle
+                            .as_ref()
+                            .unwrap()
+                            .commands
+                            .try_send(BackendCommand::FetchLogs(resource.clone()));
+
+                        ctx.request_repaint();
+                    }
 
                     match self.state.view_state.view {
                         View::Nodes => {
@@ -538,7 +581,7 @@ impl App {
                         }
 
                         View::Pods => {
-                            central_panel.show(ctx, |ui| {
+                            central_panel.show(ctx, |mut ui| {
                                 let actions = pods_view(
                                     ui,
                                     &ov_theme,
@@ -554,6 +597,7 @@ impl App {
                                     self.pods(self.state.view_state.selected_namespace.as_deref()),
                                 );
 
+                                pending_logs = actions.logs;
                                 if actions.deselect {
                                     self.selected_resource = None;
                                 } else if let Some(uid) = actions.select {
@@ -581,6 +625,7 @@ impl App {
                 }
                 _ => ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             }
+
             ctx.request_repaint();
         })
     }

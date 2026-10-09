@@ -8,7 +8,7 @@ use std::{
 
 use Fluxion::{
     CONFIG_PATH, DB_PATH,
-    activity::ResourceKind,
+    activity::{ResourceKind, fetch_all_logs},
     api_info,
     app::{
         app::{App, BackendHandle, ClusterConfigInfo, ResourceObject},
@@ -37,6 +37,7 @@ use Fluxion::{
         Cluster, construct_config, get_init_config, get_kube_contexts, get_or_create_cluster_id,
         write_init_config,
     },
+    ui::logs::{LogLevel, LogLine},
 };
 use chrono::{DateTime, Local};
 use eframe::{egui_wgpu::capture, wgpu::naga::CooperativeRole::A};
@@ -240,7 +241,6 @@ async fn spawn_cluster_fetcher(
             }
 
             BackendCommand::SearchDaThing(key) => {
-                println!("received: {key:?}");
                 if let Ok(resource) = storage.get(key).await {
                     if let Some(obj) = resource {
                         tx.send(AppEvent::NavigateToResource(obj)).await;
@@ -248,8 +248,32 @@ async fn spawn_cluster_fetcher(
                 }
             }
             BackendCommand::Search(term) => {
-                log::info!("received: {term:?}");
                 search_tx.send(term).await;
+            }
+            BackendCommand::FetchLogs(resource_ref) => {
+                if let Some(cluster) = &cluster {
+                    let mut log_params = LogParams {
+                        timestamps: true,
+                        ..Default::default()
+                    };
+
+                    if let Ok(logs) = fetch_all_logs::<k8s_openapi::api::core::v1::Pod>(
+                        cluster.client.clone(),
+                        &resource_ref,
+                        &log_params,
+                    )
+                    .await
+                    {
+                        let log_line = LogLine {
+                            time: logs.0.unwrap_or_default().to_string(),
+                            source: resource_ref.kind.label().to_string(),
+                            container: String::new(),
+                            level: LogLevel::Info,
+                            message: logs.1[0].message.clone(),
+                        };
+                        tx.send(AppEvent::LogLine(log_line)).await;
+                    }
+                }
             }
         }
     }
@@ -262,21 +286,19 @@ async fn search_worker(
     storage: FluxionStorage,
     tx: tokio::sync::mpsc::Sender<AppEvent>,
 ) {
-    tokio::task::spawn(async move {
-        while let Some(mut term) = rx.recv().await {
-            loop {
-                match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
-                    Ok(Some(next)) => term = next,
-                    Err(_) => break,
-                    Ok(None) => break,
-                }
-            }
-
-            if let Ok(items) = storage.search(term.cluster_id, &term.term).await {
-                let _ = tx.send(AppEvent::SearchItemsAdded(items)).await;
+    while let Some(mut term) = rx.recv().await {
+        loop {
+            match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+                Ok(Some(next)) => term = next,
+                Err(_) => break,
+                Ok(None) => break,
             }
         }
-    });
+
+        if let Ok(items) = storage.search(term.cluster_id, &term.term).await {
+            let _ = tx.send(AppEvent::SearchItemsAdded(items)).await;
+        }
+    }
 }
 
 #[tokio::main]
@@ -387,7 +409,10 @@ async fn main() -> anyhow::Result<()> {
         spawn_cluster_fetcher(tx, bc_rx, producer, search_tx, storage).await;
     });
 
-    search_worker(search_rx, storage_clone, another_tx_clone).await;
+    tokio::task::spawn(async move {
+        search_worker(search_rx, storage_clone, another_tx_clone).await;
+    });
+
     let backend_handle = BackendHandle {
         commands: bc_tx,
         events: rx,

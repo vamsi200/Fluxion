@@ -3,6 +3,8 @@ use egui::{Margin, RichText, Sense, Stroke};
 use egui_extras::{Column, TableBuilder};
 
 use crate::{
+    activity::ResourceRef,
+    cluster::search::Searchable,
     model::resource::Pod,
     ui::{
         HeaderActions, NamespaceFilter, OvTheme, generic_header,
@@ -13,10 +15,10 @@ use crate::{
 #[derive(Default)]
 pub struct CollectionActions {
     pub header: HeaderActions,
-    pub select: Option<String>, // single click: select + open inspector
-    pub open: Option<String>,   // double click: open full object view
-    pub logs: Option<String>,   // inline logs part
-    pub yaml: Option<String>,   // editable yaml thingy
+    pub select: Option<String>,    // single click: select + open inspector
+    pub open: Option<String>,      // double click: open full object view
+    pub logs: Option<ResourceRef>, // inline logs part
+    pub yaml: Option<String>,      // editable yaml thingy
     pub deselect: bool,
 }
 
@@ -188,7 +190,7 @@ pub fn pods_view<'a>(
                                         .clicked()
                                     {
                                         out.select = Some(p.uid.clone());
-                                        out.logs = Some(p.name.clone());
+                                        out.logs = Some(p.search_data().resource);
                                     }
                                 });
 

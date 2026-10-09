@@ -9,7 +9,7 @@ use crate::{
         ConfigLoadType, ConstructConfig, ContextInfo, ContextSelectionResult, DiscoveredConfig,
         SetupView,
     },
-    ui::search::SearchItem,
+    ui::{logs::LogLine, search::SearchItem},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -134,6 +134,7 @@ pub enum AppEvent {
     WatchEvents(ResourceEvent),
     ContextInfo(Context),
     NavigateToResource(Arc<ResourceObject>),
+    LogLine(LogLine),
 }
 
 #[derive(Debug, PartialEq)]
@@ -161,6 +162,7 @@ pub enum BackendCommand {
     WatchResources,
     SearchDaThing(ResourceKey),
     Search(SearchTerm),
+    FetchLogs(ResourceRef),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]

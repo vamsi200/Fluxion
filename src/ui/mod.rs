@@ -18,6 +18,7 @@ use crate::{
 };
 
 pub mod deployments;
+pub mod logs;
 pub mod namespaces;
 pub mod nodes;
 pub mod pods;
@@ -480,6 +481,7 @@ pub struct OvTheme {
     pub raised: Color32,
     pub accent: Color32,
     pub selection: Color32,
+    pub terminal_bg: Color32,
 }
 
 impl Default for OvTheme {
@@ -497,6 +499,7 @@ impl Default for OvTheme {
             raised: Color32::from_rgb(0x25, 0x2a, 0x33),
             accent: Color32::from_rgb(0x61, 0xaf, 0xef),
             selection: Color32::from_rgb(0x24, 0x34, 0x4d),
+            terminal_bg: Color32::from_rgb(0x16, 0x19, 0x1e),
         }
     }
 }
