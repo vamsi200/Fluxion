@@ -143,6 +143,12 @@ pub struct Context {
     pub selected_context: String,
 }
 
+#[derive(Debug, PartialEq)]
+pub struct SearchTerm {
+    pub cluster_id: i64,
+    pub term: String,
+}
+
 // UI to backend communication
 pub enum BackendCommand {
     LoadConfig(ConfigLoadType),
@@ -154,6 +160,7 @@ pub enum BackendCommand {
     ReloadConfig,
     WatchResources,
     SearchDaThing(ResourceKey),
+    Search(SearchTerm),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]

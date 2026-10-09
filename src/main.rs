@@ -15,7 +15,7 @@ use Fluxion::{
         query::{FluxionStorage, ResourceStore},
         state::{
             AppEvent::{self},
-            BackendCommand, Context, ObjectType,
+            BackendCommand, Context, ObjectType, SearchTerm,
         },
     },
     cluster::{
@@ -39,7 +39,7 @@ use Fluxion::{
     },
 };
 use chrono::{DateTime, Local};
-use eframe::egui_wgpu::capture;
+use eframe::{egui_wgpu::capture, wgpu::naga::CooperativeRole::A};
 use egui::TextBuffer;
 use frizbee::Matcher;
 use futures::{StreamExt, TryStreamExt};
@@ -56,10 +56,11 @@ async fn spawn_cluster_fetcher(
     tx: tokio::sync::mpsc::Sender<AppEvent>,
     mut rx: tokio::sync::mpsc::Receiver<BackendCommand>,
     kc_tx: tokio::sync::mpsc::Sender<KubectlCommand>,
+    search_tx: tokio::sync::mpsc::Sender<SearchTerm>,
+    storage: FluxionStorage,
 ) {
     let mut cluster: Option<Cluster> = None;
     let mut cluster_id: Option<i64> = None;
-    let storage = FluxionStorage::new(DB_PATH.as_path()).unwrap();
     let mut connection = storage.db_pool.get().unwrap();
 
     while let Some(command) = rx.recv().await {
@@ -82,9 +83,6 @@ async fn spawn_cluster_fetcher(
                         kc_tx.clone(),
                         FetchType::Fetch,
                     );
-
-                    let items = storage.suggestion().await.unwrap();
-                    tx.send(AppEvent::SearchItemsAdded(items)).await;
 
                     let config = get_init_config().unwrap();
                     let selected_context = config.config.selected_context.as_ref();
@@ -117,6 +115,9 @@ async fn spawn_cluster_fetcher(
                     } else {
                         let _ = tx.send(AppEvent::ResourcesLoaded).await;
                     }
+
+                    let items = storage.suggestion().await.unwrap();
+                    tx.send(AppEvent::SearchItemsAdded(items)).await;
                 }
             }
 
@@ -246,18 +247,42 @@ async fn spawn_cluster_fetcher(
                     }
                 }
             }
+            BackendCommand::Search(term) => {
+                log::info!("received: {term:?}");
+                search_tx.send(term).await;
+            }
         }
     }
 
     log::info!("backend command channel closed");
 }
 
+async fn search_worker(
+    mut rx: tokio::sync::mpsc::Receiver<SearchTerm>,
+    storage: FluxionStorage,
+    tx: tokio::sync::mpsc::Sender<AppEvent>,
+) {
+    tokio::task::spawn(async move {
+        while let Some(mut term) = rx.recv().await {
+            loop {
+                match tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+                    Ok(Some(next)) => term = next,
+                    Err(_) => break,
+                    Ok(None) => break,
+                }
+            }
+
+            if let Ok(items) = storage.search(term.cluster_id, &term.term).await {
+                let _ = tx.send(AppEvent::SearchItemsAdded(items)).await;
+            }
+        }
+    });
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
     // println!("{:?}", storage.search(1, "a2d548cc-").await?);
-
-    get_stuff(&DB_PATH)?;
     // panic!();
     // let needle = "test";
     // let haystacks = ["st", "te", "er", "sdm", "test"];
@@ -337,7 +362,10 @@ async fn main() -> anyhow::Result<()> {
     // write_init_config(&config)?;
     // println!("{:?}", get_init_config()?);
 
+    init_db(&DB_PATH)?;
+
     let mut fluxion = App::default();
+    let mut storage = FluxionStorage::new(&*DB_PATH)?;
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
     let (index_cmds_tx, mut index_cmds_rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
@@ -346,16 +374,20 @@ async fn main() -> anyhow::Result<()> {
     let (bc_tx, mut bc_rx) = tokio::sync::mpsc::channel::<BackendCommand>(1024);
 
     let (rtx, mut rrx) = tokio::sync::mpsc::channel::<ResourceEvent>(1024);
+    let (search_tx, mut search_rx) = tokio::sync::mpsc::channel::<SearchTerm>(10_000);
 
     // init_dirs()?;
 
-    init_db(&DB_PATH)?;
-
     // get_batches(&mut connection);
     let tx_clone = tx.clone();
+    let another_tx_clone = tx_clone.clone();
+
+    let storage_clone = storage.clone();
     tokio::task::spawn(async move {
-        spawn_cluster_fetcher(tx, bc_rx, producer).await;
+        spawn_cluster_fetcher(tx, bc_rx, producer, search_tx, storage).await;
     });
+
+    search_worker(search_rx, storage_clone, another_tx_clone).await;
     let backend_handle = BackendHandle {
         commands: bc_tx,
         events: rx,

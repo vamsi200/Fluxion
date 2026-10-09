@@ -205,13 +205,6 @@ pub async fn handle_batches(
             }
         }
 
-        // if let Err(_) = gui_tx
-        //     .send(AppEvent::SearchItemsAdded(batch.objects.search_items()))
-        //     .await
-        // {
-        //     log::info!("Search thingies not sent");
-        // }
-
         match db_command {
             DbCommand::WriteBatch => {
                 write_batch(connection, batch.objects, cluster_id, batch_id, batch_len)?;
@@ -310,6 +303,28 @@ pub fn write_batch(
                     &node.name,
                     now,
                     node.labels,
+                    batch_id,
+                    compressed_obj,
+                    search_text,
+                ])?;
+            }
+        }
+
+        ObjectType::Namespaces(ns) => {
+            for ns in ns.as_slice() {
+                let search_text = ns.search_data();
+                let compressed_obj = compress_object(&ns)?;
+                stmt.execute(params![
+                    cluster_id,
+                    &ns.uid,
+                    &group_name,
+                    &version,
+                    &ns.resource_version,
+                    search_text.resource.kind,
+                    "",
+                    &ns.name,
+                    now,
+                    ns.labels,
                     batch_id,
                     compressed_obj,
                     search_text,

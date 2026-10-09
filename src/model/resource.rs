@@ -339,6 +339,7 @@ pub struct Namespace {
     pub creation_time: Option<Time>,
     pub owner_references: Option<Vec<OwnerReference>>,
     pub resource_version: Option<String>,
+    pub labels: String,
 }
 
 impl Searchable for Namespace {
@@ -363,6 +364,10 @@ impl Searchable for Namespace {
 }
 
 impl Namespace {
+    fn convert_labels(labels_map: &BTreeMap<String, String>) -> String {
+        serde_json::to_string(labels_map).unwrap_or_default()
+    }
+
     impl_age!();
     impl_search_item!();
     object_condition!(k8s_openapi::api::core::v1::Namespace);
@@ -372,6 +377,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Namespace> for Namespace {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Namespace) -> Result<Self, Self::Error> {
         Ok(Self {
+            labels: Self::convert_labels(value.labels()),
             owner_references: value.metadata.owner_references,
             uid: value
                 .metadata

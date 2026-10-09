@@ -1,10 +1,11 @@
 #![allow(unused)]
 
 use crate::{
+    HIGHLIGHT,
     app::{
         query::{FluxionStorage, ResourceKey, ResourceStore},
         state::{
-            AppEvent, BackendCommand, ObjectType, ResourceScope,
+            AppEvent, BackendCommand, ObjectType, ResourceScope, SearchTerm,
             SetupPhase::{self, Ready, ResourcesLoaded},
             SetupState,
         },
@@ -26,7 +27,7 @@ use crate::{
         namespaces::{NamespaceMetadata, make_namespace_data, namespace_view},
         nodes::{node_overview, nodes_collection},
         pods::pods_view,
-        search::{CommandPalette, SearchItem, SearchItems},
+        search::{CommandPalette, PaletteAction, SearchItem, SearchItems},
         themes::FluxionTheme,
         *,
     },
@@ -37,6 +38,7 @@ use rayon::iter::IntoParallelRefIterator;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 use tokio::sync::{
     Notify,
@@ -408,21 +410,38 @@ impl App {
                         false,
                     );
 
-                    if let Some(uid) = cmd_pallete.show(
+                    let palette_action = cmd_pallete.show(
                         &ctx,
                         &ov_theme,
                         self.search_items.as_slice(),
                         actions.palette,
-                    ) {
-                        self.state
-                            .backend_handle
-                            .as_ref()
-                            .unwrap()
-                            .commands
-                            .try_send(BackendCommand::SearchDaThing(ResourceKey {
-                                cluster_id: self.context_id,
-                                uid: uid.to_string(),
-                            }));
+                    );
+
+                    if palette_action.is_some() {
+                        match palette_action.unwrap() {
+                            PaletteAction::Search(s_term) => {
+                                self.state
+                                    .backend_handle
+                                    .as_ref()
+                                    .unwrap()
+                                    .commands
+                                    .try_send(BackendCommand::Search(SearchTerm {
+                                        cluster_id: self.context_id,
+                                        term: s_term,
+                                    }));
+                            }
+                            PaletteAction::Selected(uid) => {
+                                self.state
+                                    .backend_handle
+                                    .as_ref()
+                                    .unwrap()
+                                    .commands
+                                    .try_send(BackendCommand::SearchDaThing(ResourceKey {
+                                        cluster_id: self.context_id,
+                                        uid: uid.to_string(),
+                                    }));
+                            }
+                        }
                     }
 
                     egui::Panel::left("nav")
@@ -520,7 +539,7 @@ impl App {
 
                         View::Pods => {
                             central_panel.show(ctx, |ui| {
-                                pods_view(
+                                let actions = pods_view(
                                     ui,
                                     &ov_theme,
                                     self.state
@@ -534,6 +553,12 @@ impl App {
                                     self.selected_resource.as_deref(),
                                     self.pods(self.state.view_state.selected_namespace.as_deref()),
                                 );
+
+                                if actions.deselect {
+                                    self.selected_resource = None;
+                                } else if let Some(uid) = actions.select {
+                                    self.selected_resource = Some(uid);
+                                }
                             });
                         }
 

@@ -1,3 +1,4 @@
+use eframe::wgpu::wgc::id;
 use egui::{Margin, RichText, Sense, Stroke};
 use egui_extras::{Column, TableBuilder};
 
@@ -16,6 +17,7 @@ pub struct CollectionActions {
     pub open: Option<String>,   // double click: open full object view
     pub logs: Option<String>,   // inline logs part
     pub yaml: Option<String>,   // editable yaml thingy
+    pub deselect: bool,
 }
 
 pub fn pods_view<'a>(
@@ -49,9 +51,11 @@ pub fn pods_view<'a>(
                 })
                 .collect();
 
-            let selected_idx: Option<usize> = selected_uid
+            let mut selected_idx: Option<usize> = selected_uid
                 .as_deref()
                 .and_then(|uid| rows.iter().position(|p| p.uid == uid));
+
+            let mut scroll_to: Option<usize> = None;
 
             if !ui.ctx().egui_wants_keyboard_input() && !rows.is_empty() {
                 let step = ui.input(|i| {
@@ -61,6 +65,9 @@ pub fn pods_view<'a>(
                     let next = (selected_idx.map(|i| i as i32).unwrap_or(-1) + step)
                         .clamp(0, rows.len() as i32 - 1) as usize;
                     out.select = Some(rows[next].uid.clone());
+                    selected_idx = Some(next);
+                    scroll_to = Some(next);
+                    ui.request_repaint();
                 }
             }
 
@@ -86,7 +93,7 @@ pub fn pods_view<'a>(
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
 
-                    ui.visuals_mut().selection.bg_fill = t.raised;
+                    ui.visuals_mut().selection.bg_fill = t.warn;
                     ui.visuals_mut().widgets.hovered.bg_fill = t.raised;
 
                     let header_txt = |s: &str| {
@@ -122,6 +129,7 @@ pub fn pods_view<'a>(
                                 let idx = row.index();
                                 let p = rows[idx];
                                 let (h, label) = pod_health(p);
+
                                 row.set_selected(selected_idx == Some(idx));
 
                                 row.col(|ui| {
@@ -188,7 +196,11 @@ pub fn pods_view<'a>(
                                 if r.double_clicked() {
                                     out.open = Some(p.name.clone());
                                 } else if r.clicked() {
-                                    out.select = Some(p.uid.clone());
+                                    if selected_idx == Some(idx) {
+                                        out.deselect = true;
+                                    } else {
+                                        out.select = Some(p.uid.clone());
+                                    }
                                 }
                             });
                         });

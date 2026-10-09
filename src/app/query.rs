@@ -115,6 +115,7 @@ pub trait ResourceStore: Send + Sync {
     fn suggestion(&self) -> impl Future<Output = anyhow::Result<Vec<SearchItem>>> + Send;
 }
 
+#[derive(Clone)]
 pub struct FluxionStorage {
     pub lru_cache: moka::future::Cache<ResourceKey, Arc<ResourceObject>>,
     pub db_pool: r2d2::Pool<r2d2_sqlite::SqliteConnectionManager>,
@@ -204,6 +205,9 @@ impl ResourceStore for FluxionStorage {
 
                 let obj = match kind {
                     ResourceKind::Pod => ResourceObject::Pod(decompress_object::<Pod>(&blob)?),
+                    ResourceKind::Namespace => {
+                        ResourceObject::Namespace(decompress_object::<Namespace>(&blob)?)
+                    }
                     _ => anyhow::bail!("Unsupported resource kind: {:?}", kind),
                 };
 
@@ -247,7 +251,10 @@ impl ResourceStore for FluxionStorage {
                 let obj = match kind {
                     ResourceKind::Pod => ResourceObject::Pod(decompress_object::<Pod>(&blob)?),
                     ResourceKind::Node => ResourceObject::Node(decompress_object::<Node>(&blob)?),
-                    _ => anyhow::bail!("Unsupported resource kind: {:?}", kind),
+                    _ => {
+                        eprintln!("Unsupported resource kind: {:?}", kind);
+                        return Ok(search_items);
+                    }
                 };
 
                 if let Some(item) = obj.search_item() {

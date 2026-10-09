@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-use std::{path::PathBuf, sync::LazyLock};
+use std::{path::PathBuf, sync::LazyLock, time::Duration};
 
 use directories::ProjectDirs;
 
@@ -20,6 +20,7 @@ pub const SEARCH_RESULT_LIMIT: i64 = 10;
 pub const MEMORY_BATCH_LIMIT: i64 = 3;
 pub const ROWS_PER_PAGE: u8 = 25;
 pub const PREVIEW_LIMIT: usize = 10;
+pub const HIGHLIGHT: Duration = Duration::from_secs(3);
 
 pub static PROJECT_DIRS: LazyLock<ProjectDirs> = LazyLock::new(|| {
     ProjectDirs::from("", "", env!("CARGO_PKG_NAME"))

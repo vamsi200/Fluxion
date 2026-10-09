@@ -14,6 +14,12 @@ use crate::{
 };
 
 #[derive(Debug, Clone, PartialEq)]
+pub enum PaletteAction {
+    Search(String),
+    Selected(Uuid),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SearchItem {
     pub type_: ResourceKind,
     pub uuid: Uuid,
@@ -82,12 +88,7 @@ impl CommandPalette {
     }
 
     fn parse_query(raw: &str) -> String {
-        let mut free = String::new();
-
-        for tok in raw.split_whitespace() {
-            free.push_str(&tok.to_lowercase());
-        }
-        free
+        raw.to_lowercase()
     }
 
     fn fuzzy_score(haystack: &str, needle: &str) -> Option<i64> {
@@ -120,7 +121,7 @@ impl CommandPalette {
         t: &OvTheme,
         items: &[SearchItem],
         is_called: bool,
-    ) -> Option<Uuid> {
+    ) -> Option<PaletteAction> {
         if is_called {
             if self.open {
                 self.close();
@@ -149,6 +150,10 @@ impl CommandPalette {
                 })
                 .collect()
         };
+
+        if items.is_empty() {
+            return Some(PaletteAction::Search(query_lower));
+        }
 
         scored.sort_by(|a, b| b.0.cmp(&a.0));
         scored.truncate(MAX_RESULTS);
@@ -194,6 +199,7 @@ impl CommandPalette {
                 color: Color32::from_black_alpha(200),
             });
 
+        let mut resp_changed = false;
         egui::Window::new("command_palette")
             .id(egui::Id::new("fluxion_command_palette"))
             .title_bar(false)
@@ -223,6 +229,7 @@ impl CommandPalette {
                     self.focus_pending = false;
                 }
                 if input_resp.changed() {
+                    resp_changed = true;
                     self.error = None;
                 }
 
@@ -346,6 +353,10 @@ impl CommandPalette {
 
         self.selected = new_selected;
 
+        if resp_changed && !self.query.is_empty() {
+            return Some(PaletteAction::Search(self.query.clone()));
+        }
+
         let Some(idx) = picked_idx else {
             return None;
         };
@@ -354,6 +365,7 @@ impl CommandPalette {
         };
 
         self.close();
-        Some(item.uuid)
+
+        Some(PaletteAction::Selected(item.uuid))
     }
 }
