@@ -147,6 +147,20 @@ pub enum Severity {
     Unknown,
 }
 
+impl AsRef<str> for Severity {
+    fn as_ref(&self) -> &str {
+        match self {
+            Severity::Trace => "Trace",
+            Severity::Debug => "Debug",
+            Severity::Info => "Info",
+            Severity::Warn => "Warn",
+            Severity::Error => "Error",
+            Severity::Fatal => "Fatal",
+            Severity::Unknown => "Unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ActivityAction {
     Create,
@@ -163,12 +177,23 @@ pub struct ActivityChange {
     pub new_value: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ActivitySource {
     Log,             // From Containers StdOut/StdErr
     KubernetesEvent, // From KubernetesEvents
     Derived,         // From Fluxion own observations
     Audit,           // From Kubernetes Audits
+}
+
+impl AsRef<str> for ActivitySource {
+    fn as_ref(&self) -> &str {
+        match self {
+            ActivitySource::Log => "Log",
+            ActivitySource::KubernetesEvent => "KubernetesEvent",
+            ActivitySource::Derived => "Derived",
+            ActivitySource::Audit => "Audit",
+        }
+    }
 }
 
 // This is supposed to answer what the hell happened - ActivityTab (normalized from both raw_logs

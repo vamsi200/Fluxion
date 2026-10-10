@@ -183,6 +183,16 @@ macro_rules! get_image_generic {
 }
 
 #[macro_export]
+macro_rules! get_containers {
+    ($value:expr) => {
+        $value
+            .spec
+            .as_ref()
+            .and_then(|s| Some(s.containers.clone()))
+    };
+}
+
+#[macro_export]
 macro_rules! kubectl_resources {
     ($($variant:ident), * $(,)?) => {
 

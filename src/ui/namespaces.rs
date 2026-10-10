@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    default,
     path::PathBuf,
     sync::{Arc, Condvar, Mutex},
     thread::sleep,
@@ -13,8 +14,9 @@ use tokio::sync::{Notify, mpsc::error::TryRecvError};
 
 use crate::{PREVIEW_LIMIT, cluster::fetch::convert_time, ui::*};
 
-#[derive(PartialEq, Clone, Copy)]
+#[derive(PartialEq, Clone, Copy, Default)]
 pub enum Health {
+    #[default]
     Ok,
     Warn,
     Err,

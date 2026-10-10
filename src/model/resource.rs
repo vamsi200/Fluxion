@@ -5,11 +5,11 @@ use crate::{
         search::{SearchData, Searchable},
     },
     error::ConvertError,
-    get_image_generic, impl_age, impl_search_item, object_condition, object_taints,
+    get_containers, get_image_generic, impl_age, impl_search_item, object_condition, object_taints,
     ui::search::SearchItem,
 };
 use k8s_openapi::{
-    api::core::v1::{NodeCondition, PodCondition, PodStatus},
+    api::core::v1::{Container, NodeCondition, PodCondition, PodStatus},
     apimachinery::pkg::apis::meta::v1::{OwnerReference, Time},
     serde_json,
 };
@@ -407,6 +407,7 @@ pub struct Pod {
     pub resource_version: Option<String>,
     pub owner_references: Option<Vec<OwnerReference>>,
     pub pod_status: Option<PodStatus>,
+    pub containers: Option<Vec<Container>>,
     pub labels: String,
 }
 
@@ -466,8 +467,10 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
         let conditions = Self::get_object_condition(&value).as_ref().cloned();
         let labels = Self::convert_labels(&value.labels());
         let owner_ref = value.metadata.owner_references;
+        let containers = get_containers!(value);
 
         Ok(Self {
+            containers,
             conditions,
             labels,
             uid: value

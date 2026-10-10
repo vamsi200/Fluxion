@@ -25,6 +25,7 @@ use crate::{
     },
     ui::{
         deployments::deployments_view,
+        inspection::{InspectorObject, InspectorTab, inspector_panel},
         logs::{LogLine, LogPane, OpEntry, logs_panel},
         namespaces::{NamespaceMetadata, make_namespace_data, namespace_view},
         nodes::{node_overview, nodes_collection},
@@ -386,6 +387,8 @@ impl App {
         let mut ns_filter = NamespaceFilter::default();
         let ov_theme = OvTheme::default();
         let mut pending_logs: Option<ResourceRef> = None;
+        let mut inspector_tab = InspectorTab::Overview;
+        let mut obj = InspectorObject::default();
 
         eframe::run_ui_native("App", options, move |mut ctx, _frame| {
             while let Ok(msg) = self
@@ -410,6 +413,15 @@ impl App {
                     context_selection_app.update(ctx, &mut self.state, &theme);
                 }
                 SetupView::Main => {
+                    inspector_panel(
+                        ctx,
+                        &ov_theme,
+                        &mut true,
+                        &mut inspector_tab,
+                        Some(&obj),
+                        false,
+                    );
+
                     let actions = top_bar(
                         ctx,
                         &OvTheme::default(),
@@ -424,6 +436,7 @@ impl App {
                         &mut self.state.log_pane,
                         &self.state.log_line,
                         &[],
+                        &vec![String::from("test"), String::from("test1")],
                     );
 
                     let palette_action = cmd_pallete.show(

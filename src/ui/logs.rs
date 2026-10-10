@@ -1,8 +1,27 @@
 use egui::{Align2, Color32, FontId, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
-use crate::ui::OvTheme;
+use crate::{
+    activity::{ActivitySource, Severity},
+    ui::OvTheme,
+};
 
 const RANGES: [&str; 1] = ["Live snapshot"];
+const SEVERITY_TYPES: [Severity; 7] = [
+    Severity::Trace,
+    Severity::Debug,
+    Severity::Info,
+    Severity::Warn,
+    Severity::Error,
+    Severity::Fatal,
+    Severity::Unknown,
+];
+
+const ACTIVITY_SOURCE: [ActivitySource; 4] = [
+    ActivitySource::Log,
+    ActivitySource::KubernetesEvent,
+    ActivitySource::Derived,
+    ActivitySource::Audit,
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum LogLayout {
@@ -70,6 +89,28 @@ pub struct LogPane {
     pub active: LogTab,
     pub range: usize,          // index into RANGES
     pub scope_namespace: bool, // false = selected resource, true = namespace
+    pub container_sel: ContainerSelection,
+    pub log_type: LogType,
+    pub query: String,
+    pub operations_log: OperationsLog,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContainerSelection {
+    All,
+    Single(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogType {
+    All,
+    Severity(Severity),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OperationsLog {
+    All,
+    ActivitySource(ActivitySource),
 }
 
 impl Default for LogPane {
@@ -81,6 +122,10 @@ impl Default for LogPane {
             active: LogTab::Operations,
             range: 0,
             scope_namespace: false,
+            container_sel: ContainerSelection::All,
+            log_type: LogType::All,
+            query: String::new(),
+            operations_log: OperationsLog::All,
         }
     }
 }
@@ -174,11 +219,19 @@ pub fn logs_content(
     pane: &mut LogPane,
     lines: &[LogLine],
     ops: &[OpEntry],
+    container_names: &[String],
 ) {
     let mut close: Option<String> = None;
     let mut activate: Option<LogTab> = None;
     let mut hide = false;
     let mut toggle_max = false;
+
+    //NOTE: Change this later
+    let query = pane.query.to_lowercase();
+    let filtered_lines: Vec<&LogLine> = lines
+        .iter()
+        .filter(|x| x.message.contains(&query))
+        .collect();
 
     egui::Frame::NONE.fill(t.card_bg).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -198,6 +251,7 @@ pub fn logs_content(
                     close = Some(s.id.clone());
                 }
             }
+
             let (clicked, _) = log_tab(
                 ui,
                 t,
@@ -255,7 +309,7 @@ pub fn logs_content(
                 .show(ui, |ui| match &pane.active {
                     LogTab::Operations => {
                         ui.label(
-                            RichText::new("Log Stream")
+                            RichText::new("Kubernetes events · Fluxion observations · audit records · UI actions")
                                 .monospace()
                                 .size(10.0)
                                 .color(t.muted),
@@ -281,6 +335,17 @@ pub fn logs_content(
                             ui.separator();
                             ui.add_space(3.0);
                         }
+                        egui::ComboBox::from_id_salt("operations_log").selected_text(
+                            match &pane.operations_log {
+                                OperationsLog::All => RichText::new("All Sources"),
+                                OperationsLog::ActivitySource(rs) => RichText::new(rs.as_ref())
+                            }).show_ui(ui, |ui| {
+
+                            ui.selectable_value(&mut pane.operations_log, OperationsLog::All, "All Sources");
+                            for name in &ACTIVITY_SOURCE {
+                                ui.selectable_value(&mut pane.operations_log, OperationsLog::ActivitySource(name.clone()), name.as_ref());
+                            }
+                        });
                     }
                     LogTab::Session(id) => {
                         let Some(session) = pane.sessions.iter().find(|s| &s.id == id) else {
@@ -301,6 +366,7 @@ pub fn logs_content(
                                             ui.selectable_value(&mut pane.range, i, *r);
                                         }
                                     });
+
                                 egui::ComboBox::from_id_salt("log_scope")
                                     .selected_text(
                                         RichText::new(if pane.scope_namespace {
@@ -323,12 +389,70 @@ pub fn logs_content(
                                             "Namespace",
                                         );
                                     });
+
+                                egui::ComboBox::from_id_salt("resource_scope")
+                                    .selected_text(
+                                        RichText::new(match &pane.container_sel {
+                                            ContainerSelection::All => "All Containers",
+                                            ContainerSelection::Single(name) => name.as_str(),
+                                        })
+                                        .monospace()
+                                        .size(10.0),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut pane.container_sel,
+                                            ContainerSelection::All,
+                                            "All Containers",
+                                        );
+
+                                        for name in container_names.iter(){
+                                            ui.selectable_value(
+                                                &mut pane.container_sel,
+                                                ContainerSelection::Single(name.clone()),
+                                                name,
+                                            );
+                                        }
+                                    });
+
+                                egui::ComboBox::from_id_salt("log_type_scope")
+                                    .selected_text(
+                                        RichText::new(match &pane.log_type {
+                                            LogType::All => "All",
+                                            LogType::Severity(sev) => sev.as_ref(),
+                                        })
+                                        .monospace()
+                                        .size(10.0),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut pane.log_type,
+                                            LogType::All,
+                                            "All",
+                                        );
+
+                                        for name in SEVERITY_TYPES.iter(){
+                                            ui.selectable_value(
+                                                &mut pane.log_type,
+                                                LogType::Severity(name.clone()),
+                                                name.as_ref(),
+                                            );
+                                        }
+                                    });
+
                                 ui.label(
                                     RichText::new(format!("{} targets", lines.len()))
                                         .monospace()
                                         .size(10.0)
                                         .color(t.muted),
                                 );
+
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut pane.query)
+                                        .hint_text("Search Messages")
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(180.0),
+                                )
                             });
                             ui.add_space(6.0);
                         }
@@ -341,7 +465,7 @@ pub fn logs_content(
                                 .num_columns(5)
                                 .spacing([14.0, 5.0])
                                 .show(ui, |ui| {
-                                    for l in lines {
+                                    for l in filtered_lines {
                                         let mono = |s: &str, c: Color32| {
                                             RichText::new(s).monospace().size(12.0).color(c)
                                         };
@@ -397,6 +521,7 @@ pub fn logs_panel(
     pane: &mut LogPane,
     lines: &[LogLine],
     ops: &[OpEntry],
+    container_names: &[String],
 ) {
     if !pane.open {
         return;
@@ -411,23 +536,29 @@ pub fn logs_panel(
             egui::Panel::bottom("logs_bottom")
                 .resizable(true)
                 .frame(frame)
-                .show(ctx, |ui| logs_content(ui, t, pane, lines, ops));
+                .show(ctx, |ui| {
+                    logs_content(ui, t, pane, lines, ops, container_names)
+                });
         }
         LogLayout::Right => {
             egui::Panel::right("logs_right")
                 .resizable(true)
                 .frame(frame)
-                .show(ctx, |ui| logs_content(ui, t, pane, lines, ops));
+                .show(ctx, |ui| {
+                    logs_content(ui, t, pane, lines, ops, container_names)
+                });
         }
         LogLayout::Floating => {
-            egui::Window::new("logs_floating")
+            egui::Window::new("")
                 .title_bar(true)
                 .collapsible(false)
                 .resizable(true)
                 .default_size(Vec2::new(screen.width() * 0.76, screen.height() * 0.5))
                 .default_pos(Pos2::new(screen.width() * 0.12, screen.height() * 0.17))
                 .frame(frame)
-                .show(ctx, |ui| logs_content(ui, t, pane, lines, ops));
+                .show(ctx, |ui| {
+                    logs_content(ui, t, pane, lines, ops, container_names)
+                });
         }
         LogLayout::Maximized => {
             let rect = Rect::from_min_max(
@@ -440,7 +571,9 @@ pub fn logs_panel(
                 .resizable(false)
                 .fixed_rect(rect)
                 .frame(frame)
-                .show(ctx, |ui| logs_content(ui, t, pane, lines, ops));
+                .show(ctx, |ui| {
+                    logs_content(ui, t, pane, lines, ops, container_names)
+                });
         }
     }
 }

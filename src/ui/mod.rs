@@ -18,6 +18,7 @@ use crate::{
 };
 
 pub mod deployments;
+pub mod inspection;
 pub mod logs;
 pub mod namespaces;
 pub mod nodes;
