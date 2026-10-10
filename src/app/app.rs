@@ -94,6 +94,7 @@ impl ResourceObject {
             Self::Pod(pod) => Some(pod.search_item()),
             Self::Node(node) => Some(node.search_item()),
             Self::Namespace(ns) => Some(ns.search_item()),
+            Self::Deployment(dp) => Some(dp.search_item()),
             _ => None,
         }
     }
@@ -354,6 +355,7 @@ impl App {
             ),
         }
     }
+
     pub fn deployments<'a>(
         &'a self,
         namespace: Option<&'a str>,

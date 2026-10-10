@@ -164,7 +164,7 @@ pub fn pods_view<'a>(
                                 });
                                 row.col(|ui| {
                                     ui.label(
-                                        RichText::new(p.node.as_deref().unwrap_or("—"))
+                                        RichText::new(p.node.as_deref().unwrap_or("— "))
                                             .monospace()
                                             .size(11.0)
                                             .color(t.value),

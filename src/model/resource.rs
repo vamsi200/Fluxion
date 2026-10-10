@@ -493,7 +493,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
     }
 }
 
-#[derive(PartialEq, Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DeploymentHealth {
     Healthy,
     Progressing,
@@ -501,7 +501,7 @@ pub enum DeploymentHealth {
     Unknown,
 }
 
-#[derive(PartialEq, Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReplicaStatus {
     pub desired: i32,
     pub current: i32,
@@ -511,13 +511,13 @@ pub struct ReplicaStatus {
     pub unavailable: i32,
 }
 
-#[derive(PartialEq, Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum DeploymentStrategy {
     RollingUpdate,
     Recreate,
 }
 
-#[derive(PartialEq, Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rollout {
     pub status: DeploymentHealth,
     pub strategy: DeploymentStrategy,
@@ -525,7 +525,7 @@ pub struct Rollout {
     pub selector: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Deployment {
     pub uid: String,
     pub namespace: String,
@@ -535,6 +535,8 @@ pub struct Deployment {
     pub rollout: Rollout,
     pub replica_status: ReplicaStatus,
     pub resource_version: Option<String>,
+    pub labels: String,
+    pub owner_references: Option<Vec<OwnerReference>>,
 }
 
 impl Searchable for Deployment {
@@ -559,6 +561,10 @@ impl Searchable for Deployment {
 }
 
 impl Deployment {
+    fn convert_labels(labels_map: &BTreeMap<String, String>) -> String {
+        serde_json::to_string(labels_map).unwrap_or_default()
+    }
+
     fn deployment_strategy(
         deployment: &k8s_openapi::api::apps::v1::Deployment,
     ) -> DeploymentStrategy {
@@ -712,6 +718,7 @@ impl Deployment {
         DeploymentHealth::Degraded
     }
 
+    impl_search_item!();
     impl_age!();
     object_condition!(k8s_openapi::api::apps::v1::Deployment);
 }
@@ -719,11 +726,16 @@ impl Deployment {
 impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployment {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::apps::v1::Deployment) -> Result<Self, Self::Error> {
+        let labels = Self::convert_labels(&value.labels());
         let rollout = Self::rollout(&value);
         let replica_status = Self::replica_status(&value);
+        let images = Self::get_image(&value);
+        let owner_ref = value.metadata.owner_references;
 
         Ok(Self {
-            images: Self::get_image(&value),
+            labels,
+            images,
+            owner_references: owner_ref,
             uid: value
                 .metadata
                 .uid

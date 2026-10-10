@@ -164,6 +164,9 @@ impl ResourceStore for FluxionStorage {
                     ResourceObject::Namespace(decompress_object::<Namespace>(&blob)?)
                 }
                 ResourceKind::Node => ResourceObject::Node(decompress_object::<Node>(&blob)?),
+                ResourceKind::Deployment => {
+                    ResourceObject::Deployment(decompress_object::<Deployment>(&blob)?)
+                }
                 _ => anyhow::bail!("Unsupported resource kind: {:?}", kind),
             };
 
@@ -205,8 +208,12 @@ impl ResourceStore for FluxionStorage {
 
                 let obj = match kind {
                     ResourceKind::Pod => ResourceObject::Pod(decompress_object::<Pod>(&blob)?),
+                    ResourceKind::Node => ResourceObject::Node(decompress_object::<Node>(&blob)?),
                     ResourceKind::Namespace => {
                         ResourceObject::Namespace(decompress_object::<Namespace>(&blob)?)
+                    }
+                    ResourceKind::Deployment => {
+                        ResourceObject::Deployment(decompress_object::<Deployment>(&blob)?)
                     }
                     _ => anyhow::bail!("Unsupported resource kind: {:?}", kind),
                 };
@@ -251,6 +258,12 @@ impl ResourceStore for FluxionStorage {
                 let obj = match kind {
                     ResourceKind::Pod => ResourceObject::Pod(decompress_object::<Pod>(&blob)?),
                     ResourceKind::Node => ResourceObject::Node(decompress_object::<Node>(&blob)?),
+                    ResourceKind::Namespace => {
+                        ResourceObject::Namespace(decompress_object::<Namespace>(&blob)?)
+                    }
+                    ResourceKind::Deployment => {
+                        ResourceObject::Deployment(decompress_object::<Deployment>(&blob)?)
+                    }
                     _ => {
                         eprintln!("Unsupported resource kind: {:?}", kind);
                         return Ok(search_items);

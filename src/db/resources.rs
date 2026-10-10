@@ -1,6 +1,8 @@
 #![allow(unused)]
 use std::path::Path;
 
+use r2d2::PooledConnection;
+use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::Connection;
 
 pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
@@ -128,9 +130,22 @@ END;",
     Ok(())
 }
 
-pub fn init_db(path: &Path) -> anyhow::Result<()> {
-    let mut connection = Connection::open(path)?;
+pub fn clear_session_data(connection: &mut Connection) -> anyhow::Result<()> {
+    let tx = connection.transaction()?;
+
+    tx.execute_batch(
+        "DELETE FROM resources;
+         DELETE FROM ingestion_batches;",
+    )?;
+
+    tx.commit()?;
+    Ok(())
+}
+
+pub fn init_db(mut connection: PooledConnection<SqliteConnectionManager>) -> anyhow::Result<()> {
     create_tables(&connection)?;
+    clear_session_data(&mut connection)?;
+
     Ok(())
 }
 

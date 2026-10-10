@@ -331,6 +331,29 @@ pub fn write_batch(
                 ])?;
             }
         }
+
+        ObjectType::Deployments(dps) => {
+            log::info!("inserting deployments..");
+            for dp in dps.as_slice() {
+                let search_text = dp.search_data();
+                let compressed_obj = compress_object(&dp)?;
+                stmt.execute(params![
+                    cluster_id,
+                    &dp.uid,
+                    &group_name,
+                    &version,
+                    &dp.resource_version,
+                    search_text.resource.kind,
+                    dp.namespace,
+                    &dp.name,
+                    now,
+                    dp.labels,
+                    batch_id,
+                    compressed_obj,
+                    search_text,
+                ])?;
+            }
+        }
         _ => {}
     }
 

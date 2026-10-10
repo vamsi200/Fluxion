@@ -384,10 +384,10 @@ async fn main() -> anyhow::Result<()> {
     // write_init_config(&config)?;
     // println!("{:?}", get_init_config()?);
 
-    init_db(&DB_PATH)?;
+    let mut storage = FluxionStorage::new(&*DB_PATH)?;
+    init_db(storage.db_pool.get()?)?;
 
     let mut fluxion = App::default();
-    let mut storage = FluxionStorage::new(&*DB_PATH)?;
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);
     let (index_cmds_tx, mut index_cmds_rx) = tokio::sync::mpsc::channel::<AppEvent>(1024);

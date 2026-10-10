@@ -59,7 +59,7 @@ impl SearchItems {
     }
 }
 
-const MAX_RESULTS: usize = 8;
+const MAX_RESULTS: usize = 20;
 
 #[derive(Default)]
 pub struct CommandPalette {
@@ -140,6 +140,7 @@ impl CommandPalette {
         }
 
         let query_lower = self.query.to_lowercase();
+
         let mut scored: Vec<(i64, &SearchItem)> = if query_lower.is_empty() {
             items.iter().map(|it| (0, it)).collect()
         } else {
