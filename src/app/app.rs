@@ -16,8 +16,10 @@ use crate::{
         watch::ResourceEvent,
     },
     model::resource::{
-        ConfigMap, Deployment, Namespace, NamespaceResources, NetworkService, Node, Pod, Secret,
-        ServiceAccount,
+        ClusterRole, ClusterRoleBinding, ConfigMap, CronJob, DaemonSet, Deployment, Ingress,
+        Namespace, NamespaceResources, NetworkPolicy, NetworkService, Node, PersistentVolume,
+        PersistentVolumeClaim, Pod, Role, RoleBinding, Secret, ServiceAccount, StatefulSet,
+        StorageClass,
     },
     setup::{
         BootApp, Config, ConfigLoadType, ConfigSourceApp, ContextSelectionApp,
@@ -87,6 +89,22 @@ pub enum ResourceObject {
     Node(Node),
     Namespace(Namespace),
     Deployment(Deployment),
+    DaemonSet(DaemonSet),
+    StatefulSet(StatefulSet),
+    CronJob(CronJob),
+    Service(NetworkService),
+    Ingress(Ingress),
+    NetworkPolicy(NetworkPolicy),
+    ConfigMap(ConfigMap),
+    Secret(Secret),
+    ServiceAccount(ServiceAccount),
+    PersistentVolume(PersistentVolume),
+    PersistentVolumeClaim(PersistentVolumeClaim),
+    StorageClass(StorageClass),
+    Role(Role),
+    RoleBinding(RoleBinding),
+    ClusterRole(ClusterRole),
+    ClusterRoleBinding(ClusterRoleBinding),
 }
 
 impl ResourceObject {

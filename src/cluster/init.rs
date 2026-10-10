@@ -25,9 +25,10 @@ use crate::{
     },
     cluster::{
         fetch::{
-            FetchType, fetch_deployments, fetch_deployments_with_namespace, fetch_namespaces,
-            fetch_nodes, fetch_pods, fetch_pods_with_namespace, fetch_services,
-            fetch_services_with_namespace,
+            FetchType, fetch_cronjobs, fetch_daemonsets, fetch_deployments,
+            fetch_deployments_with_namespace, fetch_namespaces, fetch_nodes, fetch_pods,
+            fetch_pods_with_namespace, fetch_services, fetch_services_with_namespace,
+            fetch_statefulsets,
         },
         search::Searchable,
     },
@@ -114,6 +115,33 @@ pub fn get_objects_in_batches(
                 ObjectType::Deployments,
                 fetch_type
             ),
+            paginate!(
+                client,
+                sender,
+                tx,
+                fetch_daemonsets,
+                [],
+                ObjectType::DaemonSets,
+                fetch_type
+            ),
+            paginate!(
+                client,
+                sender,
+                tx,
+                fetch_statefulsets,
+                [],
+                ObjectType::StatefulSets,
+                fetch_type
+            ),
+            paginate!(
+                client,
+                sender,
+                tx,
+                fetch_cronjobs,
+                [],
+                ObjectType::CronJobs,
+                fetch_type
+            )
         );
     });
 
@@ -348,6 +376,75 @@ pub fn write_batch(
                     &dp.name,
                     now,
                     dp.labels,
+                    batch_id,
+                    compressed_obj,
+                    search_text,
+                ])?;
+            }
+        }
+
+        ObjectType::DaemonSets(ds) => {
+            log::info!("inserting daemonsets..");
+            for ds in ds.as_slice() {
+                let search_text = ds.search_data();
+                let compressed_obj = compress_object(&ds)?;
+                stmt.execute(params![
+                    cluster_id,
+                    &ds.uid,
+                    &group_name,
+                    &version,
+                    &ds.resource_version,
+                    search_text.resource.kind,
+                    ds.namespace,
+                    &ds.name,
+                    now,
+                    ds.labels,
+                    batch_id,
+                    compressed_obj,
+                    search_text,
+                ])?;
+            }
+        }
+
+        ObjectType::StatefulSets(sfs) => {
+            log::info!("inserting statefulsets..");
+            for sf in sfs.as_slice() {
+                let search_text = sf.search_data();
+                let compressed_obj = compress_object(&sf)?;
+                stmt.execute(params![
+                    cluster_id,
+                    &sf.uid,
+                    &group_name,
+                    &version,
+                    &sf.resource_version,
+                    search_text.resource.kind,
+                    sf.namespace,
+                    &sf.name,
+                    now,
+                    sf.labels,
+                    batch_id,
+                    compressed_obj,
+                    search_text,
+                ])?;
+            }
+        }
+
+        ObjectType::CronJobs(cj) => {
+            log::info!("inserting cronjobs..");
+            for cj in cj.as_slice() {
+                let search_text = cj.search_data();
+                let compressed_obj = compress_object(&cj)?;
+                stmt.execute(params![
+                    cluster_id,
+                    &cj.uid,
+                    &group_name,
+                    &version,
+                    &cj.resource_version,
+                    search_text.resource.kind,
+                    cj.namespace,
+                    &cj.name,
+                    now,
+                    cj.labels,
                     batch_id,
                     compressed_obj,
                     search_text,

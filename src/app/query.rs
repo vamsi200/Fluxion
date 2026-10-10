@@ -12,7 +12,7 @@ use crate::{
         watch::ResourceEvent,
     },
     db::resources,
-    model::resource::{Deployment, Namespace, Node, Pod},
+    model::resource::{CronJob, DaemonSet, Deployment, Namespace, Node, Pod, StatefulSet},
     ui::search::{SearchItem, SearchItems},
 };
 
@@ -115,6 +115,23 @@ pub trait ResourceStore: Send + Sync {
     fn suggestion(&self) -> impl Future<Output = anyhow::Result<Vec<SearchItem>>> + Send;
 }
 
+fn decompress_resource(kind: ResourceKind, blob: &[u8]) -> anyhow::Result<ResourceObject> {
+    Ok(match kind {
+        ResourceKind::Pod => ResourceObject::Pod(decompress_object::<Pod>(blob)?),
+        ResourceKind::Node => ResourceObject::Node(decompress_object::<Node>(blob)?),
+        ResourceKind::Namespace => ResourceObject::Namespace(decompress_object::<Namespace>(blob)?),
+        ResourceKind::Deployment => {
+            ResourceObject::Deployment(decompress_object::<Deployment>(blob)?)
+        }
+        ResourceKind::DaemonSet => ResourceObject::DaemonSet(decompress_object::<DaemonSet>(blob)?),
+        ResourceKind::StatefulSet => {
+            ResourceObject::StatefulSet(decompress_object::<StatefulSet>(blob)?)
+        }
+        ResourceKind::CronJob => ResourceObject::CronJob(decompress_object::<CronJob>(blob)?),
+        other => anyhow::bail!("Unsupported resource kind: {:?}", other),
+    })
+}
+
 #[derive(Clone)]
 pub struct FluxionStorage {
     pub lru_cache: moka::future::Cache<ResourceKey, Arc<ResourceObject>>,
@@ -158,18 +175,7 @@ impl ResourceStore for FluxionStorage {
 
             let kind: ResourceKind = row.get(0)?;
             let blob: Vec<u8> = row.get(1)?;
-            let obj = match kind {
-                ResourceKind::Pod => ResourceObject::Pod(decompress_object::<Pod>(&blob)?),
-                ResourceKind::Namespace => {
-                    ResourceObject::Namespace(decompress_object::<Namespace>(&blob)?)
-                }
-                ResourceKind::Node => ResourceObject::Node(decompress_object::<Node>(&blob)?),
-                ResourceKind::Deployment => {
-                    ResourceObject::Deployment(decompress_object::<Deployment>(&blob)?)
-                }
-                _ => anyhow::bail!("Unsupported resource kind: {:?}", kind),
-            };
-
+            let obj = decompress_resource(kind, &blob)?;
             Ok(Some(obj))
         })
         .await??;
@@ -205,18 +211,7 @@ impl ResourceStore for FluxionStorage {
             while let Some(row) = rows.next()? {
                 let kind: ResourceKind = row.get(0)?;
                 let blob: Vec<u8> = row.get(1)?;
-
-                let obj = match kind {
-                    ResourceKind::Pod => ResourceObject::Pod(decompress_object::<Pod>(&blob)?),
-                    ResourceKind::Node => ResourceObject::Node(decompress_object::<Node>(&blob)?),
-                    ResourceKind::Namespace => {
-                        ResourceObject::Namespace(decompress_object::<Namespace>(&blob)?)
-                    }
-                    ResourceKind::Deployment => {
-                        ResourceObject::Deployment(decompress_object::<Deployment>(&blob)?)
-                    }
-                    _ => anyhow::bail!("Unsupported resource kind: {:?}", kind),
-                };
+                let obj = decompress_resource(kind, &blob)?;
 
                 if let Some(item) = obj.search_item() {
                     search_items.push(item);
@@ -254,21 +249,7 @@ impl ResourceStore for FluxionStorage {
             while let Some(row) = rows.next()? {
                 let kind: ResourceKind = row.get(0)?;
                 let blob: Vec<u8> = row.get(1)?;
-
-                let obj = match kind {
-                    ResourceKind::Pod => ResourceObject::Pod(decompress_object::<Pod>(&blob)?),
-                    ResourceKind::Node => ResourceObject::Node(decompress_object::<Node>(&blob)?),
-                    ResourceKind::Namespace => {
-                        ResourceObject::Namespace(decompress_object::<Namespace>(&blob)?)
-                    }
-                    ResourceKind::Deployment => {
-                        ResourceObject::Deployment(decompress_object::<Deployment>(&blob)?)
-                    }
-                    _ => {
-                        eprintln!("Unsupported resource kind: {:?}", kind);
-                        return Ok(search_items);
-                    }
-                };
+                let obj = decompress_resource(kind, &blob)?;
 
                 if let Some(item) = obj.search_item() {
                     search_items.push(item);

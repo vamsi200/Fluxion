@@ -17,6 +17,7 @@ use crate::{
     ui::{namespaces::NamespaceMetadata, themes::FluxionTheme},
 };
 
+pub mod daemonsets;
 pub mod deployments;
 pub mod inspection;
 pub mod logs;

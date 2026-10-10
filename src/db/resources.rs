@@ -33,7 +33,7 @@ pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
         kind                TEXT NOT NULL,
         namespace           TEXT,
         name                TEXT NOT NULL,
-        resource_version    TEXT NOT NULL,
+        resource_version    TEXT,
         data_blob           BLOB NOT NULL,
         created_at          INTEGER NOT NULL,
         updated_at          INTEGER NOT NULL,

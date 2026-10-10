@@ -425,3 +425,12 @@ macro_rules! impl_search_item {
         }
     };
 }
+
+#[macro_export]
+macro_rules! convert_labels {
+    () => {
+        fn convert_labels(labels_map: &BTreeMap<String, String>) -> String {
+            serde_json::to_string(labels_map).unwrap_or_default()
+        }
+    };
+}

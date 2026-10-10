@@ -4,6 +4,7 @@ use crate::{
         fetch::convert_time,
         search::{SearchData, Searchable},
     },
+    convert_labels,
     error::ConvertError,
     get_containers, get_image_generic, impl_age, impl_search_item, object_condition, object_taints,
     ui::search::SearchItem,
@@ -210,9 +211,7 @@ impl Node {
         }
     }
 
-    fn convert_labels(labels_map: &BTreeMap<String, String>) -> String {
-        serde_json::to_string(labels_map).unwrap_or_default()
-    }
+    convert_labels!();
 
     impl_age!();
     object_condition!(k8s_openapi::api::core::v1::Node);
@@ -364,9 +363,7 @@ impl Searchable for Namespace {
 }
 
 impl Namespace {
-    fn convert_labels(labels_map: &BTreeMap<String, String>) -> String {
-        serde_json::to_string(labels_map).unwrap_or_default()
-    }
+    convert_labels!();
 
     impl_age!();
     impl_search_item!();
@@ -444,9 +441,7 @@ impl Pod {
         }
     }
 
-    fn convert_labels(labels_map: &BTreeMap<String, String>) -> String {
-        serde_json::to_string(labels_map).unwrap_or_default()
-    }
+    convert_labels!();
 
     pub fn restarts(&self) -> i32 {
         self.pod_status
@@ -758,24 +753,37 @@ impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployment {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StatefulSet {
     pub uid: String,
     pub name: String,
     pub image: Vec<String>,
     pub creation_time: Option<Time>,
+    pub resource_version: Option<String>,
+    pub namespace: Option<String>,
+    pub labels: String,
+}
+
+impl Searchable for StatefulSet {
+    fn search_data(&self) -> SearchData {
+        todo!()
+    }
 }
 
 impl StatefulSet {
     get_image_generic!(get_image, k8s_openapi::api::apps::v1::StatefulSet);
     object_condition!(k8s_openapi::api::apps::v1::StatefulSet);
     impl_age!();
+    convert_labels!();
 }
 
 impl TryFrom<k8s_openapi::api::apps::v1::StatefulSet> for StatefulSet {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::apps::v1::StatefulSet) -> Result<Self, Self::Error> {
         Ok(Self {
+            labels: Self::convert_labels(&value.labels()),
+            namespace: value.namespace(),
+            resource_version: value.resource_version(),
             image: Self::get_image(&value),
             uid: value
                 .metadata
@@ -790,19 +798,28 @@ impl TryFrom<k8s_openapi::api::apps::v1::StatefulSet> for StatefulSet {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaemonSet {
     pub uid: String,
     pub name: String,
     pub image: Vec<String>,
     pub creation_time: Option<Time>,
     pub status: Option<DaemonStatus>,
+    pub resource_version: Option<String>,
+    pub namespace: String,
+    pub labels: String,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DaemonStatus {
     pub current_num_scheduled: i32,
     pub desired_num_scheduled: i32,
+}
+
+impl Searchable for DaemonSet {
+    fn search_data(&self) -> SearchData {
+        todo!()
+    }
 }
 
 impl DaemonSet {
@@ -815,12 +832,14 @@ impl DaemonSet {
         }
     }
 
+    convert_labels!();
     impl_age!();
 }
 
 impl TryFrom<k8s_openapi::api::apps::v1::DaemonSet> for DaemonSet {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::apps::v1::DaemonSet) -> Result<Self, Self::Error> {
+        let labels = Self::convert_labels(&value.labels());
         let status = if let Some(d_status) = value.status.as_ref() {
             Some(Self::get_status(d_status))
         } else {
@@ -828,34 +847,46 @@ impl TryFrom<k8s_openapi::api::apps::v1::DaemonSet> for DaemonSet {
         };
 
         Ok(Self {
+            labels,
             image: Self::get_image(&value),
+            namespace: value.namespace().unwrap_or_default(),
+            resource_version: value.metadata.resource_version,
             status,
             uid: value
                 .metadata
                 .uid
-                .ok_or(ConvertError::MissingField("[StatefulSet] metadata.uid"))?,
+                .ok_or(ConvertError::MissingField("[DaemonSet] metadata.uid"))?,
             name: value
                 .metadata
                 .name
-                .ok_or(ConvertError::MissingField("[StatefulSet] metadata.name"))?,
+                .ok_or(ConvertError::MissingField("[DaemonSet] metadata.name"))?,
             creation_time: value.metadata.creation_timestamp,
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CronJob {
     pub uid: String,
-    pub namespace: String,
+    pub namespace: Option<String>,
     pub name: String,
     pub schedule: String,
     pub suspend: bool,
     pub active: u32,
     pub creation_time: Option<Time>,
     pub last_schedule: String,
+    pub resource_version: Option<String>,
+    pub labels: String,
+}
+
+impl Searchable for CronJob {
+    fn search_data(&self) -> SearchData {
+        todo!()
+    }
 }
 
 impl CronJob {
+    convert_labels!();
     impl_age!();
 }
 
@@ -871,14 +902,13 @@ impl TryFrom<k8s_openapi::api::batch::v1::CronJob> for CronJob {
             .unwrap_or_default();
 
         Ok(Self {
+            labels: Self::convert_labels(&value.labels()),
+            resource_version: value.resource_version(),
+            namespace: value.namespace(),
             uid: value
                 .metadata
                 .uid
                 .ok_or(ConvertError::MissingField("[CronJob] metadata.uid"))?,
-            namespace: value
-                .metadata
-                .namespace
-                .ok_or(ConvertError::MissingField("[CronJob] metadata.namespace"))?,
             name: value
                 .metadata
                 .name
