@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchIndex {
-    pub data: HashMap<Uuid, SearchData>,
+    pub data: HashMap<String, SearchData>,
 }
 
 impl Default for SearchIndex {
@@ -35,10 +35,10 @@ impl Default for SearchIndex {
 
 impl SearchIndex {
     pub fn insert(&mut self, data: SearchData) {
-        self.data.insert(data.resource.uid, data);
+        self.data.insert(data.resource.uid.clone(), data);
     }
 
-    pub fn get(&self, uid: &Uuid) -> Option<&SearchData> {
+    pub fn get(&self, uid: &str) -> Option<&SearchData> {
         self.data.get(uid)
     }
 }
@@ -83,7 +83,7 @@ pub struct OwnerRefData {
     pub resource_kind: ResourceKind,
     pub namespace: String,
     pub resource_name: String,
-    pub resource_uid: Uuid,
+    pub resource_uid: String,
 }
 
 pub async fn search_box_data(
@@ -137,7 +137,7 @@ pub async fn index_cmds(
                                 data.resource.kind.clone(),
                                 namespace,
                                 data.resource.name.clone(),
-                                data.resource.uid
+                                data.resource.uid.clone()
                             );
 
                             search_items.push(item_data);

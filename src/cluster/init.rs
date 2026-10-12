@@ -50,6 +50,7 @@ pub struct ResourceBatch {
     pub scope: ResourceScope,
 }
 
+#[derive(Debug, Clone)]
 pub struct ObjectBatch<T> {
     pub objects: Vec<T>,
     pub continue_token: Option<String>,

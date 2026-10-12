@@ -20,7 +20,6 @@ use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
 };
-use uuid::Uuid;
 
 #[derive(Debug, Clone, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct Condition {
@@ -68,7 +67,7 @@ impl Searchable for Node {
             namespace: None,
             name: self.name.clone(),
             resource_version: self.resource_version.clone(),
-            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+            uid: self.uid.clone(),
         };
 
         let mut terms: Vec<String> = Vec::new();
@@ -348,7 +347,7 @@ impl Searchable for Namespace {
             namespace: None,
             name: self.name.clone(),
             resource_version: self.resource_version.clone(),
-            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+            uid: self.uid.clone(), // unwrap fine? it is guaranteed to be Uuid
         };
 
         let mut terms: Vec<String> = Vec::new();
@@ -408,6 +407,18 @@ pub struct Pod {
     pub labels: String,
 }
 
+impl From<Pod> for ResourceRef {
+    fn from(rs: Pod) -> Self {
+        Self {
+            name: rs.name,
+            uid: rs.uid,
+            namespace: Some(rs.namespace),
+            resource_version: rs.resource_version,
+            kind: ResourceKind::ReplicaSet,
+        }
+    }
+}
+
 impl Searchable for Pod {
     fn search_data(&self) -> SearchData {
         let resource_ref = ResourceRef {
@@ -415,7 +426,7 @@ impl Searchable for Pod {
             namespace: Some(self.namespace.clone()),
             name: self.name.clone(),
             resource_version: self.resource_version.clone(),
-            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+            uid: self.uid.clone(),
         };
 
         let mut terms: Vec<String> = Vec::new();
@@ -537,6 +548,18 @@ pub struct Deployment {
     pub owner_references: Option<Vec<OwnerReference>>,
 }
 
+impl From<Deployment> for ResourceRef {
+    fn from(rs: Deployment) -> Self {
+        Self {
+            name: rs.name,
+            uid: rs.uid,
+            namespace: Some(rs.namespace),
+            resource_version: rs.resource_version,
+            kind: ResourceKind::ReplicaSet,
+        }
+    }
+}
+
 impl Searchable for Deployment {
     fn search_data(&self) -> SearchData {
         let resource_ref = ResourceRef {
@@ -544,7 +567,7 @@ impl Searchable for Deployment {
             namespace: None,
             resource_version: self.resource_version.clone(),
             name: self.name.clone(),
-            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+            uid: self.uid.clone(),
         };
 
         let mut terms: Vec<String> = Vec::new();
@@ -764,6 +787,18 @@ pub struct StatefulSet {
     pub labels: String,
 }
 
+impl From<StatefulSet> for ResourceRef {
+    fn from(rs: StatefulSet) -> Self {
+        Self {
+            name: rs.name,
+            uid: rs.uid,
+            namespace: rs.namespace,
+            resource_version: rs.resource_version,
+            kind: ResourceKind::ReplicaSet,
+        }
+    }
+}
+
 impl Searchable for StatefulSet {
     fn search_data(&self) -> SearchData {
         todo!()
@@ -808,6 +843,18 @@ pub struct DaemonSet {
     pub resource_version: Option<String>,
     pub namespace: String,
     pub labels: String,
+}
+
+impl From<DaemonSet> for ResourceRef {
+    fn from(rs: DaemonSet) -> Self {
+        Self {
+            name: rs.name,
+            uid: rs.uid,
+            namespace: Some(rs.namespace),
+            resource_version: rs.resource_version,
+            kind: ResourceKind::ReplicaSet,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -877,6 +924,18 @@ pub struct CronJob {
     pub last_schedule: String,
     pub resource_version: Option<String>,
     pub labels: String,
+}
+
+impl From<CronJob> for ResourceRef {
+    fn from(rs: CronJob) -> Self {
+        Self {
+            name: rs.name,
+            uid: rs.uid,
+            namespace: rs.namespace,
+            resource_version: rs.resource_version,
+            kind: ResourceKind::ReplicaSet,
+        }
+    }
 }
 
 impl Searchable for CronJob {
@@ -1109,7 +1168,7 @@ impl Searchable for ConfigMap {
             namespace: None,
             name: self.name.clone(),
             resource_version: self.resource_version.clone(),
-            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+            uid: self.uid.clone(),
         };
 
         let mut terms: Vec<String> = Vec::new();
@@ -1169,7 +1228,7 @@ impl Searchable for Secret {
             namespace: None,
             name: self.name.clone(),
             resource_version: self.resource_version.clone(),
-            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+            uid: self.uid.clone(),
         };
 
         let mut terms: Vec<String> = Vec::new();
@@ -1229,7 +1288,7 @@ impl Searchable for ServiceAccount {
             namespace: None,
             name: self.name.clone(),
             resource_version: self.resource_version.clone(),
-            uid: Uuid::try_parse(&self.uid).unwrap(), // unwrap fine? it is guaranteed to be Uuid
+            uid: self.uid.clone(),
         };
 
         let mut terms: Vec<String> = Vec::new();
@@ -1607,10 +1666,24 @@ pub struct ReplicaSet {
     pub name: String,
     pub status: ReplicateSetsStatus,
     pub creation_time: Option<Time>,
+    pub namespace: String,
+    pub resource_version: Option<String>,
 }
 
 impl ReplicaSet {
     impl_age!();
+}
+
+impl From<ReplicaSet> for ResourceRef {
+    fn from(rs: ReplicaSet) -> Self {
+        Self {
+            name: rs.name,
+            uid: rs.uid,
+            namespace: Some(rs.namespace),
+            resource_version: rs.resource_version,
+            kind: ResourceKind::ReplicaSet,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1645,7 +1718,11 @@ impl TryFrom<k8s_openapi::api::apps::v1::ReplicaSet> for ReplicaSet {
             });
 
         Ok(Self {
+            resource_version: value.resource_version(),
             uid: value.uid().unwrap_or_default(),
+            namespace: value.metadata.namespace.ok_or(ConvertError::MissingField(
+                "[ReplicaSet] metadata.namespace",
+            ))?,
             name: value
                 .metadata
                 .name

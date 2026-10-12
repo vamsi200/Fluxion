@@ -132,7 +132,7 @@ pub struct ResourceRef {
     pub kind: ResourceKind,
     pub namespace: Option<String>,
     pub name: String,
-    pub uid: Uuid,
+    pub uid: String,
     pub resource_version: Option<String>,
 }
 

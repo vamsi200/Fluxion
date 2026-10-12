@@ -16,20 +16,20 @@ use crate::{
 #[derive(Debug, Clone, PartialEq)]
 pub enum PaletteAction {
     Search(String),
-    Selected(Uuid),
+    Selected(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchItem {
     pub type_: ResourceKind,
-    pub uuid: Uuid,
+    pub uuid: String,
     pub resource_name: String,
     pub object_name: String, // Namespace/Node names
 }
 
 pub struct SearchItems {
     items: Vec<SearchItem>,
-    seen: HashSet<Uuid>,
+    seen: HashSet<String>,
 }
 
 impl Default for SearchItems {
@@ -43,7 +43,7 @@ impl Default for SearchItems {
 
 impl SearchItems {
     pub fn insert(&mut self, item: SearchItem) {
-        if self.seen.insert(item.uuid) {
+        if self.seen.insert(item.uuid.clone()) {
             self.items.push(item);
         }
     }
@@ -367,6 +367,6 @@ impl CommandPalette {
 
         self.close();
 
-        Some(PaletteAction::Selected(item.uuid))
+        Some(PaletteAction::Selected(item.uuid.clone()))
     }
 }

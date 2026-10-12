@@ -77,7 +77,7 @@ pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
         name              TEXT NOT NULL,
         event_type        TEXT NOT NULL,
         observed_at       INTEGER NOT NULL,
-        resource_version  TEXT NOT NULL,
+        resource_version  TEXT,
         data_blob         BLOB NOT NULL,
         is_snapshot       BOOLEAN NOT NULL DEFAULT 0
     );
@@ -86,8 +86,8 @@ pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
     )?;
 
     connection.execute_batch(
-    "CREATE INDEX IF NOT EXISTS idx_history_time_uid ON resource_history(observed_at DESC, uid);
-     CREATE INDEX IF NOT EXISTS idx_history_range_kind ON resource_history(observed_at, kind, namespace);",
+    "CREATE INDEX IF NOT EXISTS idx_history_time_uid ON resource_history(cluster_id, uid, observed_at DESC);
+     CREATE INDEX IF NOT EXISTS idx_history_range_kind ON resource_history(cluster_id, observed_at, kind, namespace);",
 )?;
 
     // search_text will be joined from SearchData's struct
@@ -127,6 +127,30 @@ END;",
         (),
     )?;
 
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS resource_relationships (
+    cluster_id INTEGER NOT NULL,
+    source_uid TEXT NOT NULL,
+    target_uid TEXT NOT NULL,
+    relation_kind TEXT NOT NULL,
+
+    PRIMARY KEY (
+        cluster_id,
+        source_uid,
+        target_uid,
+        relation_kind
+    )
+);
+",
+        (),
+    )?;
+
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_relationship_target
+ON resource_relationships(cluster_id, target_uid);",
+        (),
+    )?;
+
     Ok(())
 }
 
@@ -134,7 +158,8 @@ pub fn clear_session_data(connection: &mut Connection) -> anyhow::Result<()> {
     let tx = connection.transaction()?;
 
     tx.execute_batch(
-        "DELETE FROM resources;
+        "DELETE FROM resource_relationships;
+         DELETE FROM resources;
          DELETE FROM ingestion_batches;",
     )?;
 

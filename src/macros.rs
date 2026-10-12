@@ -149,11 +149,27 @@ macro_rules! fetch_by_name {
         pub async fn $fn_name(
             client: Client,
             sender: CmdSender,
-            name: &str,
+            uid: &str,
             continue_token: Option<&str>,
         ) -> anyhow::Result<Option<$type>> {
             let items = $fetch_fn(client, &sender, continue_token).await?;
-            Ok(items.iter().find(|x| x.name == name).cloned())
+            Ok(items.objects.iter().find(|x| x.uid == uid).cloned())
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! fetch_by_name_with_namespace {
+    ($fn_name:ident, $fetch_fn:ident, $type:ty) => {
+        pub async fn $fn_name(
+            client: Client,
+            sender: CmdSender,
+            uid: &str,
+            ns: &str,
+            continue_token: Option<&str>,
+        ) -> anyhow::Result<Option<$type>> {
+            let items = $fetch_fn(client, ns, sender, continue_token).await?;
+            Ok(items.objects.iter().find(|x| x.uid == uid).cloned())
         }
     };
 }

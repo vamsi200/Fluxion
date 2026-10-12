@@ -8,7 +8,7 @@ use std::{
 
 use Fluxion::{
     CONFIG_PATH, DB_PATH,
-    activity::{ResourceKind, fetch_all_logs},
+    activity::{ResourceKind, ResourceRef, fetch_all_logs},
     api_info,
     app::{
         app::{App, BackendHandle, ClusterConfigInfo, ResourceObject},
@@ -20,8 +20,9 @@ use Fluxion::{
     },
     cluster::{
         fetch::{
-            FetchType, connect_to_cluster, fetch_deployments, fetch_namespaces, fetch_nodes,
-            fetch_pods, fetch_resource_ownership,
+            FetchType, collect_replicaset_targets, connect_to_cluster, fetch_deployments,
+            fetch_namespace_relationships, fetch_namespaces, fetch_node_relationships, fetch_nodes,
+            fetch_pod_relationships, fetch_pods, fetch_resource_ownership,
         },
         init::{
             DbCommand, ObjectStream, get_batches, get_objects_in_batches, handle_batches,
@@ -401,39 +402,63 @@ async fn main() -> anyhow::Result<()> {
     // init_dirs()?;
 
     // get_batches(&mut connection);
-    let tx_clone = tx.clone();
-    let another_tx_clone = tx_clone.clone();
+    // let tx_clone = tx.clone();
+    // let another_tx_clone = tx_clone.clone();
+    //
+    // let storage_clone = storage.clone();
+    // tokio::task::spawn(async move {
+    //     spawn_cluster_fetcher(tx, bc_rx, producer, search_tx, storage).await;
+    // });
+    //
+    // tokio::task::spawn(async move {
+    //     search_worker(search_rx, storage_clone, another_tx_clone).await;
+    // });
+    //
+    // let backend_handle = BackendHandle {
+    //     commands: bc_tx,
+    //     events: rx,
+    // };
+    //
+    // tokio::task::spawn(async move {
+    //     while let Some(ev) = rrx.recv().await {
+    //         tx_clone.send(AppEvent::WatchEvents(ev)).await.unwrap();
+    //     }
+    // });
+    // let (watch_send, mut watch_recv) = tokio::sync::watch::channel(false);
+    //
+    // tokio::task::spawn(async move {
+    //     watch_pods(Client::try_default().await.unwrap(), rtx, watch_recv).await;
+    // });
+    //
+    // fluxion.state.backend_handle = Some(backend_handle);
+    // fluxion.app().await.unwrap();
 
-    let storage_clone = storage.clone();
-    tokio::task::spawn(async move {
-        spawn_cluster_fetcher(tx, bc_rx, producer, search_tx, storage).await;
-    });
+    let client = Client::try_default().await?;
 
-    tokio::task::spawn(async move {
-        search_worker(search_rx, storage_clone, another_tx_clone).await;
-    });
-
-    let backend_handle = BackendHandle {
-        commands: bc_tx,
-        events: rx,
+    let resource_ref = ResourceRef {
+        kind: ResourceKind::Node,
+        namespace: Some(String::from("kube-system")),
+        name: String::from("coredns-8db54c48d-x27f2"),
+        uid: String::from("c70e53f8-133f-4dfd-aa38-09a34534da66"),
+        resource_version: Some(String::from("210787")),
     };
 
-    tokio::task::spawn(async move {
-        while let Some(ev) = rrx.recv().await {
-            tx_clone.send(AppEvent::WatchEvents(ev)).await.unwrap();
-        }
-    });
-    let (watch_send, mut watch_recv) = tokio::sync::watch::channel(false);
+    println!(
+        "{:#?}",
+        collect_replicaset_targets(
+            client,
+            "kube-system",
+            "08c9b244-40f2-474d-a860-456687f2e488",
+            None
+        )
+        .await?
+    );
 
-    tokio::task::spawn(async move {
-        watch_pods(Client::try_default().await.unwrap(), rtx, watch_recv).await;
-    });
+    // println!(
+    //     "{:#?}",
+    //     fetch_namespace_relationships(client, resource_ref, ResourceKind::ReplicaSet, None).await?
+    // );
 
-    fluxion.state.backend_handle = Some(backend_handle);
-    fluxion.app().await.unwrap();
-
-    // //
-    // let client = Client::try_default().await?;
     //
     // println!("{:#?}", client.list_api_groups().await.unwrap());
     // tokio::task::spawn(async move {
