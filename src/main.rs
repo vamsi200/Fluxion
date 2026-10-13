@@ -38,7 +38,10 @@ use Fluxion::{
         Cluster, construct_config, get_init_config, get_kube_contexts, get_or_create_cluster_id,
         write_init_config,
     },
-    ui::logs::{LogLevel, LogLine},
+    ui::{
+        logs::{LogLevel, LogLine},
+        terminal::Term,
+    },
 };
 use chrono::{DateTime, Local};
 use eframe::{egui_wgpu::capture, wgpu::naga::CooperativeRole::A};
@@ -433,27 +436,25 @@ async fn main() -> anyhow::Result<()> {
     // fluxion.state.backend_handle = Some(backend_handle);
     // fluxion.app().await.unwrap();
 
-    let client = Client::try_default().await?;
+    // let mut term = Term::local("bash")?;
 
-    let resource_ref = ResourceRef {
-        kind: ResourceKind::Node,
-        namespace: Some(String::from("kube-system")),
-        name: String::from("coredns-8db54c48d-x27f2"),
-        uid: String::from("c70e53f8-133f-4dfd-aa38-09a34534da66"),
-        resource_version: Some(String::from("210787")),
-    };
+    // while let Some(action) = term.reader.recv().await {}
 
-    println!(
-        "{:#?}",
-        collect_replicaset_targets(
-            client,
-            "kube-system",
-            "08c9b244-40f2-474d-a860-456687f2e488",
-            None
-        )
-        .await?
-    );
-
+    // let client = Client::try_default().await?;
+    //
+    // let resource_ref = ResourceRef {
+    //     kind: ResourceKind::Node,
+    //     namespace: Some(String::from("kube-system")),
+    //     name: String::from("kube-system"),
+    //     uid: String::from("c70e53f8-133f-4dfd-aa38-09a34534da66"),
+    //     resource_version: Some(String::from("210787")),
+    // };
+    //
+    // println!(
+    //     "{:#?}",
+    //     fetch_namespace_relationships(client, resource_ref, ResourceKind::Pod).await?
+    // );
+    //
     // println!(
     //     "{:#?}",
     //     fetch_namespace_relationships(client, resource_ref, ResourceKind::ReplicaSet, None).await?

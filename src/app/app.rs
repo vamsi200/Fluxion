@@ -202,6 +202,7 @@ impl App {
             AppEvent::SearchItemsAdded(item) => self.search_items.extend(item),
             AppEvent::ResourcesFailed(err) => self.state.setup.phase = SetupPhase::ResourcesFailed,
             AppEvent::ObjectLoaded {
+                batch_id,
                 scope,
                 object,
                 page_idx,

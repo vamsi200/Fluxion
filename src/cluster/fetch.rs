@@ -763,7 +763,7 @@ pub struct RelationshipKey {
 #[derive(Debug, Clone)]
 pub struct ResourceRelationships {
     pub source_uid: String,
-    pub relationships: ObjectBatch<Relationship>,
+    pub relationships: Vec<Relationship>,
 }
 
 #[derive(Debug, Clone)]
@@ -781,219 +781,6 @@ pub enum RelationKind {
     Selects,  // Service -> Pod
     Targets,  // Ingress -> Service
     Hosts,    // Node -> Pod
-}
-
-// Resolve all direct relationships of a particular Pod.
-pub async fn fetch_pod_relationships(
-    client: Client,
-    source: ResourceRef,
-) -> anyhow::Result<ResourceRelationships> {
-    let namespace = source
-        .namespace
-        .as_deref()
-        .context("Pod missing namespace")?;
-
-    let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
-
-    let pod = api.get(&source.name).await?;
-
-    let mut relationships = Vec::new();
-
-    if let Some(node_name) = pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref()) {
-        let nodes = Api::<k8s_openapi::api::core::v1::Node>::all(api.into_client());
-
-        let node = nodes.get(node_name).await?;
-
-        relationships.push(Relationship {
-            target_uid: node.uid().context("Uid missing node")?,
-            kind: RelationKind::RunsOn,
-        });
-    }
-
-    for owner in pod.metadata.owner_references.unwrap_or_default() {
-        let kind = match owner.kind.as_str() {
-            "ReplicaSet" => ResourceKind::ReplicaSet,
-            "StatefulSet" => ResourceKind::StatefulSet,
-            "DaemonSet" => ResourceKind::DaemonSet,
-            // "Job" => ResourceKind::Job,
-            _ => continue,
-        };
-
-        relationships.push(Relationship {
-            target_uid: owner.uid,
-            kind: RelationKind::OwnedBy,
-        });
-    }
-
-    Ok(ResourceRelationships {
-        source_uid: source.uid,
-        relationships: ObjectBatch {
-            objects: relationships,
-            continue_token: None,
-        },
-    })
-}
-
-pub async fn collect_targets<K, T>(
-    api: Api<K>,
-    params: ListParams,
-    relation: RelationKind,
-) -> anyhow::Result<ObjectBatch<Relationship>>
-where
-    K: kube::Resource<DynamicType = ()> + Clone + std::fmt::Debug + serde::de::DeserializeOwned,
-    T: TryFrom<K> + Into<ResourceRef>,
-    T::Error: Into<anyhow::Error>,
-{
-    let list = api.list(&params).await?;
-
-    let continue_token = list.metadata.continue_;
-
-    let relationships = list
-        .items
-        .into_iter()
-        .map(|obj| {
-            Ok(Relationship {
-                target_uid: obj.uid().context("Uid missing obj")?,
-                kind: relation.clone(),
-            })
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-
-    Ok(ObjectBatch {
-        objects: relationships,
-        continue_token,
-    })
-}
-
-pub async fn collect_owned_targets<K>(
-    api: Api<K>,
-    owner_uid: &str,
-    relation: RelationKind,
-    continue_token: Option<&str>,
-) -> anyhow::Result<ObjectBatch<Relationship>>
-where
-    K: kube::Resource<DynamicType = ()> + Clone + std::fmt::Debug + serde::de::DeserializeOwned,
-{
-    let mut params = ListParams::default().limit(BATCH_LIST_LIMIT);
-
-    if let Some(token) = continue_token {
-        params = params.continue_token(token);
-    }
-
-    let list = api.list(&params).await?;
-
-    let relationships = list
-        .items
-        .into_iter()
-        .filter(|obj| {
-            obj.meta()
-                .owner_references
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .any(|owner| owner.uid == owner_uid)
-        })
-        .map(|obj| {
-            Ok(Relationship {
-                target_uid: obj.meta().uid.clone().context("Resource missing UID")?,
-                kind: relation.clone(),
-            })
-        })
-        .collect::<anyhow::Result<Vec<_>>>()?;
-
-    Ok(ObjectBatch {
-        objects: relationships,
-        continue_token: list.metadata.continue_,
-    })
-}
-
-pub async fn fetch_node_relationships(
-    client: Client,
-    source: ResourceRef,
-    continue_token: Option<&str>,
-) -> anyhow::Result<ResourceRelationships> {
-    let api = Api::<k8s_openapi::api::core::v1::Pod>::all(client);
-
-    let mut params = ListParams::default()
-        .limit(BATCH_LIST_LIMIT)
-        .fields(&format!("spec.nodeName={}", source.name));
-
-    if let Some(token) = continue_token {
-        params = params.continue_token(token);
-    }
-
-    let batch = collect_targets::<_, Pod>(api, params, RelationKind::Hosts).await?;
-
-    Ok(ResourceRelationships {
-        source_uid: source.uid,
-        relationships: batch,
-    })
-}
-
-pub async fn fetch_namespace_relationships(
-    client: Client,
-    source: ResourceRef,
-    target_kind: ResourceKind,
-    continue_token: Option<&str>,
-) -> anyhow::Result<ResourceRelationships> {
-    let namespace = source
-        .namespace
-        .as_deref()
-        .context("Resource missing namespace")?;
-
-    let mut params = ListParams::default().limit(BATCH_LIST_LIMIT);
-
-    if let Some(token) = continue_token {
-        params = params.continue_token(token);
-    }
-
-    let batch = match target_kind {
-        ResourceKind::Pod => {
-            let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
-
-            collect_targets::<_, Pod>(api, params, RelationKind::Contains).await?
-        }
-
-        ResourceKind::ReplicaSet => {
-            let api = Api::<k8s_openapi::api::apps::v1::ReplicaSet>::namespaced(client, namespace);
-
-            collect_targets::<_, ReplicaSet>(api, params, RelationKind::Contains).await?
-        }
-
-        ResourceKind::Deployment => {
-            let api = Api::<k8s_openapi::api::apps::v1::Deployment>::namespaced(client, namespace);
-
-            collect_targets::<_, Deployment>(api, params, RelationKind::Contains).await?
-        }
-
-        ResourceKind::DaemonSet => {
-            let api = Api::<k8s_openapi::api::apps::v1::DaemonSet>::namespaced(client, namespace);
-
-            collect_targets::<_, DaemonSet>(api, params, RelationKind::Contains).await?
-        }
-
-        ResourceKind::StatefulSet => {
-            let api = Api::<k8s_openapi::api::apps::v1::StatefulSet>::namespaced(client, namespace);
-
-            collect_targets::<_, StatefulSet>(api, params, RelationKind::Contains).await?
-        }
-
-        ResourceKind::CronJob => {
-            let api = Api::<k8s_openapi::api::batch::v1::CronJob>::namespaced(client, namespace);
-
-            collect_targets::<_, CronJob>(api, params, RelationKind::Contains).await?
-        }
-
-        _ => anyhow::bail!(
-            "Unsupported namespace relationship target: {:?}",
-            target_kind
-        ),
-    };
-
-    Ok(ResourceRelationships {
-        source_uid: source.uid,
-        relationships: batch,
-    })
 }
 
 pub async fn fetch_resource_ownership(
@@ -1091,124 +878,576 @@ pub async fn fetch_resource_ownership(
     Ok(owner_ref)
 }
 
-// Resolve all direct relationships of a particular ReplicaSet.
+pub async fn collect_targets<K, T>(
+    api: Api<K>,
+    params: ListParams,
+    relation: RelationKind,
+) -> anyhow::Result<Vec<Relationship>>
+where
+    K: kube::Resource<DynamicType = ()> + Clone + std::fmt::Debug + serde::de::DeserializeOwned,
+    T: TryFrom<K> + Into<ResourceRef>,
+    T::Error: Into<anyhow::Error>,
+{
+    let list = api.list(&params).await?;
+
+    let continue_token = list.metadata.continue_;
+
+    let relationships = list
+        .items
+        .into_iter()
+        .map(|obj| {
+            Ok(Relationship {
+                target_uid: obj.uid().context("Uid missing obj")?,
+                kind: relation.clone(),
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+
+    Ok(relationships)
+}
+
+pub async fn collect_owned_targets<K>(
+    api: Api<K>,
+    owner_uid: &str,
+    relation: RelationKind,
+) -> anyhow::Result<Vec<Relationship>>
+where
+    K: kube::Resource<DynamicType = ()> + Clone + std::fmt::Debug + serde::de::DeserializeOwned,
+{
+    let mut params = ListParams::default();
+
+    let list = api.list(&params).await?;
+
+    let relationships = list
+        .items
+        .into_iter()
+        .filter(|obj| {
+            obj.meta()
+                .owner_references
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .any(|owner| owner.uid == owner_uid)
+        })
+        .map(|obj| {
+            Ok(Relationship {
+                target_uid: obj.meta().uid.clone().context("Resource missing UID")?,
+                kind: relation.clone(),
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+
+    Ok(relationships)
+}
+
+pub async fn collect_pod_reference_targets(
+    client: Client,
+    namespace: &str,
+    predicate: impl Fn(&k8s_openapi::api::core::v1::Pod) -> bool,
+) -> anyhow::Result<Vec<Relationship>> {
+    let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
+    let mut targets = Vec::new();
+
+    for pod in api.list(&ListParams::default()).await?.items {
+        if predicate(&pod) {
+            if let Some(uid) = pod.uid() {
+                targets.push(Relationship {
+                    target_uid: uid,
+                    kind: RelationKind::Targets,
+                });
+            }
+        }
+    }
+
+    Ok(targets)
+}
+
+// Pod
+// Resolve all direct relationships of a particular Pod.
+pub async fn fetch_pod_relationships(
+    client: Client,
+    source: ResourceRef,
+) -> anyhow::Result<ResourceRelationships> {
+    let namespace = source
+        .namespace
+        .as_deref()
+        .context("Pod missing namespace")?;
+
+    let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
+
+    let pod = api.get(&source.name).await?;
+
+    let mut relationships = Vec::new();
+
+    if let Some(node_name) = pod.spec.as_ref().and_then(|spec| spec.node_name.as_deref()) {
+        let nodes = Api::<k8s_openapi::api::core::v1::Node>::all(api.into_client());
+
+        let node = nodes.get(node_name).await?;
+
+        relationships.push(Relationship {
+            target_uid: node.uid().context("Uid missing node")?,
+            kind: RelationKind::RunsOn,
+        });
+    }
+
+    for owner in pod.metadata.owner_references.unwrap_or_default() {
+        let kind = match owner.kind.as_str() {
+            "ReplicaSet" => ResourceKind::ReplicaSet,
+            "StatefulSet" => ResourceKind::StatefulSet,
+            "DaemonSet" => ResourceKind::DaemonSet,
+            // "Job" => ResourceKind::Job,
+            _ => continue,
+        };
+
+        relationships.push(Relationship {
+            target_uid: owner.uid,
+            kind: RelationKind::OwnedBy,
+        });
+    }
+
+    Ok(ResourceRelationships {
+        source_uid: source.uid,
+        relationships,
+    })
+}
+
+// Node
+pub async fn fetch_node_relationships(
+    client: Client,
+    source: ResourceRef,
+) -> anyhow::Result<ResourceRelationships> {
+    let api = Api::<k8s_openapi::api::core::v1::Pod>::all(client);
+
+    let mut params = ListParams::default().fields(&format!("spec.nodeName={}", source.name));
+
+    let batch = collect_targets::<_, Pod>(api, params, RelationKind::Hosts).await?;
+
+    Ok(ResourceRelationships {
+        source_uid: source.uid,
+        relationships: batch,
+    })
+}
+
+// Namespace
+pub async fn fetch_namespace_relationships(
+    client: Client,
+    source: ResourceRef,
+    target_kind: ResourceKind,
+) -> anyhow::Result<ResourceRelationships> {
+    let namespace = source.name.as_str();
+    let mut params = ListParams::default();
+
+    let batch = match target_kind {
+        ResourceKind::Pod => {
+            let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
+            collect_targets::<_, Pod>(api, params, RelationKind::Contains).await?
+        }
+
+        ResourceKind::ReplicaSet => {
+            let api = Api::<k8s_openapi::api::apps::v1::ReplicaSet>::namespaced(client, namespace);
+            collect_targets::<_, ReplicaSet>(api, params, RelationKind::Contains).await?
+        }
+
+        ResourceKind::Deployment => {
+            let api = Api::<k8s_openapi::api::apps::v1::Deployment>::namespaced(client, namespace);
+            collect_targets::<_, Deployment>(api, params, RelationKind::Contains).await?
+        }
+
+        ResourceKind::DaemonSet => {
+            let api = Api::<k8s_openapi::api::apps::v1::DaemonSet>::namespaced(client, namespace);
+            collect_targets::<_, DaemonSet>(api, params, RelationKind::Contains).await?
+        }
+
+        ResourceKind::StatefulSet => {
+            let api = Api::<k8s_openapi::api::apps::v1::StatefulSet>::namespaced(client, namespace);
+            collect_targets::<_, StatefulSet>(api, params, RelationKind::Contains).await?
+        }
+
+        ResourceKind::CronJob => {
+            let api = Api::<k8s_openapi::api::batch::v1::CronJob>::namespaced(client, namespace);
+            collect_targets::<_, CronJob>(api, params, RelationKind::Contains).await?
+        }
+
+        _ => anyhow::bail!(
+            "Unsupported namespace relationship target: {:?}",
+            target_kind
+        ),
+    };
+
+    Ok(ResourceRelationships {
+        source_uid: source.uid,
+        relationships: batch,
+    })
+}
+
+// ReplicaSet
+pub async fn fetch_replicaset_relationships(
+    client: Client,
+    namespace: &str,
+    replicaset_name: &str,
+    replicaset_uid: &str,
+) -> anyhow::Result<ResourceRelationships> {
+    let api = Api::<k8s_openapi::api::apps::v1::ReplicaSet>::namespaced(client.clone(), namespace);
+
+    let replicaset = api.get(replicaset_name).await?;
+
+    let mut relationships = replicaset
+        .metadata
+        .owner_references
+        .unwrap_or_default()
+        .into_iter()
+        .map(|owner| Relationship {
+            target_uid: owner.uid,
+            kind: RelationKind::OwnedBy,
+        })
+        .collect::<Vec<_>>();
+
+    let batch = collect_replicaset_targets(client, namespace, replicaset_uid).await?;
+
+    relationships.extend(batch);
+
+    Ok(ResourceRelationships {
+        source_uid: replicaset_uid.to_owned(),
+        relationships,
+    })
+}
+
+// Collect Pods owned by the specified ReplicaSet.
 pub async fn collect_replicaset_targets(
     client: Client,
     namespace: &str,
     replicaset_uid: &str,
-    continue_token: Option<&str>,
-) -> anyhow::Result<ObjectBatch<Relationship>> {
+) -> anyhow::Result<Vec<Relationship>> {
     let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
-    collect_owned_targets(api, replicaset_uid, RelationKind::OwnedBy, continue_token).await
+    collect_owned_targets(api, replicaset_uid, RelationKind::Owns).await
 }
 
-pub async fn fetch_statefulset_relaionships(
+// StatefulSet
+
+pub async fn fetch_statefulset_relationships(
+    client: Client,
+    namespace: &str,
+    statefulset_name: &str,
+    statefulset_uid: &str,
+) -> anyhow::Result<ResourceRelationships> {
+    let api = Api::<k8s_openapi::api::apps::v1::StatefulSet>::namespaced(client.clone(), namespace);
+
+    let replicaset = api.get(statefulset_name).await?;
+
+    let mut relationships = replicaset
+        .metadata
+        .owner_references
+        .unwrap_or_default()
+        .into_iter()
+        .map(|owner| Relationship {
+            target_uid: owner.uid,
+            kind: RelationKind::OwnedBy,
+        })
+        .collect::<Vec<_>>();
+
+    let batch = collect_statefulset_targets(client, namespace, statefulset_uid).await?;
+
+    relationships.extend(batch);
+
+    Ok(ResourceRelationships {
+        source_uid: statefulset_uid.to_owned(),
+        relationships,
+    })
+}
+
+// Collect Pods owned by the specified StatefulSet.
+pub async fn collect_statefulset_targets(
     client: Client,
     namespace: &str,
     statefulset_uid: &str,
-    continue_token: Option<&str>,
-) -> anyhow::Result<ObjectBatch<Relationship>> {
-    let api = Api::<k8s_openapi::api::apps::v1::StatefulSet>::namespaced(client, namespace);
-    collect_owned_targets(api, statefulset_uid, RelationKind::OwnedBy, continue_token).await
+) -> anyhow::Result<Vec<Relationship>> {
+    let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
+    collect_owned_targets(api, statefulset_uid, RelationKind::Owns).await
 }
 
-pub async fn fetch_daemonset_relaionships(
+// DaemonSet
+
+pub async fn fetch_daemonset_relationships(
     client: Client,
-    daemonset: &str,
-) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
-}
-pub async fn fetch_cronjob_relaionships(
-    client: Client,
-    cronjob: &str,
-) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
-}
-pub async fn fetch_network_services_relaionships(
-    client: Client,
-    network_service: &str,
-) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    namespace: &str,
+    daemonset_name: &str,
+    daemonset_uid: &str,
+) -> anyhow::Result<ResourceRelationships> {
+    let api = Api::<k8s_openapi::api::apps::v1::DaemonSet>::namespaced(client.clone(), namespace);
+
+    let replicaset = api.get(daemonset_name).await?;
+
+    let mut relationships = replicaset
+        .metadata
+        .owner_references
+        .unwrap_or_default()
+        .into_iter()
+        .map(|owner| Relationship {
+            target_uid: owner.uid,
+            kind: RelationKind::OwnedBy,
+        })
+        .collect::<Vec<_>>();
+
+    let batch = collect_daemonset_targets(client, namespace, daemonset_uid).await?;
+
+    relationships.extend(batch);
+
+    Ok(ResourceRelationships {
+        source_uid: daemonset_uid.to_owned(),
+        relationships,
+    })
 }
 
-pub async fn fetch_ingress_relaionships(
+// Collect Pods owned by the specified DaemonSet
+pub async fn collect_daemonset_targets(
     client: Client,
-    ingress: &str,
+    daemonset_uid: &str,
+    namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
-}
-pub async fn fetch_network_policy_relaionships(
-    client: Client,
-    network_policy: &str,
-) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
-}
-pub async fn fetch_config_map_relaionships(
-    client: Client,
-    config_map: &str,
-) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
+
+    collect_owned_targets(api, daemonset_uid, RelationKind::Owns).await
 }
 
-pub async fn fetch_secret_relaionships(
+// CronJob
+
+pub async fn fetch_cronjob_relationships(
     client: Client,
-    secret: &str,
+    cronjob_uid: &str,
+    namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    collect_cronjob_targets(client, cronjob_uid, namespace).await
 }
 
-pub async fn fetch_service_account_relaionships(
+pub async fn collect_cronjob_targets(
     client: Client,
-    service_account: &str,
+    cronjob_uid: &str,
+    namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    let api = Api::<k8s_openapi::api::batch::v1::CronJob>::namespaced(client, namespace);
+    collect_owned_targets(api, cronjob_uid, RelationKind::Owns).await
 }
 
-pub async fn fetch_persistent_volume_relaionships(
+// Service
+
+pub async fn fetch_network_services_relationships(
     client: Client,
-    persistent_volume: &str,
+    service_name: &str,
+    namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    collect_network_service_targets(client, service_name, namespace).await
 }
 
-pub async fn fetch_persistent_volume_claim_relaionships(
+pub async fn collect_network_service_targets(
     client: Client,
-    persistent_volume_claim: &str,
+    service_name: &str,
+    namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    let services = Api::<Service>::namespaced(client.clone(), namespace);
+    let service = services.get(service_name).await?;
+
+    let Some(selector) = service.spec.as_ref().and_then(|s| s.selector.as_ref()) else {
+        return Ok(Vec::new());
+    };
+
+    if selector.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let pods = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
+
+    let mut targets = Vec::new();
+
+    for pod in pods.list(&ListParams::default()).await?.items {
+        let labels = pod.metadata.labels.as_ref();
+
+        if selector
+            .iter()
+            .all(|(k, v)| labels.and_then(|l| l.get(k)) == Some(v))
+        {
+            if let Some(uid) = pod.uid() {
+                targets.push(Relationship {
+                    target_uid: uid,
+                    kind: RelationKind::Selects,
+                });
+            }
+        }
+    }
+
+    Ok(targets)
 }
 
-pub async fn fetch_storage_class_relaionships(
+// Ingress
+
+pub async fn fetch_ingress_relationships(
     client: Client,
-    storage_class: &str,
+    ingress_name: &str,
+    namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    collect_ingress_targets(client, ingress_name, namespace).await
 }
 
-pub async fn fetch_role_relaionships(
+pub async fn collect_ingress_targets(
     client: Client,
-    role: &str,
+    ingress_name: &str,
+    namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    let ingress_api =
+        Api::<k8s_openapi::api::networking::v1::Ingress>::namespaced(client.clone(), namespace);
+    let service_api = Api::<Service>::namespaced(client, namespace);
+
+    let ingress = ingress_api.get(ingress_name).await?;
+    let mut names = std::collections::HashSet::new();
+
+    if let Some(spec) = ingress.spec {
+        if let Some(default_backend) = spec.default_backend {
+            if let Some(service) = default_backend.service {
+                names.insert(service.name);
+            }
+        }
+
+        for rule in spec.rules.unwrap_or_default() {
+            if let Some(http) = rule.http {
+                for path in http.paths {
+                    if let Some(service) = path.backend.service {
+                        names.insert(service.name);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut targets = Vec::new();
+
+    for name in names {
+        let Some(service) = service_api.get_opt(&name).await? else {
+            continue;
+        };
+
+        if let Some(uid) = service.uid() {
+            targets.push(Relationship {
+                target_uid: uid,
+                kind: RelationKind::Targets,
+            });
+        }
+    }
+
+    Ok(targets)
 }
 
-pub async fn fetch_role_binding_relaionships(
+// NetworkPolicy
+pub async fn fetch_network_policy_relationships(
     client: Client,
-    role_bindings: &str,
+    policy_name: &str,
+    namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    collect_network_policy_targets(client, policy_name, namespace).await
 }
 
-pub async fn fetch_cluster_role_relaionships(
+pub async fn collect_network_policy_targets(
     client: Client,
-    cluster_role: &str,
+    policy_name: &str,
+    namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    let policies = Api::<k8s_openapi::api::networking::v1::NetworkPolicy>::namespaced(
+        client.clone(),
+        namespace,
+    );
+    let policy = policies.get(policy_name).await?;
+
+    let selector = &policy
+        .spec
+        .as_ref()
+        .ok_or_else(|| anyhow::anyhow!("NetworkPolicy has no spec"))?
+        .pod_selector;
+
+    let Some(selector) = selector else {
+        anyhow::bail!("no label");
+    };
+
+    if selector
+        .match_expressions
+        .as_ref()
+        .is_some_and(|x| !x.is_empty())
+    {
+        anyhow::bail!("match_expressions not implemented");
+    }
+
+    let labels = selector.match_labels.as_ref();
+
+    let pods = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
+    let mut targets = Vec::new();
+
+    for pod in pods.list(&ListParams::default()).await?.items {
+        let matches = labels.is_none_or(|selector_labels| {
+            selector_labels
+                .iter()
+                .all(|(k, v)| pod.metadata.labels.as_ref().and_then(|l| l.get(k)) == Some(v))
+        });
+
+        if matches {
+            if let Some(uid) = pod.uid() {
+                targets.push(Relationship {
+                    target_uid: uid,
+                    kind: RelationKind::Selects,
+                });
+            }
+        }
+    }
+
+    Ok(targets)
 }
 
-pub async fn fetch_cluster_role_binding_relaionships(
+// ServiceAccount
+pub async fn fetch_service_account_relationships(
     client: Client,
-    cluster_role_binding: &str,
+    name: &str,
+    namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    todo!()
+    collect_service_account_targets(client, name, namespace).await
+}
+
+pub async fn collect_service_account_targets(
+    client: Client,
+    name: &str,
+    namespace: &str,
+) -> anyhow::Result<Vec<Relationship>> {
+    collect_pod_reference_targets(client, namespace, |pod| {
+        pod.spec
+            .as_ref()
+            .and_then(|spec| spec.service_account_name.as_deref())
+            .unwrap_or("default")
+            == name
+    })
+    .await
+}
+
+// PersistentVolumeClaim
+pub async fn fetch_persistent_volume_claim_relationships(
+    client: Client,
+    name: &str,
+    namespace: &str,
+) -> anyhow::Result<Vec<Relationship>> {
+    collect_persistent_volume_claim_targets(client, name, namespace).await
+}
+
+pub async fn collect_persistent_volume_claim_targets(
+    client: Client,
+    name: &str,
+    namespace: &str,
+) -> anyhow::Result<Vec<Relationship>> {
+    collect_pod_reference_targets(client, namespace, |pod| {
+        pod.spec
+            .as_ref()
+            .and_then(|spec| spec.volumes.as_ref())
+            .is_some_and(|volumes| {
+                volumes.iter().any(|volume| {
+                    volume
+                        .persistent_volume_claim
+                        .as_ref()
+                        .is_some_and(|pvc| pvc.claim_name == name)
+                })
+            })
+    })
+    .await
 }

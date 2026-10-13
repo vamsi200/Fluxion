@@ -184,6 +184,7 @@ pub enum ResourceUpdate {
 #[derive(Debug, Clone, PartialEq)]
 pub enum DbCommand {
     WriteBatch,
+    WriteRelationships,
     UpdateResource(ResourceUpdate),
     WriteHistory,
     DecompressBatch,
@@ -223,6 +224,7 @@ pub async fn handle_batches(
         if batch.page_idx < MEMORY_BATCH_LIMIT {
             if let Err(_) = gui_tx
                 .send(AppEvent::ObjectLoaded {
+                    batch_id,
                     page_idx: batch.page_idx,
                     batch_len,
                     scope: batch.scope.clone(),
@@ -237,6 +239,9 @@ pub async fn handle_batches(
         match db_command {
             DbCommand::WriteBatch => {
                 write_batch(connection, batch.objects, cluster_id, batch_id, batch_len)?;
+            }
+            DbCommand::WriteRelationships => {
+                todo!()
             }
             DbCommand::UpdateResource(resource) => {
                 todo!()
