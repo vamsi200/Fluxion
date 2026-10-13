@@ -21,6 +21,7 @@ pub const MEMORY_BATCH_LIMIT: i64 = 3;
 pub const ROWS_PER_PAGE: u8 = 25;
 pub const PREVIEW_LIMIT: usize = 10;
 pub const HIGHLIGHT: Duration = Duration::from_secs(3);
+pub const LOG_BATCH_SIZE: usize = 128;
 
 pub static PROJECT_DIRS: LazyLock<ProjectDirs> = LazyLock::new(|| {
     ProjectDirs::from("", "", env!("CARGO_PKG_NAME"))

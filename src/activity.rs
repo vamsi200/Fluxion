@@ -196,7 +196,7 @@ impl AsRef<str> for ActivitySource {
     }
 }
 
-// This is supposed to answer what the hell happened - ActivityTab (normalized from both raw_logs
+// This is supposed to answer what the hell happened - OperationsLog (normalized from both raw_logs
 // and KubernetesEvent)
 #[derive(Debug, Clone)]
 pub struct ActivityEntry {
@@ -257,15 +257,15 @@ pub struct RawLogEntry {
     pub message: String,
 }
 
-pub trait LogParse: Send + Sync {
-    fn parse(&self, message: &str) -> Option<ParsedMessage>;
-}
-
 #[derive(Debug, Clone)]
 pub struct ParsedMessage {
     pub app_timestamp: Option<DateTime<Utc>>,
     pub severity: Option<Severity>,
     pub message: String,
+}
+
+pub trait LogParse: Send + Sync {
+    fn parse(&self, message: &str) -> Option<ParsedMessage>;
 }
 
 pub struct LogfmtParser;
@@ -414,6 +414,7 @@ pub async fn fetch_logs(
     }
 }
 
+// This would be in Operations Log Tab
 //TODO: need to use diff parser types to extract timestamp and message
 pub fn process_logs(
     logs: Vec<RawLog>,

@@ -7,8 +7,8 @@ use std::{
 };
 
 use Fluxion::{
-    CONFIG_PATH, DB_PATH,
-    activity::{ResourceKind, ResourceRef, fetch_all_logs},
+    CONFIG_PATH, DB_PATH, LOG_BATCH_SIZE,
+    activity::{RawLog, ResourceKind, ResourceRef, fetch_all_logs, fetch_logs},
     api_info,
     app::{
         app::{App, BackendHandle, ClusterConfigInfo, ResourceObject},
@@ -67,6 +67,7 @@ async fn spawn_cluster_fetcher(
     let mut cluster: Option<Cluster> = None;
     let mut cluster_id: Option<i64> = None;
     let mut connection = storage.db_pool.get().unwrap();
+    let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<Vec<RawLog>>(1024);
 
     while let Some(command) = rx.recv().await {
         match command {
@@ -261,21 +262,37 @@ async fn spawn_cluster_fetcher(
                         ..Default::default()
                     };
 
-                    if let Ok(logs) = fetch_all_logs::<k8s_openapi::api::core::v1::Pod>(
-                        cluster.client.clone(),
-                        &resource_ref,
-                        &log_params,
-                    )
-                    .await
-                    {
-                        let log_line = LogLine {
-                            time: logs.0.unwrap_or_default().to_string(),
-                            source: resource_ref.kind.label().to_string(),
-                            container: String::new(),
-                            level: LogLevel::Info,
-                            message: logs.1[0].message.clone(),
-                        };
-                        tx.send(AppEvent::LogLine(log_line)).await;
+                    let client = cluster.client.clone();
+                    let resource = resource_ref.clone();
+                    let log_tx = log_tx.clone();
+
+                    tokio::task::spawn(async move {
+                        fetch_logs(client, &resource, &log_tx).await;
+                    });
+
+                    let mut log_lines = Vec::with_capacity(LOG_BATCH_SIZE);
+                    let source = resource_ref.kind.label().to_string();
+
+                    while let Some(logs) = log_rx.recv().await {
+                        for log in logs {
+                            log_lines.push(LogLine {
+                                time: log.timestamp.to_string(),
+                                source: source.clone(),
+                                container: String::new(),
+                                level: LogLevel::Info,
+                                message: log.message,
+                            });
+
+                            if log_lines.len() == LOG_BATCH_SIZE {
+                                tx.send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
+                                    .await;
+                            }
+                        }
+
+                        if !log_lines.is_empty() {
+                            tx.send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
+                                .await;
+                        }
                     }
                 }
             }
@@ -405,36 +422,36 @@ async fn main() -> anyhow::Result<()> {
     // init_dirs()?;
 
     // get_batches(&mut connection);
-    // let tx_clone = tx.clone();
-    // let another_tx_clone = tx_clone.clone();
-    //
-    // let storage_clone = storage.clone();
-    // tokio::task::spawn(async move {
-    //     spawn_cluster_fetcher(tx, bc_rx, producer, search_tx, storage).await;
-    // });
-    //
-    // tokio::task::spawn(async move {
-    //     search_worker(search_rx, storage_clone, another_tx_clone).await;
-    // });
-    //
-    // let backend_handle = BackendHandle {
-    //     commands: bc_tx,
-    //     events: rx,
-    // };
-    //
-    // tokio::task::spawn(async move {
-    //     while let Some(ev) = rrx.recv().await {
-    //         tx_clone.send(AppEvent::WatchEvents(ev)).await.unwrap();
-    //     }
-    // });
-    // let (watch_send, mut watch_recv) = tokio::sync::watch::channel(false);
-    //
-    // tokio::task::spawn(async move {
-    //     watch_pods(Client::try_default().await.unwrap(), rtx, watch_recv).await;
-    // });
-    //
-    // fluxion.state.backend_handle = Some(backend_handle);
-    // fluxion.app().await.unwrap();
+    let tx_clone = tx.clone();
+    let another_tx_clone = tx_clone.clone();
+
+    let storage_clone = storage.clone();
+    tokio::task::spawn(async move {
+        spawn_cluster_fetcher(tx, bc_rx, producer, search_tx, storage).await;
+    });
+
+    tokio::task::spawn(async move {
+        search_worker(search_rx, storage_clone, another_tx_clone).await;
+    });
+
+    let backend_handle = BackendHandle {
+        commands: bc_tx,
+        events: rx,
+    };
+
+    tokio::task::spawn(async move {
+        while let Some(ev) = rrx.recv().await {
+            tx_clone.send(AppEvent::WatchEvents(ev)).await.unwrap();
+        }
+    });
+    let (watch_send, mut watch_recv) = tokio::sync::watch::channel(false);
+
+    tokio::task::spawn(async move {
+        watch_pods(Client::try_default().await.unwrap(), rtx, watch_recv).await;
+    });
+
+    fluxion.state.backend_handle = Some(backend_handle);
+    fluxion.app().await.unwrap();
 
     // let mut term = Term::local("bash")?;
 

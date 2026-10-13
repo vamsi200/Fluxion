@@ -342,7 +342,7 @@ impl App {
 
                 _ => {}
             },
-            AppEvent::LogLine(log) => self.state.log_line = vec![log],
+            AppEvent::LogLine(log) => self.state.log_line.extend(log),
             _ => {}
         }
 

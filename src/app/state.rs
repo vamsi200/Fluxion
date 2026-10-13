@@ -135,7 +135,7 @@ pub enum AppEvent {
     WatchEvents(ResourceEvent),
     ContextInfo(Context),
     NavigateToResource(Arc<ResourceObject>),
-    LogLine(LogLine),
+    LogLine(Vec<LogLine>),
 }
 
 #[derive(Debug, PartialEq)]
