@@ -12,7 +12,7 @@ use Fluxion::{
     api_info,
     app::{
         app::{App, BackendHandle, ClusterConfigInfo, ResourceObject},
-        query::{FluxionStorage, ResourceStore},
+        query::{FluxionStorage, ResourceKey, ResourceStore},
         state::{
             AppEvent::{self},
             BackendCommand, Context, ObjectType, SearchTerm,
@@ -31,7 +31,7 @@ use Fluxion::{
         search::{OwnerRefData, SearchData, Searchable, index_cmds, search_box_data},
         watch::{ResourceEvent, watch_pods},
     },
-    db::resources::{get_stuff, init_db},
+    db::resources::{delete_tables, get_stuff, init_db},
     init_dirs,
     record_cmds::KubectlCommand,
     setup::{
@@ -407,6 +407,8 @@ async fn main() -> anyhow::Result<()> {
 
     let mut storage = FluxionStorage::new(&*DB_PATH)?;
     init_db(storage.db_pool.get()?)?;
+
+    //delete_tables(&mut storage.db_pool.get().unwrap());
 
     let mut fluxion = App::default();
 

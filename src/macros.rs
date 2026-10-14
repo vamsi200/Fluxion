@@ -450,3 +450,21 @@ macro_rules! convert_labels {
         }
     };
 }
+
+#[macro_export]
+macro_rules! collect_objects {
+    ($rows:expr, $kind:expr, $variant:path, $output:path) => {{
+        let mut objects = Vec::new();
+
+        while let Some(row) = $rows.next()? {
+            let blob: Vec<u8> = row.get(0)?;
+
+            match decompress_resource($kind.clone(), &blob)? {
+                $variant(obj) => objects.push(obj),
+                _ => anyhow::bail!("Unexpected resource type"),
+            }
+        }
+
+        $output(Arc::new(objects))
+    }};
+}

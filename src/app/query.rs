@@ -1,8 +1,8 @@
 #![allow(unused)]
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
-    SEARCH_RESULT_LIMIT,
+    ROWS_PER_PAGE, SEARCH_RESULT_LIMIT,
     activity::ResourceKind,
     app::{app::ResourceObject, state::ObjectType},
     build_search_item,
@@ -11,13 +11,14 @@ use crate::{
         search::{OwnerRefData, Searchable, search_box_data},
         watch::ResourceEvent,
     },
+    collect_objects,
     db::resources,
     model::resource::{CronJob, DaemonSet, Deployment, Namespace, Node, Pod, StatefulSet},
     ui::search::{SearchItem, SearchItems},
 };
 
 use kube::Client;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, params, types::Value};
 
 #[derive(Debug, Clone)]
 pub struct HistoryQuery {
@@ -38,7 +39,7 @@ pub struct HistoryQuery {
 //    limit      = 100
 #[derive(Debug, Clone)]
 pub struct ResourceQuery {
-    pub kind: Option<ResourceKind>,
+    pub kind: ResourceKind,
     pub namespace: Option<String>,
     pub name: Option<String>,
     pub filter: ResourceFilter,
@@ -107,10 +108,16 @@ pub trait ResourceStore: Send + Sync {
 
     fn get_batch(
         &self,
-        cluster_id: i64,
-        batch_id: i64,
+        key: ResourceKey,
         query: ResourceQuery,
+        page_size: i64,
     ) -> impl Future<Output = anyhow::Result<Option<ObjectType>>> + Send;
+
+    fn locate(
+        &self,
+        query: ResourceQuery,
+        uid: &str,
+    ) -> impl Future<Output = anyhow::Result<Option<usize>>> + Send;
 
     fn suggestion(&self) -> impl Future<Output = anyhow::Result<Vec<SearchItem>>> + Send;
 }
@@ -195,14 +202,15 @@ impl ResourceStore for FluxionStorage {
 
         tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<SearchItem>> {
             let conn = pool.get()?;
+
             let mut stmt = conn.prepare_cached(
-                "SELECT r.kind, r.data_blob
-                 FROM fts_resources
-                 JOIN resources AS r ON r.rowid = fts_resources.rowid
-                 WHERE fts_resources MATCH ?1
-                   AND r.cluster_id = ?2
-                 ORDER BY fts_resources.rank
-                 LIMIT ?3",
+                "SELECT r.kind, r.uid, r.name, r.namespace
+             FROM fts_resources
+             JOIN resources AS r ON r.rowid = fts_resources.rowid
+             WHERE fts_resources MATCH ?1
+               AND r.cluster_id = ?2
+             ORDER BY fts_resources.rank
+             LIMIT ?3",
             )?;
 
             let mut rows = stmt.query(params![term, cluster_id, SEARCH_RESULT_LIMIT])?;
@@ -210,12 +218,16 @@ impl ResourceStore for FluxionStorage {
 
             while let Some(row) = rows.next()? {
                 let kind: ResourceKind = row.get(0)?;
-                let blob: Vec<u8> = row.get(1)?;
-                let obj = decompress_resource(kind, &blob)?;
+                let uid: String = row.get(1)?;
+                let name: String = row.get(2)?;
+                let namespace: Option<String> = row.get(3)?;
 
-                if let Some(item) = obj.search_item() {
-                    search_items.push(item);
-                }
+                search_items.push(SearchItem {
+                    type_: kind,
+                    uuid: uid,
+                    resource_name: name.clone(),
+                    object_name: namespace.unwrap_or(name),
+                });
             }
 
             Ok(search_items)
@@ -229,11 +241,55 @@ impl ResourceStore for FluxionStorage {
 
     async fn get_batch(
         &self,
-        cluster_id: i64,
-        batch_id: i64,
+        key: ResourceKey,
         query: ResourceQuery,
+        page_idx: i64,
     ) -> anyhow::Result<Option<ObjectType>> {
-        todo!()
+        let pool = self.db_pool.clone();
+        let built = build_resource_query(&key, &query, page_idx, ROWS_PER_PAGE)?;
+
+        let objects = tokio::task::spawn_blocking(move || -> anyhow::Result<ObjectType> {
+            let conn = pool.get()?;
+
+            let mut stmt = conn.prepare_cached(&built.sql)?;
+
+            let mut rows = stmt.query(rusqlite::params_from_iter(built.params.iter()))?;
+
+            let objects = match query.kind {
+                ResourceKind::Pod => collect_objects!(
+                    rows,
+                    ResourceKind::Pod,
+                    ResourceObject::Pod,
+                    ObjectType::Pods
+                ),
+
+                ResourceKind::Node => collect_objects!(
+                    rows,
+                    ResourceKind::Node,
+                    ResourceObject::Node,
+                    ObjectType::Nodes
+                ),
+
+                ResourceKind::Namespace => collect_objects!(
+                    rows,
+                    ResourceKind::Namespace,
+                    ResourceObject::Namespace,
+                    ObjectType::Namespaces
+                ),
+                _ => {
+                    panic!()
+                }
+            };
+
+            Ok(objects)
+        })
+        .await?;
+
+        if let Ok(objects) = objects {
+            Ok(Some(objects))
+        } else {
+            Ok(None)
+        }
     }
 
     async fn suggestion(&self) -> anyhow::Result<Vec<SearchItem>> {
@@ -260,4 +316,91 @@ impl ResourceStore for FluxionStorage {
         })
         .await?
     }
+
+    async fn locate(&self, query: ResourceQuery, uid: &str) -> anyhow::Result<Option<usize>> {
+        todo!()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResourceTableState {
+    pub query: ResourceQuery,
+    pub current_page: usize,
+    pub pages: BTreeMap<usize, ObjectType>,
+    pub selected_uid: Option<String>,
+}
+
+pub struct PreparedResourceQuery {
+    pub sql: String,
+    pub params: Vec<Value>,
+}
+
+fn build_where(key: &ResourceKey, query: &ResourceQuery) -> PreparedResourceQuery {
+    let mut sql = String::from("WHERE resources.cluster_id = ? AND resources.kind = ?");
+
+    let mut params = vec![
+        Value::Integer(key.cluster_id),
+        Value::Text(query.kind.label().to_string()),
+    ];
+
+    // None means all namespaces.
+    if let Some(namespace) = &query.namespace {
+        sql.push_str(" AND resources.namespace = ?");
+        params.push(Value::Text(namespace.clone()));
+    }
+
+    if let Some(search) = query
+        .search_term
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        sql.push_str(
+            " AND resources.rowid IN (
+                SELECT rowid
+                FROM fts_resources
+                WHERE fts_resources MATCH ?
+            )",
+        );
+
+        params.push(Value::from(fts_prefix(search)));
+    }
+
+    PreparedResourceQuery { sql, params }
+}
+
+pub fn build_resource_query(
+    key: &ResourceKey,
+    query: &ResourceQuery,
+    page_idx: i64,
+    page_size: i64,
+) -> anyhow::Result<PreparedResourceQuery> {
+    anyhow::ensure!(
+        page_idx >= 0 && page_size > 0,
+        "Invalid pagination parameters"
+    );
+
+    let offset = page_idx
+        .checked_mul(page_size)
+        .ok_or_else(|| anyhow::anyhow!("Page offset overflow"))?;
+
+    let PreparedResourceQuery {
+        sql: where_clause,
+        mut params,
+    } = build_where(key, query);
+
+    let mut sql = format!("SELECT resources.data_blob FROM resources {where_clause}");
+
+    sql.push_str(match query.sort {
+        ResourceSort::NameAsc => " ORDER BY resources.name ASC, resources.uid ASC",
+        ResourceSort::NameDesc => " ORDER BY resources.name DESC, resources.uid DESC",
+        _ => " ORDER BY resources.name ASC, resources.uid ASC",
+    });
+
+    sql.push_str(" LIMIT ? OFFSET ?");
+
+    params.push(Value::Integer(page_size));
+    params.push(Value::Integer(offset));
+
+    Ok(PreparedResourceQuery { sql, params })
 }

@@ -218,35 +218,36 @@ pub async fn handle_batches(
 
     while let Some(batch) = stream.rx.recv().await {
         let batch = batch?;
-
         let batch_len = batch.objects.len() as i64;
 
+        match db_command {
+            DbCommand::WriteBatch => {
+                write_batch(
+                    connection,
+                    batch.objects.clone(),
+                    cluster_id,
+                    batch_id,
+                    batch_len,
+                )?;
+            }
+
+            DbCommand::WriteRelationships => {}
+
+            DbCommand::UpdateResource(_) => {}
+
+            _ => {}
+        }
+
         if batch.page_idx < MEMORY_BATCH_LIMIT {
-            if let Err(_) = gui_tx
+            gui_tx
                 .send(AppEvent::ObjectLoaded {
                     batch_id,
                     page_idx: batch.page_idx,
                     batch_len,
-                    scope: batch.scope.clone(),
-                    object: batch.objects.clone(),
+                    scope: batch.scope,
+                    object: batch.objects,
                 })
-                .await
-            {
-                log::info!("FAILED to send!");
-            }
-        }
-
-        match db_command {
-            DbCommand::WriteBatch => {
-                write_batch(connection, batch.objects, cluster_id, batch_id, batch_len)?;
-            }
-            DbCommand::WriteRelationships => {
-                todo!()
-            }
-            DbCommand::UpdateResource(resource) => {
-                todo!()
-            }
-            _ => {}
+                .await?;
         }
 
         batch_id += 1;

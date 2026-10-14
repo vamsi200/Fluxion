@@ -16,9 +16,9 @@ pub mod setup;
 pub mod ui;
 
 pub const BATCH_LIST_LIMIT: u32 = 5;
-pub const SEARCH_RESULT_LIMIT: i64 = 10;
+pub const SEARCH_RESULT_LIMIT: i64 = 2;
 pub const MEMORY_BATCH_LIMIT: i64 = 3;
-pub const ROWS_PER_PAGE: u8 = 25;
+pub const ROWS_PER_PAGE: i64 = 25;
 pub const PREVIEW_LIMIT: usize = 10;
 pub const HIGHLIGHT: Duration = Duration::from_secs(3);
 pub const LOG_BATCH_SIZE: usize = 128;
