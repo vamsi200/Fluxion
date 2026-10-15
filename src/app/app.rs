@@ -10,6 +10,7 @@ use crate::{
             SetupPhase::{self, Ready, ResourcesLoaded},
             SetupState,
         },
+        terminal::Term,
     },
     cluster::{
         search::{SearchData, SearchIndex, Searchable},
@@ -33,17 +34,19 @@ use crate::{
         nodes::{node_overview, nodes_collection},
         pods::pods_view,
         search::{CommandPalette, PaletteAction, SearchItem, SearchItems},
+        terminal::{TerminalSession, TerminalType, terminal_view},
         themes::FluxionTheme,
         *,
     },
 };
+use anyhow::Context;
 use egui::{Margin, Stroke, ThemePreference};
 use log::info;
 use rayon::iter::IntoParallelRefIterator;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 use tokio::sync::{
     Notify,
@@ -408,8 +411,22 @@ impl App {
         let mut pending_logs: Option<ResourceRef> = None;
         let mut inspector_tab = InspectorTab::Overview;
         let mut obj = InspectorObject::default();
+        let mut terminal = Term::local("zsh").context("terminal creation").unwrap();
+        let mut limit = Duration::from_millis(50);
+
+        let mut terminal_session = TerminalSession {
+            id: String::new(),
+            command: String::new(),
+            terminal_type: TerminalType::Local,
+            term: terminal,
+            connected: true,
+            focus_pending: true,
+            size: (0, 0),
+        };
 
         eframe::run_ui_native("App", options, move |mut ctx, _frame| {
+            terminal_session.pump();
+
             while let Ok(msg) = self
                 .state
                 .backend_handle
@@ -421,244 +438,246 @@ impl App {
                 self.handle_event(msg);
             }
 
-            match self.state.setup_view {
-                SetupView::Boot => {
-                    boot_app.update(ctx, &mut self.state, &theme);
-                }
-                SetupView::ConfigSource => {
-                    config_source_app.update(ctx, &mut self.state, &theme);
-                }
-                SetupView::ContextSelection => {
-                    context_selection_app.update(ctx, &mut self.state, &theme);
-                }
-                SetupView::Main => {
-                    inspector_panel(
-                        ctx,
-                        &ov_theme,
-                        &mut true,
-                        &mut inspector_tab,
-                        Some(&obj),
-                        false,
-                    );
+            let command = terminal_view(ctx, &ov_theme, &mut terminal_session);
 
-                    let actions = top_bar(
-                        ctx,
-                        &OvTheme::default(),
-                        &mut self.selected_context,
-                        &self.contexts,
-                        false,
-                    );
-
-                    logs_panel(
-                        &mut ctx,
-                        &ov_theme,
-                        &mut self.state.log_pane,
-                        &self.state.log_line,
-                        &[],
-                        &vec![String::from("test"), String::from("test1")],
-                    );
-
-                    let palette_action = cmd_pallete.show(
-                        &ctx,
-                        &ov_theme,
-                        self.search_items.as_slice(),
-                        actions.palette,
-                    );
-
-                    if palette_action.is_some() {
-                        match palette_action.unwrap() {
-                            PaletteAction::Search(s_term) => {
-                                self.state
-                                    .backend_handle
-                                    .as_ref()
-                                    .unwrap()
-                                    .commands
-                                    .try_send(BackendCommand::Search(SearchTerm {
-                                        cluster_id: self.context_id,
-                                        term: s_term,
-                                    }));
-                            }
-                            PaletteAction::Selected(uid) => {
-                                self.state
-                                    .backend_handle
-                                    .as_ref()
-                                    .unwrap()
-                                    .commands
-                                    .try_send(BackendCommand::SearchDaThing(ResourceKey {
-                                        cluster_id: self.context_id,
-                                        uid: uid.to_string(),
-                                    }));
-                            }
-                        }
-                    }
-
-                    egui::Panel::left("nav")
-                        .exact_size(196.0)
-                        .resizable(false)
-                        .frame(
-                            egui::Frame::NONE
-                                .fill(ov_theme.card_bg)
-                                .inner_margin(Margin::symmetric(0, 8)),
-                        )
-                        .show(ctx, |ui| {
-                            let r = ui.max_rect();
-                            ui.painter().vline(
-                                r.right(),
-                                r.y_range(),
-                                Stroke::new(1.0, ov_theme.card_border),
-                            );
-
-                            sidebar(ui, &ov_theme, &mut self.state, &mut self.open);
-                        });
-
-                    let central_panel = egui::containers::panel::CentralPanel::default()
-                        .frame(egui::Frame::NONE.fill(colors::BG));
-
-                    if let Some(ref resource) = pending_logs {
-                        let ns = self
-                            .state
-                            .view_state
-                            .selected_namespace
-                            .clone()
-                            .unwrap_or_default();
-
-                        self.state.log_pane.open_session(
-                            format!("logs: {}", resource.uid),
-                            "logs",
-                            resource.name.clone(),
-                            format!(
-                                "kubectl --context {} -n {} logs pod/{} --all-containers=true",
-                                self.selected_context, ns, resource.name
-                            ), // making up random bs
-                        );
-
-                        let _ = self
-                            .state
-                            .backend_handle
-                            .as_ref()
-                            .unwrap()
-                            .commands
-                            .try_send(BackendCommand::FetchLogs(resource.clone()));
-
-                        ctx.request_repaint();
-                    }
-
-                    match self.state.view_state.view {
-                        View::Nodes => {
-                            central_panel.show(ctx, |ui| {
-                                match self.state.view_state.selected_node.as_deref() {
-                                    Some(node_name) => {
-                                        if let Some(node) = self
-                                            .state
-                                            .data
-                                            .node_data
-                                            .iter()
-                                            .find(|n| n.name == node_name)
-                                        {
-                                            node_overview(
-                                                ui,
-                                                node,
-                                                &OvTheme::default(),
-                                                &mut self.state.view_state.selected_node,
-                                            );
-                                        }
-                                    }
-
-                                    None => {
-                                        nodes_collection(
-                                            ui,
-                                            &mut self.state.view_state.selected_node,
-                                            self.state.data.node_data.as_ref(),
-                                        );
-                                    }
-                                }
-                            });
-                        }
-
-                        View::Namespaces => {
-                            central_panel.show(ctx, |ui| {
-                                let Some(namespace_name) =
-                                    self.state.view_state.selected_namespace.as_deref()
-                                else {
-                                    return;
-                                };
-
-                                let Some(namespace) = self
-                                    .state
-                                    .data
-                                    .namespace_data
-                                    .as_ref()
-                                    .iter()
-                                    .find(|n| n.name == namespace_name)
-                                else {
-                                    return;
-                                };
-
-                                if let Some(resources) =
-                                    self.state.data.namespace_resources.get(namespace_name)
-                                {
-                                    if let Ok((meta, nsp)) = make_namespace_data(resources) {
-                                        {
-                                            namespace_view(
-                                                ui,
-                                                namespace,
-                                                "",
-                                                &meta,
-                                                &nsp,
-                                                &mut ns_filter,
-                                                &OvTheme::default(),
-                                            );
-                                        }
-                                    }
-                                }
-                            });
-                        }
-
-                        View::Pods => {
-                            central_panel.show(ctx, |mut ui| {
-                                let actions = pods_view(
-                                    ui,
-                                    &ov_theme,
-                                    self.state
-                                        .view_state
-                                        .selected_namespace
-                                        .as_deref()
-                                        .unwrap_or_default(),
-                                    self.selected_context.as_ref(),
-                                    &NamespaceMetadata::default(),
-                                    &mut ns_filter,
-                                    self.selected_resource.as_deref(),
-                                    self.pods(self.state.view_state.selected_namespace.as_deref()),
-                                );
-
-                                pending_logs = actions.logs;
-                                if actions.deselect {
-                                    self.selected_resource = None;
-                                } else if let Some(uid) = actions.select {
-                                    self.selected_resource = Some(uid);
-                                }
-                            });
-                        }
-
-                        View::Deployments => {
-                            central_panel.show(ctx, |ui| {
-                                deployments_view(
-                                    ui,
-                                    &ov_theme,
-                                    "All",
-                                    "",
-                                    &NamespaceMetadata::default(),
-                                    &self.state.data.deployment_data,
-                                    &mut ns_filter,
-                                    None,
-                                );
-                            });
-                        }
-                        _ => {}
-                    }
-                }
-                _ => ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-            }
+            // match self.state.setup_view {
+            //     SetupView::Boot => {
+            //         boot_app.update(ctx, &mut self.state, &theme);
+            //     }
+            //     SetupView::ConfigSource => {
+            //         config_source_app.update(ctx, &mut self.state, &theme);
+            //     }
+            //     SetupView::ContextSelection => {
+            //         context_selection_app.update(ctx, &mut self.state, &theme);
+            //     }
+            //     SetupView::Main => {
+            //         inspector_panel(
+            //             ctx,
+            //             &ov_theme,
+            //             &mut true,
+            //             &mut inspector_tab,
+            //             Some(&obj),
+            //             false,
+            //         );
+            //
+            //         let actions = top_bar(
+            //             ctx,
+            //             &OvTheme::default(),
+            //             &mut self.selected_context,
+            //             &self.contexts,
+            //             false,
+            //         );
+            //
+            //         logs_panel(
+            //             &mut ctx,
+            //             &ov_theme,
+            //             &mut self.state.log_pane,
+            //             &self.state.log_line,
+            //             &[],
+            //             &vec![String::from("test"), String::from("test1")],
+            //         );
+            //
+            //         let palette_action = cmd_pallete.show(
+            //             &ctx,
+            //             &ov_theme,
+            //             self.search_items.as_slice(),
+            //             actions.palette,
+            //         );
+            //
+            //         if palette_action.is_some() {
+            //             match palette_action.unwrap() {
+            //                 PaletteAction::Search(s_term) => {
+            //                     self.state
+            //                         .backend_handle
+            //                         .as_ref()
+            //                         .unwrap()
+            //                         .commands
+            //                         .try_send(BackendCommand::Search(SearchTerm {
+            //                             cluster_id: self.context_id,
+            //                             term: s_term,
+            //                         }));
+            //                 }
+            //                 PaletteAction::Selected(uid) => {
+            //                     self.state
+            //                         .backend_handle
+            //                         .as_ref()
+            //                         .unwrap()
+            //                         .commands
+            //                         .try_send(BackendCommand::SearchDaThing(ResourceKey {
+            //                             cluster_id: self.context_id,
+            //                             uid: uid.to_string(),
+            //                         }));
+            //                 }
+            //             }
+            //         }
+            //
+            //         egui::Panel::left("nav")
+            //             .exact_size(196.0)
+            //             .resizable(false)
+            //             .frame(
+            //                 egui::Frame::NONE
+            //                     .fill(ov_theme.card_bg)
+            //                     .inner_margin(Margin::symmetric(0, 8)),
+            //             )
+            //             .show(ctx, |ui| {
+            //                 let r = ui.max_rect();
+            //                 ui.painter().vline(
+            //                     r.right(),
+            //                     r.y_range(),
+            //                     Stroke::new(1.0, ov_theme.card_border),
+            //                 );
+            //
+            //                 sidebar(ui, &ov_theme, &mut self.state, &mut self.open);
+            //             });
+            //
+            //         let central_panel = egui::containers::panel::CentralPanel::default()
+            //             .frame(egui::Frame::NONE.fill(colors::BG));
+            //
+            //         if let Some(ref resource) = pending_logs {
+            //             let ns = self
+            //                 .state
+            //                 .view_state
+            //                 .selected_namespace
+            //                 .clone()
+            //                 .unwrap_or_default();
+            //
+            //             self.state.log_pane.open_session(
+            //                 format!("logs: {}", resource.uid),
+            //                 "logs",
+            //                 resource.name.clone(),
+            //                 format!(
+            //                     "kubectl --context {} -n {} logs pod/{} --all-containers=true",
+            //                     self.selected_context, ns, resource.name
+            //                 ), // making up random bs
+            //             );
+            //
+            //             let _ = self
+            //                 .state
+            //                 .backend_handle
+            //                 .as_ref()
+            //                 .unwrap()
+            //                 .commands
+            //                 .try_send(BackendCommand::FetchLogs(resource.clone()));
+            //
+            //             ctx.request_repaint();
+            //         }
+            //
+            //         match self.state.view_state.view {
+            //             View::Nodes => {
+            //                 central_panel.show(ctx, |ui| {
+            //                     match self.state.view_state.selected_node.as_deref() {
+            //                         Some(node_name) => {
+            //                             if let Some(node) = self
+            //                                 .state
+            //                                 .data
+            //                                 .node_data
+            //                                 .iter()
+            //                                 .find(|n| n.name == node_name)
+            //                             {
+            //                                 node_overview(
+            //                                     ui,
+            //                                     node,
+            //                                     &OvTheme::default(),
+            //                                     &mut self.state.view_state.selected_node,
+            //                                 );
+            //                             }
+            //                         }
+            //
+            //                         None => {
+            //                             nodes_collection(
+            //                                 ui,
+            //                                 &mut self.state.view_state.selected_node,
+            //                                 self.state.data.node_data.as_ref(),
+            //                             );
+            //                         }
+            //                     }
+            //                 });
+            //             }
+            //
+            //             View::Namespaces => {
+            //                 central_panel.show(ctx, |ui| {
+            //                     let Some(namespace_name) =
+            //                         self.state.view_state.selected_namespace.as_deref()
+            //                     else {
+            //                         return;
+            //                     };
+            //
+            //                     let Some(namespace) = self
+            //                         .state
+            //                         .data
+            //                         .namespace_data
+            //                         .as_ref()
+            //                         .iter()
+            //                         .find(|n| n.name == namespace_name)
+            //                     else {
+            //                         return;
+            //                     };
+            //
+            //                     if let Some(resources) =
+            //                         self.state.data.namespace_resources.get(namespace_name)
+            //                     {
+            //                         if let Ok((meta, nsp)) = make_namespace_data(resources) {
+            //                             {
+            //                                 namespace_view(
+            //                                     ui,
+            //                                     namespace,
+            //                                     "",
+            //                                     &meta,
+            //                                     &nsp,
+            //                                     &mut ns_filter,
+            //                                     &OvTheme::default(),
+            //                                 );
+            //                             }
+            //                         }
+            //                     }
+            //                 });
+            //             }
+            //
+            //             View::Pods => {
+            //                 central_panel.show(ctx, |mut ui| {
+            //                     let actions = pods_view(
+            //                         ui,
+            //                         &ov_theme,
+            //                         self.state
+            //                             .view_state
+            //                             .selected_namespace
+            //                             .as_deref()
+            //                             .unwrap_or_default(),
+            //                         self.selected_context.as_ref(),
+            //                         &NamespaceMetadata::default(),
+            //                         &mut ns_filter,
+            //                         self.selected_resource.as_deref(),
+            //                         self.pods(self.state.view_state.selected_namespace.as_deref()),
+            //                     );
+            //
+            //                     pending_logs = actions.logs;
+            //                     if actions.deselect {
+            //                         self.selected_resource = None;
+            //                     } else if let Some(uid) = actions.select {
+            //                         self.selected_resource = Some(uid);
+            //                     }
+            //                 });
+            //             }
+            //
+            //             View::Deployments => {
+            //                 central_panel.show(ctx, |ui| {
+            //                     deployments_view(
+            //                         ui,
+            //                         &ov_theme,
+            //                         "All",
+            //                         "",
+            //                         &NamespaceMetadata::default(),
+            //                         &self.state.data.deployment_data,
+            //                         &mut ns_filter,
+            //                         None,
+            //                     );
+            //                 });
+            //             }
+            //             _ => {}
+            //         }
+            //     }
+            //     _ => ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            // }
 
             ctx.request_repaint();
         })

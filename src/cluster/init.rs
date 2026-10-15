@@ -222,13 +222,7 @@ pub async fn handle_batches(
 
         match db_command {
             DbCommand::WriteBatch => {
-                write_batch(
-                    connection,
-                    batch.objects.clone(),
-                    cluster_id,
-                    batch_id,
-                    batch_len,
-                )?;
+                write_batch(connection, batch.objects.clone(), cluster_id)?;
             }
 
             DbCommand::WriteRelationships => {}
@@ -260,212 +254,219 @@ pub fn write_batch(
     connection: &mut Connection,
     objects: ObjectType,
     cluster_id: i64,
-    batch_id: i64,
-    batch_len: i64,
 ) -> anyhow::Result<()> {
     let tx = connection.transaction()?;
+
     let mut stmt = tx.prepare_cached(
-        " INSERT INTO resources (
-                    cluster_id,
-                    uid,
-                    group_name,
-                    version,
-                    resource_version,
-                    kind,
-                    namespace,
-                    name,
-                    created_at,
-                    updated_at,
-                    labels_json,
-                    last_batch_id,
-                    data_blob,
-                    search_text
-                )
-                VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7,
-                    ?8, ?9, ?9, ?10, ?11, ?12, ?13
-                )
-                ON CONFLICT(cluster_id, uid) DO UPDATE SET
-                    resource_version = excluded.resource_version,
-                    namespace        = excluded.namespace,
-                    name             = excluded.name,
-                    updated_at       = excluded.updated_at,
-                    labels_json      = excluded.labels_json,
-                    last_batch_id    = excluded.last_batch_id,
-                    data_blob        = excluded.data_blob,
-                    search_text      = excluded.search_text
-           ",
+        "INSERT INTO resources (
+            cluster_id,
+            uid,
+            group_name,
+            version,
+            resource_version,
+            kind,
+            namespace,
+            name,
+            created_at,
+            updated_at,
+            labels_json,
+            data_blob,
+            search_text
+        )
+        VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7,
+            ?8, ?9, ?9, ?10, ?11, ?12
+        )
+        ON CONFLICT(cluster_id, uid) DO UPDATE SET
+            group_name       = excluded.group_name,
+            version          = excluded.version,
+            resource_version = excluded.resource_version,
+            kind             = excluded.kind,
+            namespace        = excluded.namespace,
+            name             = excluded.name,
+            updated_at       = excluded.updated_at,
+            labels_json      = excluded.labels_json,
+            data_blob        = excluded.data_blob,
+            search_text      = excluded.search_text",
     )?;
 
-    let (group_name, version) = api_info!(k8s_openapi::api::core::v1::Pod);
     let now = chrono::Utc::now().timestamp();
 
     match objects {
         ObjectType::Pods(pods) => {
-            for pod in pods.as_slice() {
-                let search_text = pod.search_data();
+            let (group_name, version) = api_info!(k8s_openapi::api::core::v1::Pod);
 
-                let compressed_obj = compress_object(&pod)?;
+            for pod in pods.as_slice() {
+                let search_data = pod.search_data();
+                let compressed_obj = compress_object(pod)?;
+
                 stmt.execute(params![
                     cluster_id,
                     &pod.uid,
                     &group_name,
                     &version,
                     &pod.resource_version,
-                    search_text.resource.kind,
+                    search_data.resource.kind,
                     &pod.namespace,
                     &pod.name,
                     now,
-                    pod.labels,
-                    batch_id,
+                    &pod.labels,
                     compressed_obj,
-                    search_text,
+                    search_data.terms.join(" "),
                 ])?;
             }
         }
+
         ObjectType::Nodes(nodes) => {
+            let (group_name, version) = api_info!(k8s_openapi::api::core::v1::Node);
+
             for node in nodes.as_slice() {
-                let search_text = node.search_data();
-                let compressed_obj = compress_object(&node)?;
+                let search_data = node.search_data();
+                let compressed_obj = compress_object(node)?;
+
                 stmt.execute(params![
                     cluster_id,
                     &node.uid,
                     &group_name,
                     &version,
                     &node.resource_version,
-                    search_text.resource.kind,
-                    "",
+                    search_data.resource.kind,
+                    None::<&str>,
                     &node.name,
                     now,
-                    node.labels,
-                    batch_id,
+                    &node.labels,
                     compressed_obj,
-                    search_text,
+                    search_data.terms.join(" "),
                 ])?;
             }
         }
 
-        ObjectType::Namespaces(ns) => {
-            for ns in ns.as_slice() {
-                let search_text = ns.search_data();
-                let compressed_obj = compress_object(&ns)?;
+        ObjectType::Namespaces(namespaces) => {
+            let (group_name, version) = api_info!(k8s_openapi::api::core::v1::Namespace);
+
+            for ns in namespaces.as_slice() {
+                let search_data = ns.search_data();
+                let compressed_obj = compress_object(ns)?;
+
                 stmt.execute(params![
                     cluster_id,
                     &ns.uid,
                     &group_name,
                     &version,
                     &ns.resource_version,
-                    search_text.resource.kind,
-                    "",
+                    search_data.resource.kind,
+                    None::<&str>,
                     &ns.name,
                     now,
-                    ns.labels,
-                    batch_id,
+                    &ns.labels,
                     compressed_obj,
-                    search_text,
+                    search_data.terms.join(" "),
                 ])?;
             }
         }
 
-        ObjectType::Deployments(dps) => {
+        ObjectType::Deployments(deployments) => {
+            let (group_name, version) = api_info!(k8s_openapi::api::apps::v1::Deployment);
             log::info!("inserting deployments..");
-            for dp in dps.as_slice() {
-                let search_text = dp.search_data();
-                let compressed_obj = compress_object(&dp)?;
+
+            for dp in deployments.as_slice() {
+                let search_data = dp.search_data();
+                let compressed_obj = compress_object(dp)?;
+
                 stmt.execute(params![
                     cluster_id,
                     &dp.uid,
                     &group_name,
                     &version,
                     &dp.resource_version,
-                    search_text.resource.kind,
-                    dp.namespace,
+                    search_data.resource.kind,
+                    &dp.namespace,
                     &dp.name,
                     now,
-                    dp.labels,
-                    batch_id,
+                    &dp.labels,
                     compressed_obj,
-                    search_text,
+                    search_data.terms.join(" "),
                 ])?;
             }
         }
 
-        ObjectType::DaemonSets(ds) => {
+        ObjectType::DaemonSets(daemonsets) => {
+            let (group_name, version) = api_info!(k8s_openapi::api::apps::v1::DaemonSet);
             log::info!("inserting daemonsets..");
-            for ds in ds.as_slice() {
-                let search_text = ds.search_data();
-                let compressed_obj = compress_object(&ds)?;
+
+            for ds in daemonsets.as_slice() {
+                let search_data = ds.search_data();
+                let compressed_obj = compress_object(ds)?;
+
                 stmt.execute(params![
                     cluster_id,
                     &ds.uid,
                     &group_name,
                     &version,
                     &ds.resource_version,
-                    search_text.resource.kind,
-                    ds.namespace,
+                    search_data.resource.kind,
+                    &ds.namespace,
                     &ds.name,
                     now,
-                    ds.labels,
-                    batch_id,
+                    &ds.labels,
                     compressed_obj,
-                    search_text,
+                    search_data.terms.join(" "),
                 ])?;
             }
         }
 
-        ObjectType::StatefulSets(sfs) => {
+        ObjectType::StatefulSets(statefulsets) => {
+            let (group_name, version) = api_info!(k8s_openapi::api::apps::v1::StatefulSet);
             log::info!("inserting statefulsets..");
-            for sf in sfs.as_slice() {
-                let search_text = sf.search_data();
-                let compressed_obj = compress_object(&sf)?;
+
+            for sf in statefulsets.as_slice() {
+                let search_data = sf.search_data();
+                let compressed_obj = compress_object(sf)?;
+
                 stmt.execute(params![
                     cluster_id,
                     &sf.uid,
                     &group_name,
                     &version,
                     &sf.resource_version,
-                    search_text.resource.kind,
-                    sf.namespace,
+                    search_data.resource.kind,
+                    &sf.namespace,
                     &sf.name,
                     now,
-                    sf.labels,
-                    batch_id,
+                    &sf.labels,
                     compressed_obj,
-                    search_text,
+                    search_data.terms.join(" "),
                 ])?;
             }
         }
 
-        ObjectType::CronJobs(cj) => {
+        ObjectType::CronJobs(cronjobs) => {
+            let (group_name, version) = api_info!(k8s_openapi::api::batch::v1::CronJob);
             log::info!("inserting cronjobs..");
-            for cj in cj.as_slice() {
-                let search_text = cj.search_data();
-                let compressed_obj = compress_object(&cj)?;
+
+            for cj in cronjobs.as_slice() {
+                let search_data = cj.search_data();
+                let compressed_obj = compress_object(cj)?;
+
                 stmt.execute(params![
                     cluster_id,
                     &cj.uid,
                     &group_name,
                     &version,
                     &cj.resource_version,
-                    search_text.resource.kind,
-                    cj.namespace,
+                    search_data.resource.kind,
+                    &cj.namespace,
                     &cj.name,
                     now,
-                    cj.labels,
-                    batch_id,
+                    &cj.labels,
                     compressed_obj,
-                    search_text,
+                    search_data.terms.join(" "),
                 ])?;
             }
         }
+
         _ => {}
     }
-
-    let now = chrono::Utc::now().timestamp();
-    tx.execute(
-        "UPDATE ingestion_batches SET completed_at = ?1, item_count = ?2 WHERE batch_id = ?3",
-        params![now, batch_len, batch_id],
-    )?;
 
     drop(stmt);
     tx.commit()?;

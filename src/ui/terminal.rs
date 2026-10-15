@@ -1,290 +1,310 @@
-use std::{
-    io::{self, Read, Write},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+use crate::app::terminal::Term;
+use crate::ui::OvTheme;
+use egui::{
+    Color32, Event, EventFilter, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2,
 };
+use egui::{Frame, Key, Modifiers, ScrollArea, TextEdit};
+use termwiz::color::ColorAttribute;
+use wezterm_term::{KeyCode, KeyModifiers, Terminal, TerminalSize};
 
-use anyhow::Context;
-use egui::Color32;
-use k8s_openapi::api::core::v1::Pod;
-use kube::{
-    Api, Client,
-    api::{AttachParams, AttachedProcess},
-};
-use portable_pty::CommandBuilder;
-use termwiz::escape::{Action, parser::Parser};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::mpsc,
-    task::JoinHandle,
-};
-use wezterm_term::{Terminal, TerminalConfiguration, TerminalSize, color::ColorPalette};
-
-static NEXT_TERMINAL_ID: AtomicU64 = AtomicU64::new(1);
-
-pub struct LocalSession {
-    pub pair: portable_pty::PtyPair,
-    pub child: Box<dyn portable_pty::Child + Send + Sync>,
+pub enum TerminalType {
+    Local,
+    Pod,
 }
 
-impl Drop for LocalSession {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-    }
+pub struct TermLine {
+    pub terminal_type: TerminalType,
+    pub line: Vec<String>,
 }
 
-pub struct PodSession {
-    pub process: AttachedProcess,
-    pub input_task: JoinHandle<anyhow::Result<()>>,
-    pub output_task: JoinHandle<anyhow::Result<()>>,
+pub struct TerminalSession {
+    pub id: String,
+    pub command: String,
+    pub terminal_type: TerminalType,
+    pub term: Term,
+    pub connected: bool,
+    pub focus_pending: bool,
+    pub size: (usize, usize),
 }
 
-impl Drop for PodSession {
-    fn drop(&mut self) {
-        self.input_task.abort();
-        self.output_task.abort();
-        self.process.abort();
-    }
-}
-
-pub enum Session {
-    Local(LocalSession),
-    Pod(PodSession),
-}
-
-pub struct Term {
-    pub terminal: Terminal,
-    pub reader: mpsc::Receiver<Vec<Action>>,
-    pub size: TerminalSize,
-    pub session: Session,
-    id: egui::Id,
-}
-
-impl Drop for Term {
-    fn drop(&mut self) {
-        self.reader.close();
-    }
-}
-
-#[derive(Debug, Default, PartialEq)]
-pub struct Config {
-    bg: Color32,
-    fg: Color32,
-}
-
-impl Config {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            bg: Color32::BLACK,
-            fg: Color32::GREEN,
-        })
-    }
-}
-
-impl TerminalConfiguration for Config {
-    fn color_palette(&self) -> ColorPalette {
-        ColorPalette::default()
-    }
-}
-
-struct TerminalWriter {
-    tx: mpsc::UnboundedSender<Vec<u8>>,
-}
-
-impl Write for TerminalWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
+impl TerminalSession {
+    pub fn new(id: String, terminal_type: TerminalType, command: String, term: Term) -> Self {
+        Self {
+            id,
+            command,
+            terminal_type,
+            term,
+            connected: false,
+            focus_pending: true,
+            size: (0, 0),
         }
-
-        self.tx
-            .send(buf.to_vec())
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "pod shell input closed"))?;
-
-        Ok(buf.len())
     }
 
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
+    pub fn pump(&mut self) -> bool {
+        let mut got = false;
+        for _ in 0..512 {
+            match self.term.reader.try_recv() {
+                Ok(actions) => {
+                    self.term.terminal.perform_actions(actions);
+                    got = true;
+                }
+                Err(_) => break,
+            }
+        }
+        if got {
+            self.connected = true;
+        }
+        got
     }
 }
 
-impl Term {
-    fn next_id() -> egui::Id {
-        egui::Id::new((
-            "fluxion-terminal",
-            NEXT_TERMINAL_ID.fetch_add(1, Ordering::Relaxed),
-        ))
-    }
+fn map_key(k: egui::Key) -> Option<KeyCode> {
+    use egui::Key::*;
+    Some(match k {
+        Enter => KeyCode::Enter,
+        Backspace => KeyCode::Backspace,
+        Tab => KeyCode::Tab,
+        Escape => KeyCode::Escape,
+        ArrowUp => KeyCode::UpArrow,
+        ArrowDown => KeyCode::DownArrow,
+        ArrowLeft => KeyCode::LeftArrow,
+        ArrowRight => KeyCode::RightArrow,
+        Home => KeyCode::Home,
+        End => KeyCode::End,
+        PageUp => KeyCode::PageUp,
+        PageDown => KeyCode::PageDown,
+        Delete => KeyCode::Delete,
+        _ => return None,
+    })
+}
 
-    pub fn local(command: &str) -> anyhow::Result<Self> {
-        let command = CommandBuilder::new(command);
-        let pty_system = portable_pty::native_pty_system();
+fn forward_input(ui: &egui::Ui, term: &mut wezterm_term::Terminal) {
+    let events = ui.input(|i| i.events.clone());
+    for ev in events {
+        match ev {
+            Event::Text(s) => {
+                for ch in s.chars().filter(|c| !c.is_control()) {
+                    let _ = term.key_down(KeyCode::Char(ch), KeyModifiers::NONE);
+                }
+            }
+            Event::Paste(s) => {
+                let _ = term.send_paste(&s);
+            }
+            Event::Copy => {
+                let _ = term.key_down(KeyCode::Char('c'), KeyModifiers::CTRL);
+            }
+            Event::Cut => {
+                let _ = term.key_down(KeyCode::Char('x'), KeyModifiers::CTRL);
+            }
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => {
+                let mut m = KeyModifiers::NONE;
+                if modifiers.ctrl {
+                    m |= KeyModifiers::CTRL;
+                }
+                if modifiers.alt {
+                    m |= KeyModifiers::ALT;
+                }
+                if modifiers.shift {
+                    m |= KeyModifiers::SHIFT;
+                }
 
-        let pair = pty_system.openpty(portable_pty::PtySize::default())?;
-
-        let reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
-        let child = pair.slave.spawn_command(command)?;
-
-        let session = LocalSession { pair, child };
-
-        let terminal = Terminal::new(
-            TerminalSize::default(),
-            Config::new(),
-            "Fluxion",
-            "1.0",
-            writer,
-        );
-
-        let (sender, receiver) = mpsc::channel::<Vec<Action>>(1024);
-
-        std::thread::Builder::new()
-            .name("fluxion-local-terminal".into())
-            .spawn(move || {
-                let mut reader = io::BufReader::new(reader);
-                let mut parser = Parser::new();
-                let mut buf = [0; 4096];
-
-                loop {
-                    let len = match reader.read(&mut buf) {
-                        Ok(0) => break,
-                        Ok(len) => len,
-                        Err(error) if error.kind() == io::ErrorKind::Interrupted => {
-                            continue;
+                if let Some(code) = map_key(key) {
+                    let _ = term.key_down(code, m);
+                } else if modifiers.ctrl && !modifiers.alt {
+                    let name = key.name();
+                    if name.len() == 1 {
+                        let c = name.chars().next().unwrap().to_ascii_lowercase();
+                        let handled = !cfg!(target_os = "macos") && matches!(c, 'c' | 'x' | 'v');
+                        if !handled {
+                            let _ = term.key_down(KeyCode::Char(c), KeyModifiers::CTRL);
                         }
-                        Err(_) => break,
-                    };
-
-                    let actions = parser.parse_as_vec(&buf[..len]);
-
-                    if actions.is_empty() {
-                        continue;
-                    }
-
-                    if sender.blocking_send(actions).is_err() {
-                        break;
                     }
                 }
-            })?;
-
-        Ok(Self {
-            terminal,
-            reader: receiver,
-            size: TerminalSize::default(),
-            session: Session::Local(session),
-            id: Self::next_id(),
-        })
-    }
-
-    pub async fn pod(
-        client: Client,
-        namespace: &str,
-        pod: &str,
-        container: &str,
-        shell: &str,
-    ) -> anyhow::Result<Self> {
-        let pods: Api<Pod> = Api::namespaced(client, namespace);
-
-        let params = AttachParams::interactive_tty().container(container);
-
-        let mut process = pods.exec(pod, [shell], &params).await?;
-
-        let Some(mut stdout) = process.stdout() else {
-            process.abort();
-            anyhow::bail!("pod shell stdout unavailable");
-        };
-
-        let Some(mut stdin) = process.stdin() else {
-            process.abort();
-            anyhow::bail!("pod shell stdin unavailable");
-        };
-
-        let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
-        let (sender, receiver) = mpsc::channel::<Vec<Action>>(1024);
-
-        let terminal = Terminal::new(
-            TerminalSize::default(),
-            Config::new(),
-            "Fluxion",
-            "1.0",
-            Box::new(TerminalWriter { tx }),
-        );
-
-        let input_task = tokio::spawn(async move {
-            while let Some(bytes) = rx.recv().await {
-                stdin
-                    .write_all(&bytes)
-                    .await
-                    .context("writing to pod shell")?;
-
-                stdin.flush().await.context("flushing pod shell input")?;
             }
-
-            Ok(())
-        });
-
-        let output_task = tokio::spawn(async move {
-            let mut parser = Parser::new();
-            let mut buf = [0; 4096];
-
-            loop {
-                let len = stdout
-                    .read(&mut buf)
-                    .await
-                    .context("reading pod shell output")?;
-
-                if len == 0 {
-                    break;
-                }
-
-                let actions = parser.parse_as_vec(&buf[..len]);
-
-                if actions.is_empty() {
-                    continue;
-                }
-
-                if sender.send(actions).await.is_err() {
-                    break;
-                }
-            }
-
-            Ok(())
-        });
-
-        Ok(Self {
-            terminal,
-            reader: receiver,
-            size: TerminalSize::default(),
-            session: Session::Pod(PodSession {
-                process,
-                input_task,
-                output_task,
-            }),
-            id: Self::next_id(),
-        })
-    }
-
-    pub fn id(&self) -> egui::Id {
-        self.id
-    }
-
-    pub fn kill(&mut self) {
-        self.reader.close();
-
-        match &mut self.session {
-            Session::Local(session) => {
-                if let Err(error) = session.child.kill() {
-                    eprintln!("failed to stop local terminal: {error}");
-                }
-            }
-            Session::Pod(session) => {
-                session.input_task.abort();
-                session.output_task.abort();
-                session.process.abort();
-            }
+            _ => {}
         }
     }
+}
+
+fn to_c32(c: termwiz::color::SrgbaTuple) -> Color32 {
+    let (r, g, b, a) = c.to_srgb_u8();
+    Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+pub fn terminal_view(
+    ui: &mut egui::Ui,
+    t: &OvTheme,
+    term: &mut TerminalSession,
+) -> Option<(u16, u16)> {
+    // let (dot, label) = if term.connected {
+    //     (t.ok, "connected")
+    // } else {
+    //     (t.warn, "connecting")
+    // };
+    // ui.horizontal(|ui| {
+    //     ui.label(RichText::new(label).monospace().size(10.0).color(t.muted));
+    // });
+
+    ui.label(
+        RichText::new(&term.command)
+            .monospace()
+            .size(10.0)
+            .color(t.muted),
+    );
+    ui.add_space(8.0);
+
+    let font = FontId::monospace(12.0);
+    let cell = ui
+        .painter()
+        .layout_no_wrap("M".into(), font.clone(), Color32::WHITE)
+        .size();
+    let avail = ui.available_size();
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(avail.x, avail.y.max(160.0)), Sense::click());
+    let pad = 10.0;
+    let cols = (((rect.width() - pad * 2.0) / cell.x).floor() as usize).max(2);
+    let rows = (((rect.height() - pad * 2.0) / cell.y).floor() as usize).max(2);
+
+    let id = resp.id;
+    if term.focus_pending || resp.clicked() {
+        ui.memory_mut(|m| m.request_focus(id));
+        term.focus_pending = false;
+    }
+    ui.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            id,
+            EventFilter {
+                tab: true,
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+            },
+        )
+    });
+    let focused = ui.memory(|m| m.has_focus(id));
+    if focused {
+        forward_input(ui, &mut term.term.terminal);
+    }
+
+    let mut resized = None;
+    if term.size != (rows, cols) {
+        term.term.terminal.resize(TerminalSize {
+            rows,
+            cols,
+            pixel_width: (cols as f32 * cell.x) as usize,
+            pixel_height: (rows as f32 * cell.y) as usize,
+            dpi: 0,
+        });
+        term.size = (rows, cols);
+        resized = Some((rows as u16, cols as u16));
+    }
+
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 2.0, t.terminal_bg);
+    painter.rect_stroke(
+        rect,
+        2.0,
+        Stroke::new(1.0, if focused { t.accent } else { t.card_border }),
+        StrokeKind::Inside,
+    );
+
+    let origin = rect.min + Vec2::splat(pad);
+    let palette = term.term.terminal.palette();
+    let screen = term.term.terminal.screen();
+    let vis_rows = term.term.terminal.get_size().rows;
+    let start = screen.phys_row(0);
+    let lines = screen.lines_in_phys_range(start..start + vis_rows);
+
+    for (r, line) in lines.iter().enumerate() {
+        let y = origin.y + r as f32 * cell.y;
+
+        // group neighbouring cells with the same colour into one text call
+        let mut run = String::new();
+        let mut run_col = 0usize;
+        let mut run_color = t.value;
+        let mut next_col = 0usize;
+
+        for c in line.visible_cells() {
+            let attrs = c.attrs();
+
+            let mut fg = match attrs.foreground() {
+                ColorAttribute::Default => t.value,
+                a => to_c32(palette.resolve_fg(a)),
+            };
+
+            let mut bg = match attrs.background() {
+                ColorAttribute::Default => None,
+                a => Some(to_c32(palette.resolve_bg(a))),
+            };
+
+            if attrs.reverse() {
+                let f = fg;
+                fg = bg.unwrap_or(t.terminal_bg);
+                bg = Some(f);
+            }
+
+            let col = c.cell_index();
+            if let Some(bg) = bg {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        Pos2::new(origin.x + col as f32 * cell.x, y),
+                        Vec2::new(cell.x * c.width() as f32, cell.y),
+                    ),
+                    0.0,
+                    bg,
+                );
+            }
+
+            if fg != run_color || col != next_col {
+                if !run.is_empty() {
+                    painter.text(
+                        Pos2::new(origin.x + run_col as f32 * cell.x, y),
+                        egui::Align2::LEFT_TOP,
+                        &run,
+                        font.clone(),
+                        run_color,
+                    );
+                    run.clear();
+                }
+                run_col = col;
+                run_color = fg;
+            }
+            run.push_str(c.str());
+            next_col = col + c.width();
+        }
+        if !run.is_empty() {
+            painter.text(
+                Pos2::new(origin.x + run_col as f32 * cell.x, y),
+                egui::Align2::LEFT_TOP,
+                &run,
+                font.clone(),
+                run_color,
+            );
+        }
+    }
+
+    // cursor
+    let cur = term.term.terminal.cursor_pos();
+    let cur_row = cur.y as isize - screen.visible_row_to_stable_row(0) as isize;
+    if cur_row >= 0 && (cur_row as usize) < vis_rows {
+        let r = Rect::from_min_size(
+            Pos2::new(
+                origin.x + cur.x as f32 * cell.x,
+                origin.y + cur_row as f32 * cell.y,
+            ),
+            cell,
+        );
+        if focused {
+            painter.rect_filled(r, 0.0, t.accent.gamma_multiply(0.7));
+        } else {
+            painter.rect_stroke(r, 0.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
+        }
+    }
+
+    resized
 }

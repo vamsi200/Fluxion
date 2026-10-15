@@ -250,9 +250,7 @@ impl ResourceStore for FluxionStorage {
 
         let objects = tokio::task::spawn_blocking(move || -> anyhow::Result<ObjectType> {
             let conn = pool.get()?;
-
             let mut stmt = conn.prepare_cached(&built.sql)?;
-
             let mut rows = stmt.query(rusqlite::params_from_iter(built.params.iter()))?;
 
             let objects = match query.kind {

@@ -25,9 +25,9 @@ pub mod namespaces;
 pub mod nodes;
 pub mod pods;
 pub mod search;
-pub mod terminal;
 pub mod themes;
 pub mod ui_error;
+pub mod terminal;
 
 pub mod colors {
     use eframe::egui::Color32;

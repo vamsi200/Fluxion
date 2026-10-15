@@ -1,7 +1,7 @@
 #![allow(unused)]
 use std::{
     mem::swap,
-    ops::Deref,
+    ops::{Deref, Range},
     sync::{Arc, Condvar, Mutex},
     time::Duration,
 };
@@ -17,6 +17,7 @@ use Fluxion::{
             AppEvent::{self},
             BackendCommand, Context, ObjectType, SearchTerm,
         },
+        terminal::Term,
     },
     cluster::{
         fetch::{
@@ -40,11 +41,11 @@ use Fluxion::{
     },
     ui::{
         logs::{LogLevel, LogLine},
-        terminal::Term,
+        terminal::{TerminalSession, TerminalType},
     },
 };
 use chrono::{DateTime, Local};
-use eframe::{egui_wgpu::capture, wgpu::naga::CooperativeRole::A};
+use eframe::egui_wgpu::capture;
 use egui::TextBuffer;
 use frizbee::Matcher;
 use futures::{StreamExt, TryStreamExt};
@@ -54,6 +55,7 @@ use kube::{
     api::{Api, ApiResource, ListParams, LogParams, PostParams, ResourceExt},
 };
 use rusqlite::Connection;
+use termwiz::escape::{Action, OperatingSystemCommand};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
@@ -122,8 +124,11 @@ async fn spawn_cluster_fetcher(
                         let _ = tx.send(AppEvent::ResourcesLoaded).await;
                     }
 
-                    let items = storage.suggestion().await.unwrap();
-                    tx.send(AppEvent::SearchItemsAdded(items)).await;
+                    let items = storage.suggestion().await;
+                    if let Err(ref e) = items {
+                        log::info!("errored: {e}");
+                    }
+                    tx.send(AppEvent::SearchItemsAdded(items.unwrap())).await;
                 }
             }
 
@@ -455,9 +460,30 @@ async fn main() -> anyhow::Result<()> {
     fluxion.state.backend_handle = Some(backend_handle);
     fluxion.app().await.unwrap();
 
-    // let mut term = Term::local("bash")?;
-
-    // while let Some(action) = term.reader.recv().await {}
+    //
+    // loop {
+    //     for _ in 0..16 {
+    //         let Ok(actions) = term.reader.try_recv() else {
+    //             break;
+    //         };
+    //
+    //         term.terminal.perform_actions(actions);
+    //     }
+    //     let rows = term.terminal.get_size().rows;
+    //     let screen = term.terminal.screen();
+    //
+    //     let start = screen.phys_row(0);
+    //     let lines = screen.lines_in_phys_range(start..start + rows);
+    //
+    //     let mut text = String::new();
+    //
+    //     for (i, line) in lines.iter().enumerate() {
+    //         text.push_str(line.as_str().as_ref());
+    //     }
+    //
+    //     println!("{text}");
+    //     std::thread::sleep(Duration::from_secs(1));
+    // }
 
     // let client = Client::try_default().await?;
     //
