@@ -169,6 +169,7 @@ fn log_tab(
     } else {
         t.card_bg
     };
+
     ui.painter().rect_filled(rect, 0.0, bg);
     if active {
         let bar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.0));
@@ -226,7 +227,7 @@ pub fn logs_content(
     let mut hide = false;
     let mut toggle_max = false;
 
-    //NOTE: Change this later
+    //FIX: Change this later
     let query = pane.query.to_lowercase();
     let filtered_lines: Vec<&LogLine> = lines
         .iter()

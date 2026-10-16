@@ -8,7 +8,7 @@ use crate::{
     build_search_item,
     cluster::fetch::fetch_resource_ownership,
     model::resource::Pod,
-    ui::search::SearchItem,
+    ui::cmd_palette::SearchItem,
 };
 use frizbee::{Config, Matcher, iter::FuzzyMatchExt};
 use k8s_openapi::serde_json;

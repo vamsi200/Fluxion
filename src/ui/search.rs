@@ -1,372 +1,333 @@
-use std::collections::HashSet;
-
-use egui::{
-    Align, Align2, Color32, Context, FontId, Key, Label, Layout, Modifiers, Pos2, RichText,
-    ScrollArea, Sense, Stroke, TextEdit, Vec2,
-};
-use kube::Client;
-use uuid::Uuid;
+use egui::{FontId, Key, RichText, TextEdit, Ui};
 
 use crate::{
     activity::ResourceKind,
-    cluster::{fetch::fetch_resource_ownership, search::SearchData},
+    app::query::{ResourceFilter, ResourceSort},
     ui::OvTheme,
 };
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum PaletteAction {
-    Search(String),
-    Selected(String),
+#[derive(Debug)]
+pub struct ResourceSearch {
+    pub term: String,
+    pub sort_type: ResourceSort,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct SearchItem {
-    pub type_: ResourceKind,
-    pub uuid: String,
-    pub resource_name: String,
-    pub object_name: String, // Namespace/Node names
+#[derive(Debug)]
+pub struct ResourceFilters {
+    pub kind: Option<ResourceKind>,
+    pub namespaces: Vec<String>,
+    pub filter: ResourceFilter,
 }
 
-pub struct SearchItems {
-    items: Vec<SearchItem>,
-    seen: HashSet<String>,
+#[derive(Debug)]
+pub struct SearchChanges {
+    pub term: bool,
+    pub sort: bool,
 }
 
-impl Default for SearchItems {
-    fn default() -> Self {
+impl ResourceFilters {
+    pub fn new() -> Self {
         Self {
-            items: Vec::new(),
-            seen: HashSet::new(),
-        }
-    }
-}
-
-impl SearchItems {
-    pub fn insert(&mut self, item: SearchItem) {
-        if self.seen.insert(item.uuid.clone()) {
-            self.items.push(item);
+            kind: None,
+            namespaces: vec![],
+            filter: ResourceFilter::None,
         }
     }
 
-    pub fn extend(&mut self, items: Vec<SearchItem>) {
-        for item in items {
-            self.insert(item);
-        }
+    pub fn reset(&mut self) {
+        self.kind = None;
+        self.namespaces = vec![];
+        self.filter = ResourceFilter::None;
     }
 
-    pub fn as_slice(&self) -> &[SearchItem] {
-        &self.items
-    }
-}
-
-const MAX_RESULTS: usize = 20;
-
-#[derive(Default)]
-pub struct CommandPalette {
-    open: bool,
-    query: String,
-    selected: usize,
-    focus_pending: bool,
-    error: Option<String>,
-}
-
-impl CommandPalette {
-    pub fn open(&mut self) {
-        self.open = true;
-        self.query.clear();
-        self.selected = 0;
-        self.focus_pending = true;
-        self.error = None;
-    }
-
-    pub fn close(&mut self) {
-        self.open = false;
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    fn parse_query(raw: &str) -> String {
-        raw.to_lowercase()
-    }
-
-    fn fuzzy_score(haystack: &str, needle: &str) -> Option<i64> {
-        if needle.is_empty() {
-            return Some(0);
-        }
-        let haystack: Vec<char> = haystack.to_lowercase().chars().collect();
-        let needle: Vec<char> = needle.chars().collect();
-
-        let mut ni = 0usize;
-        let mut score = 0i64;
-        let mut streak = 0i64;
-
-        for hc in haystack {
-            if ni < needle.len() && hc == needle[ni] {
-                streak += 1;
-                score += streak;
-                ni += 1;
-            } else {
-                streak = 0;
-            }
-        }
-
-        (ni == needle.len()).then_some(score)
-    }
-
-    pub fn show(
+    pub fn resource_filter_ui(
         &mut self,
-        ctx: &Context,
+        ui: &mut Ui,
         t: &OvTheme,
-        items: &[SearchItem],
-        is_called: bool,
-    ) -> Option<PaletteAction> {
-        if is_called {
-            if self.open {
-                self.close();
-            } else {
-                self.open();
+        namespace_names: &[String],
+    ) -> bool {
+        let mut changed = false;
+
+        egui::Frame::NONE.fill(t.terminal_bg).show(ui, |ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+            ui.spacing_mut().interact_size.y = 29.0;
+            ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
+
+            let visuals = ui.visuals_mut();
+            visuals.override_text_color = Some(t.title);
+
+            let border = egui::Stroke::new(1.0, t.muted.gamma_multiply(0.35));
+
+            for widget in [
+                &mut visuals.widgets.noninteractive,
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+            ] {
+                widget.bg_fill = t.terminal_bg;
+                widget.weak_bg_fill = t.terminal_bg;
+                widget.bg_stroke = border;
+                widget.corner_radius = egui::CornerRadius::same(3);
+                widget.fg_stroke.color = t.title;
             }
-        }
 
-        if !self.open {
-            return None;
-        }
+            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, t.muted);
 
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.close();
-            return None;
-        }
+            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, t.title);
 
-        let query_lower = self.query.to_lowercase();
+            let caption = |ui: &mut Ui, text: &str| {
+                ui.label(egui::RichText::new(text).size(10.0).color(t.muted));
+            };
 
-        let mut scored: Vec<(i64, &SearchItem)> = if query_lower.is_empty() {
-            items.iter().map(|it| (0, it)).collect()
-        } else {
-            items
-                .iter()
-                .filter_map(|it| {
-                    Self::fuzzy_score(&it.resource_name, &query_lower).map(|s| (s, it))
-                })
-                .collect()
-        };
+            ui.horizontal_wrapped(|ui| {
+                ui.vertical(|ui| {
+                    caption(ui, "Kind");
 
-        if items.is_empty() {
-            return Some(PaletteAction::Search(query_lower));
-        }
-
-        scored.sort_by(|a, b| b.0.cmp(&a.0));
-        scored.truncate(MAX_RESULTS);
-
-        let current_selected = self.selected.min(scored.len().saturating_sub(1));
-
-        let mut new_selected = current_selected;
-        if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
-            new_selected = (current_selected + 1).min(scored.len().saturating_sub(1));
-        }
-        if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
-            new_selected = current_selected.saturating_sub(1);
-        }
-        let enter_pressed = ctx.input(|i| i.key_pressed(Key::Enter));
-
-        let mut picked_idx: Option<usize> = None;
-        let error = self.error.clone();
-
-        let min_width = 520.0;
-        let max_width = 620.0;
-        let char_width = 8.5;
-        let fixed_padding = 120.0;
-
-        let max_content_width = scored
-            .iter()
-            .map(|(_, item)| {
-                let chars = item.type_.label().chars().count()
-                    + item.resource_name.chars().count()
-                    + item.object_name.chars().count();
-                (chars as f32) * char_width + fixed_padding
-            })
-            .fold(min_width, f32::max)
-            .min(max_width);
-
-        let frame = egui::Frame::NONE
-            .fill(t.card_bg)
-            .stroke(Stroke::new(1.0, t.card_border))
-            .corner_radius(3.0)
-            .shadow(egui::Shadow {
-                offset: [0, 20],
-                blur: 60,
-                spread: 0,
-                color: Color32::from_black_alpha(200),
-            });
-
-        let mut resp_changed = false;
-        egui::Window::new("command_palette")
-            .id(egui::Id::new("fluxion_command_palette"))
-            .title_bar(false)
-            .resizable(false)
-            .collapsible(false)
-            .frame(frame)
-            .anchor(Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
-            .default_width(max_content_width)
-            .show(ctx, |ui| {
-                ui.spacing_mut().item_spacing = Vec2::ZERO;
-
-                let input_resp = ui.add(
-                    TextEdit::singleline(&mut self.query)
-                        .hint_text(
-                            RichText::new("jump to any resource…")
-                                .monospace()
-                                .size(13.0)
-                                .color(t.muted),
+                    egui::ComboBox::from_id_salt("filter_kind")
+                        .width(140.0)
+                        .selected_text(
+                            self.kind
+                                .as_ref()
+                                .map(|x| x.as_str())
+                                .unwrap_or("All kinds"),
                         )
-                        .font(FontId::monospace(13.0))
-                        .text_color(t.title)
-                        .margin(egui::Margin::symmetric(14, 14))
-                        .desired_width(f32::INFINITY),
-                );
-                if self.focus_pending {
-                    input_resp.request_focus();
-                    self.focus_pending = false;
-                }
-                if input_resp.changed() {
-                    resp_changed = true;
-                    self.error = None;
-                }
+                        .show_ui(ui, |ui| {
+                            changed |= ui
+                                .selectable_value(&mut self.kind, None, "All kinds")
+                                .changed();
 
-                let y = ui.cursor().top();
-                ui.painter()
-                    .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, t.card_border));
+                            for kind in ResourceKind::all_resource_kinds() {
+                                changed |= ui
+                                    .selectable_value(
+                                        &mut self.kind,
+                                        Some(kind.clone()),
+                                        kind.as_str(),
+                                    )
+                                    .changed();
+                            }
+                        });
+                });
 
-                if let Some(msg) = &error {
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(14.0);
-                        ui.label(RichText::new(msg).monospace().size(10.0).color(t.err));
-                    });
-                    ui.add_space(6.0);
-                }
+                ui.vertical(|ui| {
+                    caption(ui, "Namespaces");
 
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::same(6))
-                    .show(ui, |ui| {
-                        ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 1.0;
+                    let text = match self.namespaces.as_slice() {
+                        [] => "All namespaces".to_owned(),
+                        [name] => name.clone(),
+                        names => format!("{} namespaces", names.len()),
+                    };
 
-                            if scored.is_empty() {
-                                ui.add_space(30.0);
-                                ui.vertical_centered(|ui| {
-                                    ui.label(
-                                        RichText::new("no matching resources")
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(t.muted),
-                                    );
-                                });
-                                ui.add_space(30.0);
+                    egui::ComboBox::from_id_salt("filter_namespaces")
+                        .width(180.0)
+                        .selected_text(text)
+                        .show_ui(ui, |ui| {
+                            if ui
+                                .selectable_label(self.namespaces.is_empty(), "All namespaces")
+                                .clicked()
+                                && !self.namespaces.is_empty()
+                            {
+                                self.namespaces.clear();
+                                changed = true;
                             }
 
-                            for (row, &(_, item)) in scored.iter().enumerate() {
-                                let is_selected = row == new_selected;
+                            ui.separator();
 
-                                let (rect, resp) = ui.allocate_exact_size(
-                                    Vec2::new(ui.available_width(), 28.0),
-                                    Sense::click(),
-                                );
+                            for name in namespace_names {
+                                let mut selected = self.namespaces.contains(name);
 
-                                if is_selected {
-                                    ui.painter().rect(
-                                        rect,
-                                        2.0,
-                                        t.selection,
-                                        Stroke::new(1.0, t.accent),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                }
+                                if ui.checkbox(&mut selected, name).changed() {
+                                    if selected {
+                                        self.namespaces.push(name.clone());
+                                    } else {
+                                        self.namespaces.retain(|n| n != name);
+                                    }
 
-                                let painter = ui.painter_at(rect);
-                                let mid = rect.center().y;
-                                let name_color = if is_selected { t.accent } else { t.value };
-
-                                painter.text(
-                                    Pos2::new(rect.left() + 8.0, mid),
-                                    Align2::LEFT_CENTER,
-                                    format!("[{}]", item.type_.label()),
-                                    FontId::monospace(9.0),
-                                    t.muted,
-                                );
-
-                                let right = painter.layout_no_wrap(
-                                    item.object_name.clone(),
-                                    FontId::monospace(9.0),
-                                    t.muted,
-                                );
-                                let right_w = right.size().x;
-                                painter.galley(
-                                    Pos2::new(
-                                        rect.right() - 8.0 - right_w,
-                                        mid - right.size().y / 2.0,
-                                    ),
-                                    right,
-                                    t.muted,
-                                );
-
-                                let name_left = rect.left() + 8.0 + 75.0 + 10.0;
-                                let name_right =
-                                    (rect.right() - 8.0 - right_w - 12.0).max(name_left);
-                                let name_clip = egui::Rect::from_min_max(
-                                    Pos2::new(name_left, rect.top()),
-                                    Pos2::new(name_right, rect.bottom()),
-                                );
-                                painter.with_clip_rect(name_clip).text(
-                                    Pos2::new(name_left, mid),
-                                    Align2::LEFT_CENTER,
-                                    &item.resource_name,
-                                    FontId::monospace(11.0),
-                                    name_color,
-                                );
-
-                                if resp.hovered() {
-                                    new_selected = row;
-                                }
-                                if resp.clicked() || (is_selected && enter_pressed) {
-                                    picked_idx = Some(row);
+                                    changed = true;
                                 }
                             }
                         });
+                });
+
+                ui.vertical(|ui| {
+                    caption(ui, "Filter");
+
+                    let is_label = matches!(&self.filter, ResourceFilter::Label { .. });
+
+                    egui::ComboBox::from_id_salt("filter_type")
+                        .width(120.0)
+                        .selected_text(if is_label { "Label" } else { "No filter" })
+                        .show_ui(ui, |ui| {
+                            if ui.selectable_label(!is_label, "No filter").clicked() && is_label {
+                                self.filter = ResourceFilter::None;
+                                changed = true;
+                            }
+
+                            if ui.selectable_label(is_label, "Label").clicked() && !is_label {
+                                self.filter = ResourceFilter::Label {
+                                    key: String::new(),
+                                    val: None,
+                                };
+                                changed = true;
+                            }
+                        });
+                });
+
+                if let ResourceFilter::Label { key, val } = &mut self.filter {
+                    ui.vertical(|ui| {
+                        caption(ui, "Label key");
+
+                        changed |= ui
+                            .add_sized(
+                                [150.0, 29.0],
+                                egui::TextEdit::singleline(key)
+                                    .hint_text("app")
+                                    .font(egui::FontId::monospace(12.0))
+                                    .text_color(t.title)
+                                    .margin(egui::Margin::symmetric(8, 6)),
+                            )
+                            .changed();
                     });
 
-                let y = ui.cursor().top();
-                ui.painter()
-                    .hline(ui.max_rect().x_range(), y, Stroke::new(1.0, t.card_border));
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(10, 8))
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(
-                            RichText::new("↑ ↓ select · Enter open · Esc close")
+                    ui.vertical(|ui| {
+                        caption(ui, "Label value");
+
+                        let mut match_value = val.is_some();
+
+                        if ui.checkbox(&mut match_value, "Match value").changed() {
+                            *val = if match_value {
+                                Some(String::new())
+                            } else {
+                                None
+                            };
+                            changed = true;
+                        }
+                    });
+
+                    if let Some(value) = val {
+                        ui.vertical(|ui| {
+                            caption(ui, "Equals");
+
+                            changed |= ui
+                                .add_sized(
+                                    [150.0, 29.0],
+                                    egui::TextEdit::singleline(value)
+                                        .hint_text("checkout")
+                                        .font(egui::FontId::monospace(12.0))
+                                        .text_color(t.title)
+                                        .margin(egui::Margin::symmetric(8, 6)),
+                                )
+                                .changed();
+                        });
+                    }
+                }
+
+                ui.vertical(|ui| {
+                    caption(ui, "");
+
+                    if ui
+                        .add_sized([60.0, 29.0], egui::Button::new("Reset"))
+                        .clicked()
+                    {
+                        self.reset();
+                        changed = true;
+                    }
+                });
+            });
+        });
+
+        changed
+    }
+}
+
+impl ResourceSearch {
+    pub fn search_ui(&mut self, ui: &mut Ui, t: &OvTheme) -> SearchChanges {
+        let mut changes = SearchChanges {
+            term: false,
+            sort: false,
+        };
+
+        let height = 32.0;
+        let sort_width = 140.0;
+        let gap = 8.0;
+
+        egui::Frame::NONE.fill(t.terminal_bg).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            ui.spacing_mut().interact_size.y = height;
+            ui.spacing_mut().button_padding = egui::vec2(10.0, 6.0);
+
+            let visuals = ui.visuals_mut();
+            visuals.override_text_color = Some(t.title);
+
+            let border = egui::Stroke::new(1.0, t.muted.gamma_multiply(0.35));
+
+            for widget in [
+                &mut visuals.widgets.noninteractive,
+                &mut visuals.widgets.inactive,
+                &mut visuals.widgets.hovered,
+                &mut visuals.widgets.active,
+            ] {
+                widget.bg_fill = t.terminal_bg;
+                widget.weak_bg_fill = t.terminal_bg;
+                widget.bg_stroke = border;
+                widget.corner_radius = egui::CornerRadius::same(3);
+                widget.fg_stroke.color = t.title;
+            }
+
+            visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, t.muted);
+
+            visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, t.title);
+
+            ui.horizontal(|ui| {
+                let search_width = (ui.available_width() - sort_width - gap).max(0.0);
+
+                let response = ui.add_sized(
+                    [search_width, height],
+                    egui::TextEdit::singleline(&mut self.term)
+                        .hint_text(
+                            egui::RichText::new("Name, state, node...")
                                 .monospace()
-                                .size(9.0)
+                                .size(12.0)
                                 .color(t.muted),
-                        );
+                        )
+                        .font(egui::FontId::monospace(13.0))
+                        .text_color(t.title)
+                        .background_color(t.terminal_bg)
+                        .margin(egui::Margin::symmetric(10, 7)),
+                );
+
+                changes.term |= response.changed();
+
+                if response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    response.surrender_focus();
+                }
+
+                egui::ComboBox::from_id_salt("resource_sort")
+                    .selected_text(
+                        egui::RichText::new(self.sort_type.to_string())
+                            .size(12.0)
+                            .color(t.title),
+                    )
+                    .width(sort_width)
+                    .show_ui(ui, |ui| {
+                        changes.sort |= ui
+                            .selectable_value(
+                                &mut self.sort_type,
+                                ResourceSort::NameAsc,
+                                "Name A → Z",
+                            )
+                            .changed();
+
+                        changes.sort |= ui
+                            .selectable_value(
+                                &mut self.sort_type,
+                                ResourceSort::NameDesc,
+                                "Name Z → A",
+                            )
+                            .changed();
                     });
             });
+        });
 
-        self.selected = new_selected;
-
-        if resp_changed && !self.query.is_empty() {
-            return Some(PaletteAction::Search(self.query.clone()));
-        }
-
-        let Some(idx) = picked_idx else {
-            return None;
-        };
-        let Some(&(_, item)) = scored.get(idx) else {
-            return None;
-        };
-
-        self.close();
-
-        Some(PaletteAction::Selected(item.uuid.clone()))
+        changes
     }
 }

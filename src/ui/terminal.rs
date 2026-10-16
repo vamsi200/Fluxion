@@ -288,9 +288,8 @@ pub fn terminal_view(
         }
     }
 
-    // cursor
     let cur = term.term.terminal.cursor_pos();
-    let cur_row = cur.y as isize - screen.visible_row_to_stable_row(0) as isize;
+    let cur_row = cur.y as isize;
     if cur_row >= 0 && (cur_row as usize) < vis_rows {
         let r = Rect::from_min_size(
             Pos2::new(

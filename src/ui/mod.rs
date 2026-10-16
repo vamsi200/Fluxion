@@ -17,17 +17,20 @@ use crate::{
     ui::{namespaces::NamespaceMetadata, themes::FluxionTheme},
 };
 
+pub mod cmd_palette;
 pub mod daemonsets;
 pub mod deployments;
 pub mod inspection;
 pub mod logs;
 pub mod namespaces;
 pub mod nodes;
+pub mod overview;
 pub mod pods;
 pub mod search;
+pub mod terminal;
 pub mod themes;
 pub mod ui_error;
-pub mod terminal;
+pub mod workspace;
 
 pub mod colors {
     use eframe::egui::Color32;

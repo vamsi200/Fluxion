@@ -9,7 +9,7 @@ use crate::{
         ConfigLoadType, ConstructConfig, ContextInfo, ContextSelectionResult, DiscoveredConfig,
         SetupView,
     },
-    ui::{logs::LogLine, search::SearchItem},
+    ui::{cmd_palette::SearchItem, logs::LogLine},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

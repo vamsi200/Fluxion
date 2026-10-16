@@ -123,6 +123,58 @@ impl ResourceKind {
                 | ResourceKind::ClusterRoleBinding
         )
     }
+
+    pub fn all_resource_kinds() -> Vec<ResourceKind> {
+        vec![
+            ResourceKind::Namespace,
+            ResourceKind::ReplicaSet,
+            ResourceKind::Pod,
+            ResourceKind::Node,
+            ResourceKind::Deployment,
+            ResourceKind::DaemonSet,
+            ResourceKind::StatefulSet,
+            ResourceKind::CronJob,
+            ResourceKind::Service,
+            ResourceKind::Ingress,
+            ResourceKind::NetworkPolicy,
+            ResourceKind::ConfigMap,
+            ResourceKind::Secret,
+            ResourceKind::ServiceAccount,
+            ResourceKind::PersistentVolume,
+            ResourceKind::PersistentVolumeClaim,
+            ResourceKind::StorageClass,
+            ResourceKind::Role,
+            ResourceKind::RoleBinding,
+            ResourceKind::ClusterRole,
+            ResourceKind::ClusterRoleBinding,
+        ]
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ResourceKind::Namespace => "Namespace",
+            ResourceKind::ReplicaSet => "ReplicaSet",
+            ResourceKind::Pod => "Pod",
+            ResourceKind::Node => "Node",
+            ResourceKind::Deployment => "Deployment",
+            ResourceKind::DaemonSet => "DaemonSet",
+            ResourceKind::StatefulSet => "StatefulSet",
+            ResourceKind::CronJob => "CronJob",
+            ResourceKind::Service => "Service",
+            ResourceKind::Ingress => "Ingress",
+            ResourceKind::NetworkPolicy => "NetworkPolicy",
+            ResourceKind::ConfigMap => "ConfigMap",
+            ResourceKind::Secret => "Secret",
+            ResourceKind::ServiceAccount => "ServiceAccount",
+            ResourceKind::PersistentVolume => "PersistentVolume",
+            ResourceKind::PersistentVolumeClaim => "PersistentVolumeClaim",
+            ResourceKind::StorageClass => "StorageClass",
+            ResourceKind::Role => "Role",
+            ResourceKind::RoleBinding => "RoleBinding",
+            ResourceKind::ClusterRole => "ClusterRole",
+            ResourceKind::ClusterRoleBinding => "ClusterRoleBinding",
+        }
+    }
 }
 
 // This is supposed to answer who the hell did it,

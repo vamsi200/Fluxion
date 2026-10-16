@@ -2,9 +2,9 @@
 
 use crate::{
     HIGHLIGHT,
-    activity::ResourceRef,
+    activity::{ResourceKind, ResourceRef},
     app::{
-        query::{FluxionStorage, ResourceKey, ResourceStore},
+        query::{FluxionStorage, ResourceFilter, ResourceKey, ResourceSort, ResourceStore},
         state::{
             AppEvent, BackendCommand, ObjectType, ResourceScope, SearchTerm,
             SetupPhase::{self, Ready, ResourcesLoaded},
@@ -27,13 +27,15 @@ use crate::{
         ContextSelectionResult, SetupView, get_kube_contexts,
     },
     ui::{
+        cmd_palette::{CommandPalette, PaletteAction, SearchItem, SearchItems},
         deployments::deployments_view,
         inspection::{InspectorObject, InspectorTab, inspector_panel},
         logs::{LogLine, LogPane, OpEntry, logs_panel},
         namespaces::{NamespaceMetadata, make_namespace_data, namespace_view},
         nodes::{node_overview, nodes_collection},
+        overview::Overview,
         pods::pods_view,
-        search::{CommandPalette, PaletteAction, SearchItem, SearchItems},
+        search::{ResourceFilters, ResourceSearch},
         terminal::{TerminalSession, TerminalType, terminal_view},
         themes::FluxionTheme,
         *,
@@ -412,7 +414,10 @@ impl App {
         let mut inspector_tab = InspectorTab::Overview;
         let mut obj = InspectorObject::default();
         let mut terminal = Term::local("zsh").context("terminal creation").unwrap();
-        let mut limit = Duration::from_millis(50);
+        let mut resource_search = ResourceSearch {
+            term: String::new(),
+            sort_type: ResourceSort::NameAsc,
+        };
 
         let mut terminal_session = TerminalSession {
             id: String::new(),
@@ -424,8 +429,11 @@ impl App {
             size: (0, 0),
         };
 
-        eframe::run_ui_native("App", options, move |mut ctx, _frame| {
-            terminal_session.pump();
+        let mut resource_filter = ResourceFilters::new();
+        let mut overview_ui = Overview::new();
+
+        eframe::run_ui_native("App", options, move |mut ui, _frame| {
+            // terminal_session.pump();
 
             while let Ok(msg) = self
                 .state
@@ -438,7 +446,14 @@ impl App {
                 self.handle_event(msg);
             }
 
-            let command = terminal_view(ctx, &ov_theme, &mut terminal_session);
+            overview_ui.overview_ui(&mut ui, &ov_theme);
+            // resource_filter.resource_filter_ui(&mut ctx, &ov_theme, &["kube-system".into()]);
+            // let resp = resource_search.search_ui(&mut ctx, &ov_theme);
+            // if resp.term {
+            //     println!("{}", resource_search.term);
+            // }
+
+            // let command = terminal_view(ctx, &ov_theme, &mut terminal_session);
 
             // match self.state.setup_view {
             //     SetupView::Boot => {
@@ -679,7 +694,7 @@ impl App {
             //     _ => ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             // }
 
-            ctx.request_repaint();
+            ui.request_repaint();
         })
     }
 }

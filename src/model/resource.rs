@@ -7,7 +7,7 @@ use crate::{
     convert_labels,
     error::ConvertError,
     get_containers, get_image_generic, impl_age, impl_search_item, object_condition, object_taints,
-    ui::search::SearchItem,
+    ui::cmd_palette::SearchItem,
 };
 use k8s_openapi::{
     api::core::v1::{Container, NodeCondition, PodCondition, PodStatus},

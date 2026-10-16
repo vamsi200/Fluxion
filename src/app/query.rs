@@ -14,7 +14,7 @@ use crate::{
     collect_objects,
     db::resources,
     model::resource::{CronJob, DaemonSet, Deployment, Namespace, Node, Pod, StatefulSet},
-    ui::search::{SearchItem, SearchItems},
+    ui::cmd_palette::{SearchItem, SearchItems},
 };
 
 use kube::Client;
@@ -53,6 +53,10 @@ pub enum ResourceFilter {
     None,
     //PodStatus(PodStatus),
     Label { key: String, val: Option<String> },
+    Running,
+    Pending,
+    CrashLoopBackOff,
+    NeedsAttention,
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
@@ -62,6 +66,20 @@ pub enum ResourceSort {
     NameDesc,
     AgeAsc,
     AgeDesc,
+}
+
+impl std::fmt::Display for ResourceSort {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let out = match self {
+            ResourceSort::Relevance => "Relevance",
+            ResourceSort::NameAsc => "Name A -> Z",
+            ResourceSort::NameDesc => "Name Z -> A",
+            ResourceSort::AgeAsc => "Age <",
+            ResourceSort::AgeDesc => "Age >",
+        };
+
+        writeln!(f, "{}", out)
+    }
 }
 
 #[derive(Debug, Clone, Hash, PartialEq, Eq)]
