@@ -1,31 +1,27 @@
-use egui::Ui;
+use egui::{RichText, Ui};
 
 use crate::{
     app::state::ObjectType,
     model::resource::{Deployment, Pod},
-    ui::OvTheme,
+    ui::{
+        OvTheme,
+        search::{ResourceFilters, ResourceSearch},
+    },
 };
 
+#[derive(Default)]
 pub struct Overview {
     pub selected_context: String,
     pub total_resources: u64,
     pub total_pods: u64,
     pub need_attention: u32,
     pub total_namespaces: u32,
+    pub resource_search: ResourceSearch,
+    pub resource_filters: ResourceFilters,
 }
 
 impl Overview {
-    pub fn new() -> Self {
-        Self {
-            selected_context: String::new(),
-            total_resources: 0,
-            total_pods: 0,
-            need_attention: 0,
-            total_namespaces: 0,
-        }
-    }
-
-    pub fn overview_ui(&self, ui: &mut Ui, t: &OvTheme) -> bool {
+    pub fn overview_ui(&mut self, ui: &mut Ui, t: &OvTheme, namespaces: &[String]) -> bool {
         let mut attention_clicked = false;
 
         let cards = [
@@ -56,6 +52,8 @@ impl Overview {
         let card_width = ((total_width - gap * 3.0) / 4.0).max(0.0);
 
         ui.scope(|ui| {
+            ui.label(RichText::new("Overview").size(40.0));
+
             ui.spacing_mut().item_spacing.x = gap;
 
             ui.horizontal(|ui| {
@@ -127,6 +125,8 @@ impl Overview {
             });
         });
 
+        self.resource_search.search_ui(ui, t);
+        self.resource_filters.resource_filter_ui(ui, t, namespaces);
         attention_clicked
     }
 }

@@ -48,19 +48,24 @@ pub struct ResourceQuery {
     pub time_at: Option<i64>,
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Default)]
 pub enum ResourceFilter {
+    #[default]
     None,
     //PodStatus(PodStatus),
-    Label { key: String, val: Option<String> },
+    Label {
+        key: String,
+        val: Option<String>,
+    },
     Running,
     Pending,
     CrashLoopBackOff,
     NeedsAttention,
 }
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Default)]
 pub enum ResourceSort {
+    #[default]
     Relevance,
     NameAsc,
     NameDesc,

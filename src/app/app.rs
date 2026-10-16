@@ -4,13 +4,16 @@ use crate::{
     HIGHLIGHT,
     activity::{ResourceKind, ResourceRef},
     app::{
-        query::{FluxionStorage, ResourceFilter, ResourceKey, ResourceSort, ResourceStore},
+        query::{
+            FluxionStorage, ResourceFilter, ResourceKey, ResourceQuery, ResourceSort, ResourceStore,
+        },
         state::{
             AppEvent, BackendCommand, ObjectType, ResourceScope, SearchTerm,
             SetupPhase::{self, Ready, ResourcesLoaded},
             SetupState,
         },
         terminal::Term,
+        workspace::{TabView, Workspace},
     },
     cluster::{
         search::{SearchData, SearchIndex, Searchable},
@@ -430,9 +433,36 @@ impl App {
         };
 
         let mut resource_filter = ResourceFilters::new();
-        let mut overview_ui = Overview::new();
+        let mut workspace = Workspace::new();
 
-        eframe::run_ui_native("App", options, move |mut ui, _frame| {
+        workspace.open_tab(
+            0,
+            1,
+            "Overview".into(),
+            TabView::Overview {
+                namespace: Some("kube-system".into()),
+            },
+        );
+
+        workspace.open_tab(
+            1,
+            1,
+            "Pods".into(),
+            TabView::Collection {
+                query: ResourceQuery {
+                    kind: ResourceKind::Pod,
+                    namespace: None,
+                    name: None,
+                    filter: ResourceFilter::None,
+                    sort: ResourceSort::default(),
+                    search_term: None,
+                    time_at: None,
+                },
+                page: 0,
+            },
+        );
+
+        eframe::run_ui_native("App", options, move |ui, _frame| {
             // terminal_session.pump();
 
             while let Ok(msg) = self
@@ -446,7 +476,7 @@ impl App {
                 self.handle_event(msg);
             }
 
-            overview_ui.overview_ui(&mut ui, &ov_theme);
+            workspace.tab_ui(ui, &ov_theme, &["kube-system".into()]);
             // resource_filter.resource_filter_ui(&mut ctx, &ov_theme, &["kube-system".into()]);
             // let resp = resource_search.search_ui(&mut ctx, &ov_theme);
             // if resp.term {

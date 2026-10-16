@@ -6,13 +6,13 @@ use crate::{
     ui::OvTheme,
 };
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ResourceSearch {
     pub term: String,
     pub sort_type: ResourceSort,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ResourceFilters {
     pub kind: Option<ResourceKind>,
     pub namespaces: Vec<String>,
