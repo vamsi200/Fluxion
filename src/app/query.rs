@@ -18,7 +18,9 @@ use crate::{
 };
 
 use kube::Client;
-use rusqlite::{Connection, params, types::Value};
+use rusqlite::{
+    Connection, fallible_streaming_iterator::FallibleStreamingIterator, params, types::Value,
+};
 
 #[derive(Debug, Clone)]
 pub struct HistoryQuery {
@@ -37,7 +39,7 @@ pub struct HistoryQuery {
 //    filter     = Pending
 //    sort       = NameAsc
 //    limit      = 100
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ResourceQuery {
     pub kind: ResourceKind,
     pub namespace: Option<String>,
@@ -133,7 +135,7 @@ pub trait ResourceStore: Send + Sync {
         &self,
         key: ResourceKey,
         query: ResourceQuery,
-        page_size: i64,
+        page_idx: i64,
     ) -> impl Future<Output = anyhow::Result<Option<ObjectType>>> + Send;
 
     fn locate(
@@ -158,7 +160,9 @@ fn decompress_resource(kind: ResourceKind, blob: &[u8]) -> anyhow::Result<Resour
             ResourceObject::StatefulSet(decompress_object::<StatefulSet>(blob)?)
         }
         ResourceKind::CronJob => ResourceObject::CronJob(decompress_object::<CronJob>(blob)?),
-        other => anyhow::bail!("Unsupported resource kind: {:?}", other),
+        other => {
+            anyhow::bail!("Unsupported resource kind: {:?}", other)
+        }
     })
 }
 
@@ -297,8 +301,23 @@ impl ResourceStore for FluxionStorage {
                     ResourceObject::Namespace,
                     ObjectType::Namespaces
                 ),
+
+                ResourceKind::Deployment => collect_objects!(
+                    rows,
+                    ResourceKind::Deployment,
+                    ResourceObject::Deployment,
+                    ObjectType::Deployments
+                ),
+
+                ResourceKind::StatefulSet => collect_objects!(
+                    rows,
+                    ResourceKind::StatefulSet,
+                    ResourceObject::StatefulSet,
+                    ObjectType::StatefulSets
+                ),
+
                 _ => {
-                    panic!()
+                    return anyhow::bail!("invalid resource kind: {:?}", query.kind);
                 }
             };
 
@@ -357,12 +376,13 @@ pub struct PreparedResourceQuery {
 }
 
 fn build_where(key: &ResourceKey, query: &ResourceQuery) -> PreparedResourceQuery {
-    let mut sql = String::from("WHERE resources.cluster_id = ? AND resources.kind = ?");
+    let mut sql = String::from("WHERE resources.cluster_id = ?");
+    let mut params = vec![Value::Integer(key.cluster_id)];
 
-    let mut params = vec![
-        Value::Integer(key.cluster_id),
-        Value::Text(query.kind.label().to_string()),
-    ];
+    if query.kind != ResourceKind::All {
+        sql.push_str(" AND resources.kind = ?");
+        params.push(Value::Text(query.kind.as_str().to_string()));
+    }
 
     // None means all namespaces.
     if let Some(namespace) = &query.namespace {

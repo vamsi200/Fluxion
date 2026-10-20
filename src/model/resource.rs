@@ -320,6 +320,7 @@ impl NodeStatus {
     }
 }
 
+// key here is page_idx
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NamespaceResources {
     pub pods: HashMap<i64, Arc<Vec<Pod>>>,

@@ -136,6 +136,8 @@ pub enum AppEvent {
     ContextInfo(Context),
     NavigateToResource(Arc<ResourceObject>),
     LogLine(Vec<LogLine>),
+    LoadOverviewData(ObjectType),
+    LoadState(LoadState),
 }
 
 #[derive(Debug, PartialEq)]
@@ -164,6 +166,7 @@ pub enum BackendCommand {
     SearchDaThing(ResourceKey),
     Search(SearchTerm),
     FetchLogs(ResourceRef),
+    LoadOverviewData,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -205,4 +208,13 @@ pub enum SearchCommand {
     Remove(ResourceRef),
     Update(SearchData),
     Rebuild(Vec<SearchData>),
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum LoadState {
+    #[default]
+    NotLoaded,
+    Loading,
+    Loaded,
+    Failed,
 }

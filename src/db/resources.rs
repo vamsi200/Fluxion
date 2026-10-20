@@ -3,7 +3,7 @@ use std::path::Path;
 
 use r2d2::PooledConnection;
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::Connection;
+use rusqlite::{Connection, fallible_streaming_iterator::FallibleStreamingIterator};
 
 pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
     //NOTE: to self, except journal_mode all of them need to called per connection

@@ -48,6 +48,11 @@ pub mod colors {
     pub const RED: Color32 = Color32::from_rgb(0xf8, 0x71, 0x71);
 }
 
+pub enum TableMode {
+    Preview { limit: usize },
+    Full,
+}
+
 pub struct Button<'a> {
     text: &'a str,
     enabled: bool,
@@ -330,6 +335,12 @@ pub fn sidebar(ui: &mut egui::Ui, t: &OvTheme, state: &mut AppState, open: &mut 
             ui.spacing_mut().item_spacing.y = 2.0;
 
             let nodes_active = state.view_state.view == View::Nodes;
+            let overview_active = state.view_state.view == View::Overview;
+
+            if nav_item(ui, t, "Overview", None, overview_active).clicked {
+                state.view_state.view = View::Overview;
+            }
+
             if nav_item(ui, t, "Nodes", None, nodes_active).clicked {
                 state.view_state.view = View::Nodes;
             }
@@ -355,7 +366,9 @@ pub fn sidebar(ui: &mut egui::Ui, t: &OvTheme, state: &mut AppState, open: &mut 
                 .max_height(240.0)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
-                    for n in state.data.namespace_data.as_ref() {
+                    if nav_item(ui, t, "All Namespaces", None, true).clicked {}
+
+                    for n in state.data.namespace_data.values().flat_map(|x| x.iter()) {
                         if !q.is_empty() && !n.name.to_lowercase().contains(&q) {
                             continue;
                         }

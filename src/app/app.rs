@@ -1,14 +1,14 @@
 #![allow(unused)]
 
 use crate::{
-    HIGHLIGHT,
+    HIGHLIGHT, OVERVIEW_TABLE_SIZE,
     activity::{ResourceKind, ResourceRef},
     app::{
         query::{
             FluxionStorage, ResourceFilter, ResourceKey, ResourceQuery, ResourceSort, ResourceStore,
         },
         state::{
-            AppEvent, BackendCommand, ObjectType, ResourceScope, SearchTerm,
+            AppEvent, BackendCommand, LoadState, ObjectType, ResourceScope, SearchTerm,
             SetupPhase::{self, Ready, ResourcesLoaded},
             SetupState,
         },
@@ -34,7 +34,9 @@ use crate::{
         deployments::deployments_view,
         inspection::{InspectorObject, InspectorTab, inspector_panel},
         logs::{LogLine, LogPane, OpEntry, logs_panel},
-        namespaces::{NamespaceMetadata, make_namespace_data, namespace_view},
+        namespaces::{
+            NamespaceMetadata, NamespacePreview, make_namespace_data, resource_tables_ui,
+        },
         nodes::{node_overview, nodes_collection},
         overview::Overview,
         pods::pods_view,
@@ -134,10 +136,10 @@ pub struct BackendHandle {
 
 #[derive(Default)]
 pub struct Data {
-    pub node_data: Arc<Vec<Node>>,
-    pub namespace_data: Arc<Vec<Namespace>>,
+    pub node_data: HashMap<i64, Arc<Vec<Node>>>,
+    pub namespace_data: HashMap<i64, Arc<Vec<Namespace>>>,
     pub namespace_resources: HashMap<String, NamespaceResources>,
-    pub pod_data: Arc<Vec<Pod>>,
+    pub pod_data: HashMap<i64, Arc<Vec<Pod>>>,
     pub deployment_data: Vec<Deployment>,
     pub service_data: Option<Vec<ServiceAccount>>,
     pub config_maps_data: Option<Vec<ConfigMap>>,
@@ -157,6 +159,7 @@ pub struct AppState {
     pub backend_handle: Option<BackendHandle>,
     pub log_pane: LogPane,
     pub log_line: Vec<LogLine>,
+    pub overview_state: LoadState,
 }
 
 #[derive(Default)]
@@ -173,6 +176,10 @@ pub struct App {
 }
 
 impl App {
+    pub fn pods_len(&self) -> usize {
+        self.state.data.pod_data.len()
+    }
+
     pub fn handle_event(&mut self, event: AppEvent) -> anyhow::Result<()> {
         match event {
             AppEvent::ConfigLoaded(config) => {
@@ -221,13 +228,13 @@ impl App {
                 match scope {
                     ResourceScope::Cluster => match object {
                         ObjectType::Nodes(nodes) => {
-                            self.state.data.node_data = nodes;
+                            self.state.data.node_data.insert(page_idx, nodes);
                         }
                         ObjectType::Namespaces(namespaces) => {
-                            self.state.data.namespace_data = namespaces;
+                            self.state.data.namespace_data.insert(page_idx, namespaces);
                         }
                         ObjectType::Pods(pods) => {
-                            self.state.data.pod_data = pods;
+                            self.state.data.pod_data.insert(page_idx, pods);
                         }
 
                         _ => {}
@@ -243,21 +250,19 @@ impl App {
 
                         match object {
                             ObjectType::Pods(pods) => {
-                                resources.pods.insert(self.state.page_idx, pods);
+                                resources.pods.insert(page_idx, pods);
                             }
                             ObjectType::Deployments(deployments) => {
-                                resources
-                                    .deployments
-                                    .insert(self.state.page_idx, deployments);
+                                resources.deployments.insert(page_idx, deployments);
                             }
                             ObjectType::NetworkServices(ns) => {
-                                resources.network_services.insert(self.state.page_idx, ns);
+                                resources.network_services.insert(page_idx, ns);
                             }
                             ObjectType::ConfigMaps(cm) => {
-                                resources.configmaps.insert(self.state.page_idx, cm);
+                                resources.configmaps.insert(page_idx, cm);
                             }
                             ObjectType::Secrets(secrets) => {
-                                resources.secrets.insert(self.state.page_idx, secrets);
+                                resources.secrets.insert(page_idx, secrets);
                             }
                             _ => {}
                         }
@@ -266,6 +271,37 @@ impl App {
 
                 self.state.data.loading = false;
                 self.state.data.error = None;
+            }
+            AppEvent::LoadOverviewData(object) => {
+                let resources = self
+                    .state
+                    .data
+                    .namespace_resources
+                    .entry(String::from("Overview"))
+                    .or_default();
+
+                match object {
+                    ObjectType::Pods(pods) => {
+                        resources.pods.insert(0, pods);
+                    }
+                    ObjectType::Namespaces(ns) => {
+                        log::info!("ns: {ns:?}");
+                    }
+
+                    ObjectType::Deployments(deployments) => {
+                        resources.deployments.insert(0, deployments);
+                    }
+                    ObjectType::NetworkServices(ns) => {
+                        resources.network_services.insert(0, ns);
+                    }
+                    ObjectType::ConfigMaps(cm) => {
+                        resources.configmaps.insert(0, cm);
+                    }
+                    ObjectType::Secrets(secrets) => {
+                        resources.secrets.insert(0, secrets);
+                    }
+                    _ => {}
+                }
             }
             AppEvent::ObjectFailed(err) => {
                 self.state.data.error = Some(err);
@@ -351,6 +387,7 @@ impl App {
                 _ => {}
             },
             AppEvent::LogLine(log) => self.state.log_line.extend(log),
+            AppEvent::LoadState(st) => self.state.overview_state = st,
             _ => {}
         }
 
@@ -364,13 +401,47 @@ pub struct ClusterConfigInfo {
     pub config: Config,
 }
 
+#[derive(Default)]
+pub struct OverviewData<'a> {
+    metadata: NamespaceMetadata,
+    preview: NamespacePreview<'a>,
+}
+
 impl App {
+    pub fn overview_data<'a>(
+        resources: &'a NamespaceResources,
+    ) -> anyhow::Result<OverviewData<'a>> {
+        let nd = make_namespace_data(resources)?;
+        Ok(OverviewData {
+            metadata: nd.0,
+            preview: nd.1,
+        })
+    }
+
+    pub fn pods_view<'a>(
+        &'a self,
+        table_mode: TableMode,
+        namespace: Option<&'a str>,
+    ) -> Box<dyn Iterator<Item = &'a Pod> + 'a> {
+        match table_mode {
+            TableMode::Preview { limit } => {
+                if let Some(data) = self.state.data.pod_data.get(&0) {
+                    Box::new(data[..self.pods_len().min(limit)].iter())
+                } else {
+                    Box::new(std::iter::empty())
+                }
+            }
+
+            TableMode::Full => self.pods(namespace),
+        }
+    }
+
     pub fn pods<'a>(
         &'a self,
         namespace: Option<&'a str>,
     ) -> Box<dyn Iterator<Item = &'a Pod> + 'a> {
         match namespace {
-            None => Box::new(self.state.data.pod_data.iter()),
+            None => Box::new(self.state.data.pod_data.values().flat_map(|v| v.iter())),
 
             Some(ns) => Box::new(
                 self.state
@@ -435,33 +506,25 @@ impl App {
         let mut resource_filter = ResourceFilters::new();
         let mut workspace = Workspace::new();
 
-        workspace.open_tab(
-            0,
-            1,
-            "Overview".into(),
-            TabView::Overview {
-                namespace: Some("kube-system".into()),
-            },
-        );
+        // workspace.open_tab(
+        //     1,
+        //     1,
+        //     "Pods".into(),
+        //     TabView::Collection {
+        //         query: ResourceQuery {
+        //             kind: ResourceKind::Pod,
+        //             namespace: None,
+        //             name: None,
+        //             filter: ResourceFilter::None,
+        //             sort: ResourceSort::default(),
+        //             search_term: None,
+        //             time_at: None,
+        //         },
+        //         page: 0,
+        //     },
+        // );
 
-        workspace.open_tab(
-            1,
-            1,
-            "Pods".into(),
-            TabView::Collection {
-                query: ResourceQuery {
-                    kind: ResourceKind::Pod,
-                    namespace: None,
-                    name: None,
-                    filter: ResourceFilter::None,
-                    sort: ResourceSort::default(),
-                    search_term: None,
-                    time_at: None,
-                },
-                page: 0,
-            },
-        );
-
+        let mut open_inspect = false;
         eframe::run_ui_native("App", options, move |ui, _frame| {
             // terminal_session.pump();
 
@@ -476,7 +539,6 @@ impl App {
                 self.handle_event(msg);
             }
 
-            workspace.tab_ui(ui, &ov_theme, &["kube-system".into()]);
             // resource_filter.resource_filter_ui(&mut ctx, &ov_theme, &["kube-system".into()]);
             // let resp = resource_search.search_ui(&mut ctx, &ov_theme);
             // if resp.term {
@@ -485,244 +547,296 @@ impl App {
 
             // let command = terminal_view(ctx, &ov_theme, &mut terminal_session);
 
-            // match self.state.setup_view {
-            //     SetupView::Boot => {
-            //         boot_app.update(ctx, &mut self.state, &theme);
-            //     }
-            //     SetupView::ConfigSource => {
-            //         config_source_app.update(ctx, &mut self.state, &theme);
-            //     }
-            //     SetupView::ContextSelection => {
-            //         context_selection_app.update(ctx, &mut self.state, &theme);
-            //     }
-            //     SetupView::Main => {
-            //         inspector_panel(
-            //             ctx,
-            //             &ov_theme,
-            //             &mut true,
-            //             &mut inspector_tab,
-            //             Some(&obj),
-            //             false,
-            //         );
-            //
-            //         let actions = top_bar(
-            //             ctx,
-            //             &OvTheme::default(),
-            //             &mut self.selected_context,
-            //             &self.contexts,
-            //             false,
-            //         );
-            //
-            //         logs_panel(
-            //             &mut ctx,
-            //             &ov_theme,
-            //             &mut self.state.log_pane,
-            //             &self.state.log_line,
-            //             &[],
-            //             &vec![String::from("test"), String::from("test1")],
-            //         );
-            //
-            //         let palette_action = cmd_pallete.show(
-            //             &ctx,
-            //             &ov_theme,
-            //             self.search_items.as_slice(),
-            //             actions.palette,
-            //         );
-            //
-            //         if palette_action.is_some() {
-            //             match palette_action.unwrap() {
-            //                 PaletteAction::Search(s_term) => {
-            //                     self.state
-            //                         .backend_handle
-            //                         .as_ref()
-            //                         .unwrap()
-            //                         .commands
-            //                         .try_send(BackendCommand::Search(SearchTerm {
-            //                             cluster_id: self.context_id,
-            //                             term: s_term,
-            //                         }));
-            //                 }
-            //                 PaletteAction::Selected(uid) => {
-            //                     self.state
-            //                         .backend_handle
-            //                         .as_ref()
-            //                         .unwrap()
-            //                         .commands
-            //                         .try_send(BackendCommand::SearchDaThing(ResourceKey {
-            //                             cluster_id: self.context_id,
-            //                             uid: uid.to_string(),
-            //                         }));
-            //                 }
-            //             }
-            //         }
-            //
-            //         egui::Panel::left("nav")
-            //             .exact_size(196.0)
-            //             .resizable(false)
-            //             .frame(
-            //                 egui::Frame::NONE
-            //                     .fill(ov_theme.card_bg)
-            //                     .inner_margin(Margin::symmetric(0, 8)),
-            //             )
-            //             .show(ctx, |ui| {
-            //                 let r = ui.max_rect();
-            //                 ui.painter().vline(
-            //                     r.right(),
-            //                     r.y_range(),
-            //                     Stroke::new(1.0, ov_theme.card_border),
-            //                 );
-            //
-            //                 sidebar(ui, &ov_theme, &mut self.state, &mut self.open);
-            //             });
-            //
-            //         let central_panel = egui::containers::panel::CentralPanel::default()
-            //             .frame(egui::Frame::NONE.fill(colors::BG));
-            //
-            //         if let Some(ref resource) = pending_logs {
-            //             let ns = self
-            //                 .state
-            //                 .view_state
-            //                 .selected_namespace
-            //                 .clone()
-            //                 .unwrap_or_default();
-            //
-            //             self.state.log_pane.open_session(
-            //                 format!("logs: {}", resource.uid),
-            //                 "logs",
-            //                 resource.name.clone(),
-            //                 format!(
-            //                     "kubectl --context {} -n {} logs pod/{} --all-containers=true",
-            //                     self.selected_context, ns, resource.name
-            //                 ), // making up random bs
-            //             );
-            //
-            //             let _ = self
-            //                 .state
-            //                 .backend_handle
-            //                 .as_ref()
-            //                 .unwrap()
-            //                 .commands
-            //                 .try_send(BackendCommand::FetchLogs(resource.clone()));
-            //
-            //             ctx.request_repaint();
-            //         }
-            //
-            //         match self.state.view_state.view {
-            //             View::Nodes => {
-            //                 central_panel.show(ctx, |ui| {
-            //                     match self.state.view_state.selected_node.as_deref() {
-            //                         Some(node_name) => {
-            //                             if let Some(node) = self
-            //                                 .state
-            //                                 .data
-            //                                 .node_data
-            //                                 .iter()
-            //                                 .find(|n| n.name == node_name)
-            //                             {
-            //                                 node_overview(
-            //                                     ui,
-            //                                     node,
-            //                                     &OvTheme::default(),
-            //                                     &mut self.state.view_state.selected_node,
-            //                                 );
-            //                             }
-            //                         }
-            //
-            //                         None => {
-            //                             nodes_collection(
-            //                                 ui,
-            //                                 &mut self.state.view_state.selected_node,
-            //                                 self.state.data.node_data.as_ref(),
-            //                             );
-            //                         }
-            //                     }
-            //                 });
-            //             }
-            //
-            //             View::Namespaces => {
-            //                 central_panel.show(ctx, |ui| {
-            //                     let Some(namespace_name) =
-            //                         self.state.view_state.selected_namespace.as_deref()
-            //                     else {
-            //                         return;
-            //                     };
-            //
-            //                     let Some(namespace) = self
-            //                         .state
-            //                         .data
-            //                         .namespace_data
-            //                         .as_ref()
-            //                         .iter()
-            //                         .find(|n| n.name == namespace_name)
-            //                     else {
-            //                         return;
-            //                     };
-            //
-            //                     if let Some(resources) =
-            //                         self.state.data.namespace_resources.get(namespace_name)
-            //                     {
-            //                         if let Ok((meta, nsp)) = make_namespace_data(resources) {
-            //                             {
-            //                                 namespace_view(
-            //                                     ui,
-            //                                     namespace,
-            //                                     "",
-            //                                     &meta,
-            //                                     &nsp,
-            //                                     &mut ns_filter,
-            //                                     &OvTheme::default(),
-            //                                 );
-            //                             }
-            //                         }
-            //                     }
-            //                 });
-            //             }
-            //
-            //             View::Pods => {
-            //                 central_panel.show(ctx, |mut ui| {
-            //                     let actions = pods_view(
-            //                         ui,
-            //                         &ov_theme,
-            //                         self.state
-            //                             .view_state
-            //                             .selected_namespace
-            //                             .as_deref()
-            //                             .unwrap_or_default(),
-            //                         self.selected_context.as_ref(),
-            //                         &NamespaceMetadata::default(),
-            //                         &mut ns_filter,
-            //                         self.selected_resource.as_deref(),
-            //                         self.pods(self.state.view_state.selected_namespace.as_deref()),
-            //                     );
-            //
-            //                     pending_logs = actions.logs;
-            //                     if actions.deselect {
-            //                         self.selected_resource = None;
-            //                     } else if let Some(uid) = actions.select {
-            //                         self.selected_resource = Some(uid);
-            //                     }
-            //                 });
-            //             }
-            //
-            //             View::Deployments => {
-            //                 central_panel.show(ctx, |ui| {
-            //                     deployments_view(
-            //                         ui,
-            //                         &ov_theme,
-            //                         "All",
-            //                         "",
-            //                         &NamespaceMetadata::default(),
-            //                         &self.state.data.deployment_data,
-            //                         &mut ns_filter,
-            //                         None,
-            //                     );
-            //                 });
-            //             }
-            //             _ => {}
-            //         }
-            //     }
-            //     _ => ctx.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
-            // }
+            match self.state.setup_view {
+                SetupView::Boot => {
+                    boot_app.update(ui, &mut self.state, &theme);
+                }
+                SetupView::ConfigSource => {
+                    config_source_app.update(ui, &mut self.state, &theme);
+                }
+                SetupView::ContextSelection => {
+                    context_selection_app.update(ui, &mut self.state, &theme);
+                }
+                SetupView::Main => {
+                    inspector_panel(
+                        ui,
+                        &ov_theme,
+                        &mut open_inspect,
+                        &mut inspector_tab,
+                        Some(&obj),
+                        false,
+                    );
+
+                    let actions = top_bar(
+                        ui,
+                        &OvTheme::default(),
+                        &mut self.selected_context,
+                        &self.contexts,
+                        false,
+                    );
+
+                    logs_panel(
+                        ui,
+                        &ov_theme,
+                        &mut self.state.log_pane,
+                        &self.state.log_line,
+                        &[],
+                        &vec![String::from("test"), String::from("test1")],
+                    );
+
+                    let palette_action = cmd_pallete.show(
+                        &ui,
+                        &ov_theme,
+                        self.search_items.as_slice(),
+                        actions.palette,
+                    );
+
+                    if palette_action.is_some() {
+                        match palette_action.unwrap() {
+                            PaletteAction::Search(s_term) => {
+                                self.state
+                                    .backend_handle
+                                    .as_ref()
+                                    .unwrap()
+                                    .commands
+                                    .try_send(BackendCommand::Search(SearchTerm {
+                                        cluster_id: self.context_id,
+                                        term: s_term,
+                                    }));
+                            }
+                            PaletteAction::Selected(uid) => {
+                                self.state
+                                    .backend_handle
+                                    .as_ref()
+                                    .unwrap()
+                                    .commands
+                                    .try_send(BackendCommand::SearchDaThing(ResourceKey {
+                                        cluster_id: self.context_id,
+                                        uid: uid.to_string(),
+                                    }));
+                            }
+                        }
+                    }
+
+                    egui::Panel::left("nav")
+                        .exact_size(196.0)
+                        .resizable(true)
+                        .frame(
+                            egui::Frame::NONE
+                                .fill(ov_theme.card_bg)
+                                .inner_margin(Margin::symmetric(0, 8)),
+                        )
+                        .show(ui, |ui| {
+                            let r = ui.max_rect();
+                            ui.painter().vline(
+                                r.right(),
+                                r.y_range(),
+                                Stroke::new(1.0, ov_theme.card_border),
+                            );
+
+                            sidebar(ui, &ov_theme, &mut self.state, &mut self.open);
+                        });
+
+                    let central_panel = egui::containers::panel::CentralPanel::default()
+                        .frame(egui::Frame::NONE.fill(colors::BG));
+
+                    if let Some(ref resource) = pending_logs {
+                        let ns = self
+                            .state
+                            .view_state
+                            .selected_namespace
+                            .clone()
+                            .unwrap_or_default();
+
+                        self.state.log_pane.open_session(
+                            format!("logs: {}", resource.uid),
+                            "logs",
+                            resource.name.clone(),
+                            format!(
+                                "kubectl --context {} -n {} logs pod/{} --all-containers=true",
+                                self.selected_context, ns, resource.name
+                            ),
+                        );
+
+                        let _ = self
+                            .state
+                            .backend_handle
+                            .as_ref()
+                            .unwrap()
+                            .commands
+                            .try_send(BackendCommand::FetchLogs(resource.clone()));
+
+                        ui.request_repaint();
+                    }
+
+                    match self.state.view_state.view {
+                        View::Overview => {
+                            if matches!(self.state.overview_state, LoadState::NotLoaded) {
+                                self.state
+                                    .backend_handle
+                                    .as_ref()
+                                    .unwrap()
+                                    .commands
+                                    .try_send(BackendCommand::LoadOverviewData);
+                            }
+
+                            central_panel.show(ui, |ui| {
+                                egui::Frame::NONE.fill(ov_theme.terminal_bg).show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        workspace.tab_ui(ui, &ov_theme);
+                                        resource_search.search_ui(ui, &ov_theme);
+                                        ui.horizontal(|ui| {
+                                            resource_filter.resource_filter_ui(
+                                                ui,
+                                                &ov_theme,
+                                                &["kube-system".into()],
+                                            );
+                                        });
+
+                                        if let Some(resource) = self
+                                            .state
+                                            .data
+                                            .namespace_resources
+                                            .get(&String::from("Overview"))
+                                        {
+                                            if let Ok((meta, nsp)) = make_namespace_data(resource) {
+                                                {
+                                                    resource_tables_ui(
+                                                        ui,
+                                                        "nothing",
+                                                        "",
+                                                        &meta,
+                                                        &nsp,
+                                                        &mut ns_filter,
+                                                        &OvTheme::default(),
+                                                    );
+                                                }
+                                            }
+                                        }
+                                    });
+                                });
+                            });
+                        }
+
+                        View::Nodes => {
+                            central_panel.show(ui, |ui| {
+                                match self.state.view_state.selected_node.as_deref() {
+                                    Some(node_name) => {
+                                        if let Some(node) =
+                                            self.state.data.node_data.values().find_map(|n| {
+                                                n.iter().find(|x| x.name == node_name)
+                                            })
+                                        {
+                                            node_overview(
+                                                ui,
+                                                node,
+                                                &OvTheme::default(),
+                                                &mut self.state.view_state.selected_node,
+                                            );
+                                        }
+                                    }
+
+                                    None => {
+                                        let len = self.state.data.node_data.values().count();
+
+                                        nodes_collection(
+                                            ui,
+                                            &mut self.state.view_state.selected_node,
+                                            self.state
+                                                .data
+                                                .node_data
+                                                .values()
+                                                .flat_map(|x| x.iter()),
+                                            len,
+                                        );
+                                    }
+                                }
+                            });
+                        }
+
+                        View::Namespaces => {
+                            central_panel.show(ui, |ui| {
+                                let Some(namespace_name) =
+                                    self.state.view_state.selected_namespace.as_deref()
+                                else {
+                                    return;
+                                };
+
+                                let Some(namespace) = self
+                                    .state
+                                    .data
+                                    .namespace_data
+                                    .values()
+                                    .find_map(|x| x.iter().find(|n| n.name == namespace_name))
+                                else {
+                                    return;
+                                };
+
+                                if let Some(resources) =
+                                    self.state.data.namespace_resources.get(namespace_name)
+                                {
+                                    if let Ok((meta, nsp)) = make_namespace_data(resources) {
+                                        {
+                                            resource_tables_ui(
+                                                ui,
+                                                "something",
+                                                "",
+                                                &meta,
+                                                &nsp,
+                                                &mut ns_filter,
+                                                &OvTheme::default(),
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+                        }
+
+                        View::Pods => {
+                            central_panel.show(ui, |mut ui| {
+                                let actions = pods_view(
+                                    ui,
+                                    &ov_theme,
+                                    self.state
+                                        .view_state
+                                        .selected_namespace
+                                        .as_deref()
+                                        .unwrap_or_default(),
+                                    self.selected_context.as_ref(),
+                                    &NamespaceMetadata::default(),
+                                    &mut ns_filter,
+                                    self.selected_resource.as_deref(),
+                                    self.pods(self.state.view_state.selected_namespace.as_deref()),
+                                );
+
+                                pending_logs = actions.logs;
+                                if actions.deselect {
+                                    self.selected_resource = None;
+                                } else if let Some(uid) = actions.select {
+                                    self.selected_resource = Some(uid);
+                                }
+                            });
+                        }
+
+                        View::Deployments => {
+                            central_panel.show(ui, |ui| {
+                                deployments_view(
+                                    ui,
+                                    &ov_theme,
+                                    "All",
+                                    "",
+                                    &NamespaceMetadata::default(),
+                                    &self.state.data.deployment_data,
+                                    &mut ns_filter,
+                                    None,
+                                );
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                _ => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+            }
 
             ui.request_repaint();
         })

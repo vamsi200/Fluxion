@@ -166,7 +166,12 @@ fn data_row(ui: &mut egui::Ui, row: &NodeRow, selected: bool) -> bool {
     if resp.clicked() { true } else { false }
 }
 
-pub fn nodes_collection(ui: &mut egui::Ui, selected_node: &mut Option<String>, nodes: &[Node]) {
+pub fn nodes_collection<'a>(
+    ui: &mut egui::Ui,
+    selected_node: &mut Option<String>,
+    nodes: impl Iterator<Item = &'a Node>,
+    len: usize,
+) {
     ui.horizontal(|ui| {
         ui.label(
             RichText::new("Nodes")
@@ -192,7 +197,7 @@ pub fn nodes_collection(ui: &mut egui::Ui, selected_node: &mut Option<String>, n
 
     ui.horizontal(|ui| {
         ui.label(
-            RichText::new(format!("{} objects", nodes.len()))
+            RichText::new(format!("{} objects", len))
                 .monospace()
                 .size(11.0)
                 .color(colors::FG_1),

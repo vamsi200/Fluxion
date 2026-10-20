@@ -37,7 +37,7 @@ pub fn pods_view<'a>(
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            out.header = generic_header(ui, t, "Pods", context, ns, meta, filter, false, false);
+            // out.header = generic_header(ui, t, "Pods", context, ns, meta, filter, false, false);
 
             let q = filter.query.to_lowercase();
 

@@ -199,7 +199,7 @@ pub fn compress_object<T: serde::Serialize>(data: T) -> anyhow::Result<Vec<u8>> 
 
 pub fn decompress_object<T>(data: &[u8]) -> anyhow::Result<T>
 where
-    T: DeserializeOwned,
+    T: DeserializeOwned + std::fmt::Debug,
 {
     let decompressed = zstd::decode_all(data)?;
     let object = rmp_serde::from_slice::<T>(&decompressed)?;
@@ -243,6 +243,8 @@ pub async fn handle_batches(
                 })
                 .await?;
         }
+
+        log::info!("page_idx: {}", batch.page_idx);
 
         batch_id += 1;
     }

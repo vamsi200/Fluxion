@@ -25,6 +25,7 @@ pub enum TabView {
     Collection {
         query: ResourceQuery,
         page: usize,
+        page_size: usize,
     },
     // Separate Tab for when clicking on a particular resource
     Resource {
@@ -78,9 +79,9 @@ impl Workspace {
         }
     }
 
-    pub fn tab_ui(&mut self, ui: &mut Ui, t: &OvTheme, namespaces: &[String]) {
-        egui::Frame::NONE.fill(t.card_bg).show(ui, |ui| {
-            ui.horizontal(|ui| {
+    pub fn tab_ui(&mut self, ui: &mut Ui, t: &OvTheme) {
+        ui.vertical(|ui| {
+            if self.tabs.is_empty() {
                 for tab in &self.tabs {
                     if ui
                         .selectable_label(self.active == Some(tab.id), &tab.title)
@@ -90,21 +91,23 @@ impl Workspace {
                     }
                 }
 
-                let Some(active) = self.active else {
-                    return;
-                };
-
-                let Some(tab) = &self.tabs.iter().find(|x| x.id == active) else {
-                    return;
-                };
-
-                match &tab.view {
-                    TabView::Overview { namespace } => {
-                        self.overview.overview_ui(ui, &t, namespaces);
+                match self.active {
+                    None => {
+                        self.overview.overview_ui(ui, &t);
                     }
-                    _ => {}
+                    Some(active) => {
+                        let Some(tab) = &self.tabs.iter().find(|x| x.id == active) else {
+                            return;
+                        };
+                        match &tab.view {
+                            TabView::Overview { namespace } => {
+                                self.overview.overview_ui(ui, &t);
+                            }
+                            _ => {}
+                        }
+                    }
                 }
-            });
+            }
         });
     }
 }

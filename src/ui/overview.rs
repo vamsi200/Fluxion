@@ -1,10 +1,14 @@
-use egui::{RichText, Ui};
+use egui::{RichText, Stroke, Ui};
+use egui_extras::{Column, TableBuilder};
 
 use crate::{
     app::state::ObjectType,
-    model::resource::{Deployment, Pod},
+    cluster::search::Searchable,
+    model::resource::{ConfigMap, Deployment, NetworkService, Pod, Secret},
     ui::{
         OvTheme,
+        namespaces::{NamespaceMetadata, NamespacePreview, pod_health},
+        pods::pods_view,
         search::{ResourceFilters, ResourceSearch},
     },
 };
@@ -16,12 +20,12 @@ pub struct Overview {
     pub total_pods: u64,
     pub need_attention: u32,
     pub total_namespaces: u32,
-    pub resource_search: ResourceSearch,
-    pub resource_filters: ResourceFilters,
 }
 
+pub type OverviewPreview<'a> = NamespacePreview<'a>;
+
 impl Overview {
-    pub fn overview_ui(&mut self, ui: &mut Ui, t: &OvTheme, namespaces: &[String]) -> bool {
+    pub fn overview_ui(&mut self, ui: &mut Ui, t: &OvTheme) -> bool {
         let mut attention_clicked = false;
 
         let cards = [
@@ -48,7 +52,7 @@ impl Overview {
         ];
 
         let gap = 4.0;
-        let total_width = ui.available_width().min(600.0);
+        let total_width = ui.available_width().min(400.0);
         let card_width = ((total_width - gap * 3.0) / 4.0).max(0.0);
 
         ui.scope(|ui| {
@@ -125,8 +129,6 @@ impl Overview {
             });
         });
 
-        self.resource_search.search_ui(ui, t);
-        self.resource_filters.resource_filter_ui(ui, t, namespaces);
         attention_clicked
     }
 }

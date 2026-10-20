@@ -158,9 +158,9 @@ fn view_head(ui: &mut egui::Ui, t: &OvTheme, kind: &str, name: &str, chip: Optio
     ui.add_space(12.0);
 }
 
-pub fn namespace_view(
+pub fn resource_tables_ui(
     ui: &mut egui::Ui,
-    ns: &Namespace,
+    ns_name: &str,
     context: &str,
     meta: &NamespaceMetadata,
     preview: &NamespacePreview,
@@ -171,17 +171,17 @@ pub fn namespace_view(
     let mut actions = HeaderActions::default();
 
     egui::ScrollArea::vertical().show(ui, |ui| {
-        actions = generic_header(
-            ui,
-            t,
-            "Namespace",
-            context,
-            &ns.name,
-            meta,
-            filter,
-            false,
-            false,
-        );
+        // actions = generic_header(
+        //     ui,
+        //     t,
+        //     "Namespace",
+        //     context,
+        //     &ns.name,
+        //     meta,
+        //     filter,
+        //     false,
+        //     false,
+        // );
 
         if meta.pods > 0 {
             boxed_table(
@@ -191,7 +191,7 @@ pub fn namespace_view(
                 meta.pods,
                 &["Name", "Ready", "Status", "Restarts", "Node", "Age"],
                 pod_rows(preview.pods, t),
-                ("pods", &ns.name),
+                ("pods", ns_name),
             );
         }
         if meta.deployments > 0 {
@@ -202,7 +202,7 @@ pub fn namespace_view(
                 meta.deployments,
                 &["Name", "Ready", "Image", "Age"],
                 deployment_rows(preview.deployments, t),
-                ("deployments", &ns.name),
+                ("deployments", ns_name),
             );
         }
         if meta.services > 0 {
@@ -213,7 +213,7 @@ pub fn namespace_view(
                 meta.services,
                 &["Name", "Type", "Cluster IP", "Ports", "Age"],
                 service_rows(preview.services),
-                ("services", &ns.name),
+                ("services", ns_name),
             );
         }
         if meta.configmaps > 0 {
@@ -224,7 +224,7 @@ pub fn namespace_view(
                 meta.configmaps,
                 &["Name", "Data", "Age"],
                 configmap_rows(preview.configmaps),
-                ("configmaps", &ns.name),
+                ("configmaps", ns_name),
             );
         }
         if meta.secrets > 0 {
@@ -235,7 +235,7 @@ pub fn namespace_view(
                 meta.secrets,
                 &["Name", "Type", "Data", "Age"],
                 secret_rows(preview.secrets),
-                ("secrets", &ns.name),
+                ("secrets", ns_name),
             );
         }
     });
@@ -411,7 +411,7 @@ fn build_config_rows<'a>(
     rows
 }
 
-#[derive(Default)]
+#[derive(Default, Debug, PartialEq)]
 pub struct NamespaceMetadata {
     pub pods: usize,
     pub deployments: usize,
@@ -423,6 +423,7 @@ pub struct NamespaceMetadata {
     pub degraded: usize,
 }
 
+#[derive(Default, Debug, PartialEq)]
 pub struct NamespacePreview<'a> {
     pub pods: &'a [Pod],
     pub deployments: &'a [Deployment],

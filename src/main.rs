@@ -12,10 +12,10 @@ use Fluxion::{
     api_info,
     app::{
         app::{App, BackendHandle, ClusterConfigInfo, ResourceObject},
-        query::{FluxionStorage, ResourceKey, ResourceStore},
+        query::{FluxionStorage, ResourceKey, ResourceQuery, ResourceStore},
         state::{
             AppEvent::{self},
-            BackendCommand, Context, ObjectType, SearchTerm,
+            BackendCommand, Context, LoadState, ObjectType, SearchTerm,
         },
         terminal::Term,
     },
@@ -34,6 +34,7 @@ use Fluxion::{
     },
     db::resources::{delete_tables, get_stuff, init_db},
     init_dirs,
+    model::resource::NamespaceResources,
     record_cmds::KubectlCommand,
     setup::{
         Cluster, construct_config, get_init_config, get_kube_contexts, get_or_create_cluster_id,
@@ -301,6 +302,54 @@ async fn spawn_cluster_fetcher(
                     }
                 }
             }
+
+            BackendCommand::LoadOverviewData => {
+                let config = get_init_config().unwrap();
+                let selected_context = config.config.selected_context.as_ref();
+                assert_ne!(selected_context, None);
+
+                let cluster_id = if let Some(cluster_id) = cluster_id {
+                    cluster_id
+                } else {
+                    get_or_create_cluster_id(&connection, &selected_context.unwrap()).unwrap()
+                };
+
+                let resource_key = ResourceKey {
+                    cluster_id,
+                    uid: String::new(),
+                };
+
+                let kinds = [
+                    ResourceKind::Pod,
+                    ResourceKind::Deployment,
+                    ResourceKind::DaemonSet,
+                    ResourceKind::StatefulSet,
+                    ResourceKind::CronJob,
+                    ResourceKind::Namespace,
+                ];
+
+                tx.send(AppEvent::LoadState(LoadState::Loading)).await;
+                for kind in kinds.as_ref() {
+                    let query = ResourceQuery {
+                        kind: kind.clone(),
+                        ..Default::default()
+                    };
+
+                    match storage.get_batch(resource_key.clone(), query, 0).await {
+                        Ok(Some(object)) => {
+                            if tx.send(AppEvent::LoadOverviewData(object)).await.is_err() {
+                                break;
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            log::error!("Overview query failed for {kind:?}: {err}");
+                        }
+                    }
+                }
+
+                tx.send(AppEvent::LoadState(LoadState::Loaded)).await;
+            }
         }
     }
 
@@ -426,9 +475,9 @@ async fn main() -> anyhow::Result<()> {
     let (rtx, mut rrx) = tokio::sync::mpsc::channel::<ResourceEvent>(1024);
     let (search_tx, mut search_rx) = tokio::sync::mpsc::channel::<SearchTerm>(10_000);
 
+    // get_stuff(&DB_PATH)?;
     // init_dirs()?;
 
-    // get_batches(&mut connection);
     let tx_clone = tx.clone();
     let another_tx_clone = tx_clone.clone();
 

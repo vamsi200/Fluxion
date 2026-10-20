@@ -17,8 +17,10 @@ use serde::Serialize;
 use tokio::time::{Sleep, sleep};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Default)]
 pub enum ResourceKind {
+    #[default]
+    All,
     Namespace,
     ReplicaSet,
     Pod,
@@ -88,6 +90,7 @@ impl FromSql for ResourceKind {
 impl ResourceKind {
     pub fn label(&self) -> &'static str {
         match self {
+            ResourceKind::All => "all",
             ResourceKind::Namespace => "ns",
             ResourceKind::ReplicaSet => "rs",
             ResourceKind::Pod => "pod",
@@ -152,6 +155,7 @@ impl ResourceKind {
 
     pub fn as_str(&self) -> &'static str {
         match self {
+            ResourceKind::All => "All",
             ResourceKind::Namespace => "Namespace",
             ResourceKind::ReplicaSet => "ReplicaSet",
             ResourceKind::Pod => "Pod",
