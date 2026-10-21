@@ -7,7 +7,7 @@ use crate::{
     convert_labels,
     error::ConvertError,
     get_containers, get_image_generic, impl_age, impl_search_item, object_condition, object_taints,
-    ui::cmd_palette::SearchItem,
+    ui::{cmd_palette::SearchItem, overview::NeedsAttention},
 };
 use k8s_openapi::{
     api::core::v1::{Container, NodeCondition, PodCondition, PodStatus},
@@ -58,6 +58,12 @@ pub struct Node {
     pub taints: Option<Vec<Taint>>,
     pub owner_references: Option<Vec<OwnerReference>>,
     pub labels: String,
+}
+
+impl NeedsAttention for Node {
+    fn needs_attention(&self) -> bool {
+        self.status != NodeStatus::NotReady || self.status != NodeStatus::Unknown
+    }
 }
 
 impl Searchable for Node {
@@ -406,6 +412,12 @@ pub struct Pod {
     pub pod_status: Option<PodStatus>,
     pub containers: Option<Vec<Container>>,
     pub labels: String,
+}
+
+impl NeedsAttention for Pod {
+    fn needs_attention(&self) -> bool {
+        self.status != Some("Running".into())
+    }
 }
 
 impl From<Pod> for ResourceRef {

@@ -20,6 +20,7 @@ pub struct CollectionActions {
     pub logs: Option<ResourceRef>, // inline logs part
     pub yaml: Option<String>,      // editable yaml thingy
     pub deselect: bool,
+    pub close_log_tab: bool,
 }
 
 pub fn pods_view<'a>(

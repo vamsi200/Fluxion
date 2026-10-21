@@ -9,7 +9,7 @@ use crate::{
         ConfigLoadType, ConstructConfig, ContextInfo, ContextSelectionResult, DiscoveredConfig,
         SetupView,
     },
-    ui::{cmd_palette::SearchItem, logs::LogLine},
+    ui::{cmd_palette::SearchItem, logs::LogLine, overview::Overview},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -137,6 +137,7 @@ pub enum AppEvent {
     NavigateToResource(Arc<ResourceObject>),
     LogLine(Vec<LogLine>),
     LoadOverviewData(ObjectType),
+    OverviewInfo(Overview),
     LoadState(LoadState),
 }
 
@@ -154,6 +155,7 @@ pub struct SearchTerm {
 }
 
 // UI to backend communication
+#[derive(Debug)]
 pub enum BackendCommand {
     LoadConfig(ConfigLoadType),
     WithNamespace(String),
@@ -167,6 +169,12 @@ pub enum BackendCommand {
     Search(SearchTerm),
     FetchLogs(ResourceRef),
     LoadOverviewData,
+    CloseLogTab,
+}
+
+pub enum InternalCommand {
+    TabOpen,
+    TabClose,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Default)]

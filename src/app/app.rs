@@ -38,7 +38,7 @@ use crate::{
             NamespaceMetadata, NamespacePreview, make_namespace_data, resource_tables_ui,
         },
         nodes::{node_overview, nodes_collection},
-        overview::Overview,
+        overview::{NeedsAttention, Overview},
         pods::pods_view,
         search::{ResourceFilters, ResourceSearch},
         terminal::{TerminalSession, TerminalType, terminal_view},
@@ -164,6 +164,7 @@ pub struct AppState {
 
 #[derive(Default)]
 pub struct App {
+    pub overview: Overview,
     pub search_index: SearchIndex,
     pub search_items: SearchItems,
     pub context_id: i64,
@@ -284,6 +285,7 @@ impl App {
                     ObjectType::Pods(pods) => {
                         resources.pods.insert(0, pods);
                     }
+
                     ObjectType::Namespaces(ns) => {
                         log::info!("ns: {ns:?}");
                     }
@@ -388,6 +390,7 @@ impl App {
             },
             AppEvent::LogLine(log) => self.state.log_line.extend(log),
             AppEvent::LoadState(st) => self.state.overview_state = st,
+            AppEvent::OverviewInfo(overview) => self.overview = overview,
             _ => {}
         }
 
@@ -525,6 +528,7 @@ impl App {
         // );
 
         let mut open_inspect = false;
+
         eframe::run_ui_native("App", options, move |ui, _frame| {
             // terminal_session.pump();
 
@@ -537,6 +541,7 @@ impl App {
                 .try_recv()
             {
                 self.handle_event(msg);
+                workspace.overview = self.overview.clone();
             }
 
             // resource_filter.resource_filter_ui(&mut ctx, &ov_theme, &["kube-system".into()]);
@@ -575,6 +580,8 @@ impl App {
                         false,
                     );
 
+                    let was_open = self.state.log_pane.open;
+
                     logs_panel(
                         ui,
                         &ov_theme,
@@ -583,6 +590,20 @@ impl App {
                         &[],
                         &vec![String::from("test"), String::from("test1")],
                     );
+
+                    if was_open && !self.state.log_pane.open {
+                        log::info!("sending close..");
+                        if let Err(e) = self
+                            .state
+                            .backend_handle
+                            .as_ref()
+                            .unwrap()
+                            .commands
+                            .try_send(BackendCommand::CloseLogTab)
+                        {
+                            log::info!("{e:?}");
+                        }
+                    }
 
                     let palette_action = cmd_pallete.show(
                         &ui,

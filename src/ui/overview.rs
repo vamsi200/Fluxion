@@ -13,7 +13,32 @@ use crate::{
     },
 };
 
-#[derive(Default)]
+pub trait NeedsAttention {
+    fn needs_attention(&self) -> bool;
+}
+
+pub fn construct_overview_info(overview: &mut Overview, data: &ObjectType) {
+    overview.total_resources += data.len() as u64;
+
+    match data {
+        ObjectType::Pods(pods) => {
+            overview.need_attention += pods.iter().filter(|x| x.needs_attention()).count() as u32;
+            overview.total_pods += pods.len() as u64;
+        }
+
+        ObjectType::Namespaces(ns) => {
+            overview.total_namespaces += ns.len() as u32;
+        }
+
+        ObjectType::Nodes(nodes) => {
+            overview.need_attention += nodes.iter().filter(|x| x.needs_attention()).count() as u32;
+        }
+
+        _ => {}
+    }
+}
+
+#[derive(Default, Debug, PartialEq, Clone)]
 pub struct Overview {
     pub selected_context: String,
     pub total_resources: u64,
@@ -52,7 +77,7 @@ impl Overview {
         ];
 
         let gap = 4.0;
-        let total_width = ui.available_width().min(400.0);
+        let total_width = ui.available_width().min(600.0);
         let card_width = ((total_width - gap * 3.0) / 4.0).max(0.0);
 
         ui.scope(|ui| {

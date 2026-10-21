@@ -329,7 +329,7 @@ impl BootApp {
             BootStep::Done => {
                 ctx.request_repaint();
 
-                if self.done_at.unwrap().elapsed() >= Duration::from_millis(400) {
+                if self.done_at.unwrap().elapsed() >= Duration::from_millis(200) {
                     self.result = self.config.take();
                     app_state.setup_view = SetupView::Main;
                 }

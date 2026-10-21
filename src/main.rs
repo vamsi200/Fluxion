@@ -42,6 +42,7 @@ use Fluxion::{
     },
     ui::{
         logs::{LogLevel, LogLine},
+        overview::{Overview, construct_overview_info},
         terminal::{TerminalSession, TerminalType},
     },
 };
@@ -57,7 +58,7 @@ use kube::{
 };
 use rusqlite::Connection;
 use termwiz::escape::{Action, OperatingSystemCommand};
-use tokio::sync::Notify;
+use tokio::{select, sync::Notify};
 use uuid::Uuid;
 
 async fn spawn_cluster_fetcher(
@@ -70,9 +71,12 @@ async fn spawn_cluster_fetcher(
     let mut cluster: Option<Cluster> = None;
     let mut cluster_id: Option<i64> = None;
     let mut connection = storage.db_pool.get().unwrap();
-    let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<Vec<RawLog>>(1024);
+
+    let mut log_task: Option<tokio::task::JoinHandle<()>> = None;
 
     while let Some(command) = rx.recv().await {
+        log::info!("Received command: {command:?}");
+
         match command {
             BackendCommand::ConnectCluster => match connect_to_cluster(&tx).await {
                 Ok(c) => {
@@ -100,7 +104,7 @@ async fn spawn_cluster_fetcher(
                     let cluster_id = if let Some(cluster_id) = cluster_id {
                         cluster_id
                     } else {
-                        get_or_create_cluster_id(&connection, &selected_context.unwrap()).unwrap()
+                        get_or_create_cluster_id(&connection, selected_context.unwrap()).unwrap()
                     };
 
                     tx.send(AppEvent::ContextInfo(Context {
@@ -108,7 +112,8 @@ async fn spawn_cluster_fetcher(
                         selected_context: selected_context.unwrap().clone(),
                         context_names: config.cluster_name().unwrap_or_default(),
                     }))
-                    .await;
+                    .await
+                    .ok();
 
                     if let Err(e) = handle_batches(
                         &mut connection,
@@ -126,10 +131,14 @@ async fn spawn_cluster_fetcher(
                     }
 
                     let items = storage.suggestion().await;
+
                     if let Err(ref e) = items {
                         log::info!("errored: {e}");
                     }
-                    tx.send(AppEvent::SearchItemsAdded(items.unwrap())).await;
+
+                    tx.send(AppEvent::SearchItemsAdded(items.unwrap()))
+                        .await
+                        .ok();
                 }
             }
 
@@ -187,6 +196,7 @@ async fn spawn_cluster_fetcher(
 
             BackendCommand::WithNamespace(namespace) => {
                 log::info!("loading data for namespace: {namespace}");
+
                 let cluster = match connect_to_cluster(&tx).await {
                     Ok(cluster) => cluster,
                     Err(e) => {
@@ -231,6 +241,7 @@ async fn spawn_cluster_fetcher(
             BackendCommand::WriteConfig(config) => {
                 if let Ok(config) = construct_config(config) {
                     log::info!("writing config..");
+
                     if write_init_config(&config).is_err() {
                         eprintln!(
                             "failed to write to {}, returning...",
@@ -238,6 +249,7 @@ async fn spawn_cluster_fetcher(
                         );
                         return;
                     }
+
                     let _ = tx.send(AppEvent::ConfigWritten).await;
                 } else {
                     eprintln!("Failed to construct config, returning...");
@@ -254,52 +266,73 @@ async fn spawn_cluster_fetcher(
             BackendCommand::SearchDaThing(key) => {
                 if let Ok(resource) = storage.get(key).await {
                     if let Some(obj) = resource {
-                        tx.send(AppEvent::NavigateToResource(obj)).await;
+                        let _ = tx.send(AppEvent::NavigateToResource(obj)).await;
                     }
                 }
             }
+
             BackendCommand::Search(term) => {
-                search_tx.send(term).await;
+                let _ = search_tx.send(term).await;
             }
+
             BackendCommand::FetchLogs(resource_ref) => {
                 if let Some(cluster) = &cluster {
-                    let mut log_params = LogParams {
-                        timestamps: true,
-                        ..Default::default()
-                    };
+                    if let Some(task) = log_task.take() {
+                        task.abort();
+                    }
 
                     let client = cluster.client.clone();
                     let resource = resource_ref.clone();
-                    let log_tx = log_tx.clone();
+                    let tx = tx.clone();
 
-                    tokio::task::spawn(async move {
-                        fetch_logs(client, &resource, &log_tx).await;
-                    });
+                    log_task = Some(tokio::spawn(async move {
+                        let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<Vec<RawLog>>(1024);
 
-                    let mut log_lines = Vec::with_capacity(LOG_BATCH_SIZE);
-                    let source = resource_ref.kind.label().to_string();
+                        let producer = tokio::spawn(async move {
+                            if let Err(e) = fetch_logs(client, &resource, &log_tx).await {
+                                log::error!("Log polling failed: {e}");
+                            }
+                        });
 
-                    while let Some(logs) = log_rx.recv().await {
-                        for log in logs {
-                            log_lines.push(LogLine {
-                                time: log.timestamp.to_string(),
-                                source: source.clone(),
-                                container: String::new(),
-                                level: LogLevel::Info,
-                                message: log.message,
-                            });
+                        let mut log_lines = Vec::with_capacity(LOG_BATCH_SIZE);
+                        let source = resource_ref.kind.label().to_string();
 
-                            if log_lines.len() == LOG_BATCH_SIZE {
-                                tx.send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
-                                    .await;
+                        while let Some(logs) = log_rx.recv().await {
+                            for log in logs {
+                                log_lines.push(LogLine {
+                                    time: log.timestamp.to_string(),
+                                    source: source.clone(),
+                                    container: String::new(),
+                                    level: LogLevel::Info,
+                                    message: log.message,
+                                });
+
+                                if log_lines.len() == LOG_BATCH_SIZE {
+                                    if tx
+                                        .send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
+                                        .await
+                                        .is_err()
+                                    {
+                                        producer.abort();
+                                        return;
+                                    }
+                                }
+                            }
+
+                            if !log_lines.is_empty() {
+                                if tx
+                                    .send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
+                                    .await
+                                    .is_err()
+                                {
+                                    producer.abort();
+                                    return;
+                                }
                             }
                         }
 
-                        if !log_lines.is_empty() {
-                            tx.send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
-                                .await;
-                        }
-                    }
+                        producer.abort();
+                    }));
                 }
             }
 
@@ -311,7 +344,7 @@ async fn spawn_cluster_fetcher(
                 let cluster_id = if let Some(cluster_id) = cluster_id {
                     cluster_id
                 } else {
-                    get_or_create_cluster_id(&connection, &selected_context.unwrap()).unwrap()
+                    get_or_create_cluster_id(&connection, selected_context.unwrap()).unwrap()
                 };
 
                 let resource_key = ResourceKey {
@@ -328,29 +361,60 @@ async fn spawn_cluster_fetcher(
                     ResourceKind::Namespace,
                 ];
 
-                tx.send(AppEvent::LoadState(LoadState::Loading)).await;
+                let mut overview = Overview::default();
+                overview.selected_context = selected_context.unwrap().clone();
+
+                let _ = tx.send(AppEvent::LoadState(LoadState::Loading)).await;
+
                 for kind in kinds.as_ref() {
                     let query = ResourceQuery {
                         kind: kind.clone(),
                         ..Default::default()
                     };
 
-                    match storage.get_batch(resource_key.clone(), query, 0).await {
-                        Ok(Some(object)) => {
-                            if tx.send(AppEvent::LoadOverviewData(object)).await.is_err() {
+                    let mut page_idx = 0;
+
+                    loop {
+                        match storage
+                            .get_batch(resource_key.clone(), query.clone(), page_idx)
+                            .await
+                        {
+                            Ok(Some(object)) if object.len() > 0 => {
+                                construct_overview_info(&mut overview, &object);
+
+                                if page_idx == 0 {
+                                    let _ = tx.send(AppEvent::LoadOverviewData(object)).await;
+                                }
+
+                                page_idx += 1;
+                            }
+
+                            Ok(None) | Ok(Some(_)) => break,
+
+                            Err(err) => {
+                                log::error!("Overview query failed for {kind:?}: {err}");
                                 break;
                             }
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            log::error!("Overview query failed for {kind:?}: {err}");
                         }
                     }
                 }
 
-                tx.send(AppEvent::LoadState(LoadState::Loaded)).await;
+                let _ = tx.send(AppEvent::OverviewInfo(overview)).await;
+                let _ = tx.send(AppEvent::LoadState(LoadState::Loaded)).await;
+            }
+
+            BackendCommand::CloseLogTab => {
+                log::info!("Stopping log session");
+
+                if let Some(task) = log_task.take() {
+                    task.abort();
+                }
             }
         }
+    }
+
+    if let Some(task) = log_task.take() {
+        task.abort();
     }
 
     log::info!("backend command channel closed");

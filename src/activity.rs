@@ -452,21 +452,26 @@ pub async fn fetch_logs(
     log_params.since_time = Some(timestamp);
 
     loop {
-        println!("sleeping 5secs...");
-        tokio::time::sleep(Duration::from_secs(5)).await;
+        tokio::select! {
+            _ = log_send_channel.closed() => break Ok(()),
+            _ =  tokio::time::sleep(Duration::from_secs(5)) => {
+                let new_logs = fetch_logs_since::<k8s_openapi::api::core::v1::Pod>(
+                    client.clone(),
+                    resource,
+                    &log_params,
+                ).await?;
 
-        let new_logs = fetch_logs_since::<k8s_openapi::api::core::v1::Pod>(
-            client.clone(),
-            resource,
-            &log_params,
-        )
-        .await?;
+                if let Some(last_line) = new_logs.last() {
+                    last_ts = last_line.timestamp;
+                }
 
-        if let Some(last_line) = new_logs.last() {
-            last_ts = last_line.timestamp;
+                if log_send_channel.send(new_logs).await.is_err() {
+                    break Ok(());
+                }
+
+            }
         }
-
-        log_send_channel.send(new_logs).await?;
+        println!("sleeping 5secs...");
     }
 }
 
