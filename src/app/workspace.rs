@@ -2,12 +2,17 @@
 
 use std::arch::x86_64;
 
-use egui::Ui;
+use egui::Rect;
+use egui::{Pos2, Stroke, Ui, Vec2};
 
 use crate::{
     activity::ResourceRef,
     app::query::ResourceQuery,
-    ui::{OvTheme, overview::Overview},
+    ui::{
+        OvTheme,
+        logs::{DockLayout, log_tab},
+        overview::Overview,
+    },
 };
 pub type TabId = u64;
 
@@ -109,5 +114,210 @@ impl Workspace {
                 }
             }
         });
+    }
+}
+
+pub enum DockContent {
+    Logs,
+    Terminal,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub enum DockTab {
+    Logs(String),
+    Terminal(String),
+    Operations,
+}
+
+pub struct DockSession {
+    pub id: String,
+    pub title: String,
+    pub kind: String,
+}
+
+#[derive(Default)]
+pub struct DockPane {
+    pub open: bool,
+    pub layout: DockLayout,
+    pub sessions: Vec<DockSession>,
+    pub active: Option<DockTab>,
+}
+
+impl DockPane {
+    pub fn open_logs(&mut self, id: String, title: String) {
+        if !self.sessions.iter().any(|s| s.id == id) {
+            self.sessions.push(DockSession {
+                id: id.clone(),
+                title,
+                kind: "logs".into(),
+            });
+        }
+
+        self.active = Some(DockTab::Logs(id));
+        self.open = true;
+    }
+
+    pub fn open_terminal(&mut self, id: String, title: String) {
+        if !self.sessions.iter().any(|s| s.id == id) {
+            self.sessions.push(DockSession {
+                id: id.clone(),
+                title,
+                kind: "shell".into(),
+            });
+        }
+
+        self.active = Some(DockTab::Terminal(id));
+        self.open = true;
+    }
+
+    pub fn open_operations(&mut self) {
+        self.active = Some(DockTab::Operations);
+        self.open = true;
+    }
+
+    pub fn close_tab(&mut self, tab: &DockTab) {
+        match tab {
+            DockTab::Logs(id) | DockTab::Terminal(id) => {
+                self.sessions.retain(|s| &s.id != id);
+            }
+            DockTab::Operations => {}
+        }
+
+        if self.active.as_ref() == Some(tab) {
+            self.active = self.sessions.last().map(|s| {
+                if s.kind == "shell" {
+                    DockTab::Terminal(s.id.clone())
+                } else {
+                    DockTab::Logs(s.id.clone())
+                }
+            });
+        }
+
+        if self.active.is_none() {
+            self.open = false;
+        }
+    }
+}
+
+pub fn dock_tabs(ui: &mut egui::Ui, t: &OvTheme, dock: &mut DockPane) {
+    let mut close = None;
+    let mut activate = None;
+
+    egui::Frame::NONE.fill(t.card_bg).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+
+        ui.horizontal(|ui| {
+            ui.set_height(30.0);
+
+            for session in &dock.sessions {
+                let tab = if session.kind == "shell" {
+                    DockTab::Terminal(session.id.clone())
+                } else {
+                    DockTab::Logs(session.id.clone())
+                };
+
+                let active = dock.active.as_ref() == Some(&tab);
+                let title: String = session.title.chars().take(20).collect();
+
+                let (clicked, closed) = log_tab(
+                    ui,
+                    t,
+                    &format!("{} · {}", session.kind, title),
+                    active,
+                    true,
+                );
+
+                if clicked {
+                    activate = Some(tab.clone());
+                }
+
+                if closed {
+                    close = Some(tab);
+                }
+            }
+
+            let active = dock.active == Some(DockTab::Operations);
+
+            let (clicked, _) = log_tab(ui, t, "Operations", active, false);
+
+            if clicked {
+                activate = Some(DockTab::Operations);
+            }
+        });
+    });
+
+    if let Some(tab) = activate {
+        dock.active = Some(tab);
+    }
+
+    if let Some(tab) = close {
+        dock.close_tab(&tab);
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PanelContent {
+    Logs,
+    Terminal,
+}
+
+pub fn panel(
+    ctx: &mut egui::Ui,
+    t: &OvTheme,
+    dock: &mut DockPane,
+    content: impl FnOnce(&mut egui::Ui, &mut DockPane),
+) {
+    if !dock.open {
+        return;
+    }
+
+    let screen = ctx.content_rect();
+    let frame = egui::Frame::NONE
+        .fill(t.terminal_bg)
+        .stroke(Stroke::new(1.0, t.card_border));
+
+    let layout = dock.layout;
+
+    let render = |ui: &mut egui::Ui| {
+        dock_tabs(ui, t, dock);
+        content(ui, dock);
+    };
+
+    match layout {
+        DockLayout::Bottom => {
+            egui::Panel::bottom("dock_bottom")
+                .resizable(true)
+                .default_size(250.0)
+                .frame(frame)
+                .show(ctx, render);
+        }
+        DockLayout::Right => {
+            egui::Panel::right("dock_right")
+                .resizable(true)
+                .frame(frame)
+                .show(ctx, render);
+        }
+        DockLayout::Floating => {
+            egui::Window::new("dock_floating")
+                .resizable(true)
+                .default_size(Vec2::new(screen.width() * 0.76, screen.height() * 0.5))
+                .frame(frame)
+                .show(ctx.ctx(), render);
+        }
+        DockLayout::Maximized => {
+            let rect = Rect::from_min_max(
+                Pos2::new(screen.left(), screen.top() + 42.0),
+                Pos2::new(screen.right(), screen.bottom() - 30.0),
+            );
+
+            egui::Window::new("dock_maximized")
+                .title_bar(false)
+                .movable(false)
+                .resizable(false)
+                .fixed_rect(rect)
+                .frame(frame)
+                .show(ctx.ctx(), render);
+        }
     }
 }

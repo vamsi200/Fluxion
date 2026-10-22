@@ -13,7 +13,7 @@ use crate::{
             SetupState,
         },
         terminal::Term,
-        workspace::{TabView, Workspace},
+        workspace::{DockPane, DockTab, PanelContent, TabView, Workspace, panel},
     },
     cluster::{
         search::{SearchData, SearchIndex, Searchable},
@@ -33,7 +33,9 @@ use crate::{
         cmd_palette::{CommandPalette, PaletteAction, SearchItem, SearchItems},
         deployments::deployments_view,
         inspection::{InspectorObject, InspectorTab, inspector_panel},
-        logs::{LogLine, LogPane, OpEntry, logs_panel},
+        logs::{
+            DockLayout, LogLine, LogPane, OpEntry, OperationsLog, logs_content, operations_content,
+        },
         namespaces::{
             NamespaceMetadata, NamespacePreview, make_namespace_data, resource_tables_ui,
         },
@@ -47,7 +49,7 @@ use crate::{
     },
 };
 use anyhow::Context;
-use egui::{Margin, Stroke, ThemePreference};
+use egui::{Margin, Stroke, ThemePreference, panel};
 use log::info;
 use rayon::iter::IntoParallelRefIterator;
 use std::{
@@ -157,6 +159,7 @@ pub struct AppState {
     pub setup: SetupState,
     pub setup_view: SetupView,
     pub backend_handle: Option<BackendHandle>,
+    pub dock_pane: DockPane,
     pub log_pane: LogPane,
     pub log_line: Vec<LogLine>,
     pub overview_state: HashMap<ResourceKind, LoadState>,
@@ -509,25 +512,190 @@ impl App {
             .flat_map(|batch| batch.iter())
     }
 
+    fn handle_backend_events(&mut self, workspace: &mut Workspace) {
+        while let Ok(msg) = self
+            .state
+            .backend_handle
+            .as_mut()
+            .unwrap()
+            .events
+            .try_recv()
+        {
+            self.handle_event(msg);
+            workspace.overview = self.overview.clone();
+        }
+    }
+
+    fn handle_palette_action(&mut self, action: PaletteAction) {
+        let command = match action {
+            PaletteAction::Search(term) => BackendCommand::Search(SearchTerm {
+                cluster_id: self.context_id,
+                term,
+            }),
+            PaletteAction::Selected(uid) => BackendCommand::SearchDaThing(ResourceKey {
+                cluster_id: self.context_id,
+                uid: uid.to_string(),
+            }),
+        };
+
+        let _ = self
+            .state
+            .backend_handle
+            .as_ref()
+            .unwrap()
+            .commands
+            .try_send(command);
+    }
+
+    fn selected_pod_resource(&self) -> Option<ResourceRef> {
+        self.pods(self.state.view_state.selected_namespace.as_deref())
+            .find(|p| Some(p.uid.as_ref()) == self.selected_resource.as_deref())
+            .map(|p| p.search_data().resource)
+    }
+
+    fn open_terminal(&mut self, resource: &ResourceRef) {
+        self.state
+            .dock_pane
+            .open_terminal(format!("shell: {}", resource.uid), resource.name.clone());
+    }
+
+    fn open_logs(&mut self, resource: &ResourceRef) {
+        // let ns = self
+        //     .state
+        //     .view_state
+        //     .selected_namespace
+        //     .clone()
+        //     .unwrap_or_default();
+
+        let _ = self
+            .state
+            .backend_handle
+            .as_ref()
+            .unwrap()
+            .commands
+            .try_send(BackendCommand::FetchLogs(resource.clone()));
+
+        self.state
+            .dock_pane
+            .open_logs(format!("logs: {}", resource.uid), "logs".into());
+    }
+
+    fn close_logs_if_needed(&mut self, was_open: bool) {
+        if was_open && !self.state.dock_pane.open {
+            log::info!("sending close..");
+            if let Err(e) = self
+                .state
+                .backend_handle
+                .as_ref()
+                .unwrap()
+                .commands
+                .try_send(BackendCommand::CloseLogTab)
+            {
+                log::info!("{e:?}");
+            }
+        }
+    }
+
+    fn sidebar_ui(&mut self, ui: &mut egui::Ui, theme: &OvTheme) {
+        egui::Panel::left("nav")
+            .exact_size(196.0)
+            .resizable(true)
+            .frame(
+                egui::Frame::NONE
+                    .fill(theme.card_bg)
+                    .inner_margin(Margin::symmetric(0, 8)),
+            )
+            .show(ui, |ui| {
+                let r = ui.max_rect();
+                ui.painter()
+                    .vline(r.right(), r.y_range(), Stroke::new(1.0, theme.card_border));
+
+                sidebar(ui, theme, &mut self.state, &mut self.open);
+            });
+    }
+
+    fn nodes_ui(&mut self, ui: &mut egui::Ui) {
+        match self.state.view_state.selected_node.as_deref() {
+            Some(node_name) => {
+                if let Some(node) = self
+                    .state
+                    .data
+                    .node_data
+                    .values()
+                    .find_map(|n| n.iter().find(|x| x.name == node_name))
+                {
+                    node_overview(
+                        ui,
+                        node,
+                        &OvTheme::default(),
+                        &mut self.state.view_state.selected_node,
+                    );
+                }
+            }
+            None => {
+                let len = self.state.data.node_data.values().count();
+
+                nodes_collection(
+                    ui,
+                    &mut self.state.view_state.selected_node,
+                    self.state.data.node_data.values().flat_map(|x| x.iter()),
+                    len,
+                );
+            }
+        }
+    }
+
+    fn namespaces_ui(&mut self, ui: &mut egui::Ui, ns_filter: &mut NamespaceFilter) {
+        let Some(namespace_name) = self.state.view_state.selected_namespace.as_deref() else {
+            return;
+        };
+
+        let Some(_namespace) = self
+            .state
+            .data
+            .namespace_data
+            .values()
+            .find_map(|x| x.iter().find(|n| n.name == namespace_name))
+        else {
+            return;
+        };
+
+        if let Some(resources) = self.state.data.namespace_resources.get(namespace_name) {
+            if let Ok((meta, nsp)) = make_namespace_data(resources) {
+                resource_tables_ui(
+                    ui,
+                    "something",
+                    "",
+                    &meta,
+                    &nsp,
+                    ns_filter,
+                    &OvTheme::default(),
+                );
+            }
+        }
+    }
+
     pub async fn app(mut self) -> eframe::Result<()> {
         let options = eframe::NativeOptions {
             renderer: eframe::Renderer::Wgpu,
             ..Default::default()
         };
 
-        let mut result = None;
-        let mut config_source_app = ConfigSourceApp::new(result.clone());
+        let mut config_source_app = ConfigSourceApp::new(None);
         let mut context_selection_app = ContextSelectionApp::new();
-
-        let mut get_config_result = None;
-        let mut boot_app = BootApp::new(get_config_result);
+        let mut boot_app = BootApp::new(None);
         let mut cmd_pallete = CommandPalette::default();
         let theme = FluxionTheme::default();
-        let mut ns_filter = NamespaceFilter::default();
         let ov_theme = OvTheme::default();
-        let mut pending_logs: Option<ResourceRef> = None;
+        let mut ns_filter = NamespaceFilter::default();
+        let mut resource_filter = ResourceFilters::new();
+        let mut workspace = Workspace::new();
         let mut inspector_tab = InspectorTab::Overview;
-        let mut terminal = Term::local("zsh").context("terminal creation").unwrap();
+        let mut logs_resource_ref: Option<ResourceRef> = None;
+        let mut open_inspect = false;
+
+        let mut operations_log = OperationsLog::All;
+
         let mut resource_search = ResourceSearch {
             term: String::new(),
             sort_type: ResourceSort::NameAsc,
@@ -537,67 +705,29 @@ impl App {
             id: String::new(),
             command: String::new(),
             terminal_type: TerminalType::Local,
-            term: terminal,
+            term: Term::local("zsh").context("terminal creation").unwrap(),
             connected: true,
             focus_pending: true,
             size: (0, 0),
         };
 
-        let mut resource_filter = ResourceFilters::new();
-        let mut workspace = Workspace::new();
-
-        // workspace.open_tab(
-        //     1,
-        //     1,
-        //     "Pods".into(),
-        //     TabView::Collection {
-        //         query: ResourceQuery {
-        //             kind: ResourceKind::Pod,
-        //             namespace: None,
-        //             name: None,
-        //             filter: ResourceFilter::None,
-        //             sort: ResourceSort::default(),
-        //             search_term: None,
-        //             time_at: None,
-        //         },
-        //         page: 0,
-        //     },
-        // );
-
-        let mut open_inspect = false;
+        let mut active_content = None;
+        let mut dock_pane = DockPane {
+            open: false,
+            layout: DockLayout::default(),
+            active: None,
+            sessions: vec![],
+        };
 
         eframe::run_ui_native("App", options, move |ui, _frame| {
             terminal_session.pump();
-
-            while let Ok(msg) = self
-                .state
-                .backend_handle
-                .as_mut()
-                .unwrap()
-                .events
-                .try_recv()
-            {
-                self.handle_event(msg);
-                workspace.overview = self.overview.clone();
-            }
-
-            // resource_filter.resource_filter_ui(&mut ctx, &ov_theme, &["kube-system".into()]);
-            // let resp = resource_search.search_ui(&mut ctx, &ov_theme);
-            // if resp.term {
-            //     println!("{}", resource_search.term);
-            // }
-
-            // let command = terminal_view(ui, &ov_theme, &mut terminal_session);
+            self.handle_backend_events(&mut workspace);
 
             match self.state.setup_view {
-                SetupView::Boot => {
-                    boot_app.update(ui, &mut self.state, &theme);
-                }
-                SetupView::ConfigSource => {
-                    config_source_app.update(ui, &mut self.state, &theme);
-                }
+                SetupView::Boot => boot_app.update(ui, &mut self.state, &theme),
+                SetupView::ConfigSource => config_source_app.update(ui, &mut self.state, &theme),
                 SetupView::ContextSelection => {
-                    context_selection_app.update(ui, &mut self.state, &theme);
+                    context_selection_app.update(ui, &mut self.state, &theme)
                 }
                 SetupView::Main => {
                     self.active_view = self.state.view_state.view;
@@ -619,121 +749,69 @@ impl App {
                         false,
                     );
 
+                    if inspector_actions.logs {
+                        logs_resource_ref = self.selected_pod_resource();
+                    }
+
+                    panel(
+                        ui,
+                        &ov_theme,
+                        &mut self.state.dock_pane,
+                        |ui, dock| match dock.active.clone() {
+                            Some(DockTab::Logs(_)) => {
+                                logs_content(
+                                    ui,
+                                    &ov_theme,
+                                    &mut self.state.log_pane,
+                                    &self.state.log_line,
+                                    &[],
+                                );
+                            }
+                            Some(DockTab::Terminal(_)) => {
+                                terminal_view(ui, &ov_theme, &mut terminal_session);
+                            }
+                            Some(DockTab::Operations) => {
+                                operations_content(ui, &ov_theme, &[], &mut operations_log);
+                            }
+                            None => {}
+                        },
+                    );
+
+                    if inspector_actions.shell {
+                        active_content = Some(PanelContent::Terminal);
+                        dock_pane.open = true;
+                        self.open_terminal(&self.selected_pod_resource().unwrap());
+                    }
+
                     let actions = top_bar(
                         ui,
-                        &OvTheme::default(),
+                        &ov_theme,
                         &mut self.selected_context,
                         &self.contexts,
                         false,
                     );
 
                     let was_open = self.state.log_pane.open;
+                    self.close_logs_if_needed(was_open);
 
-                    logs_panel(
-                        ui,
-                        &ov_theme,
-                        &mut self.state.log_pane,
-                        &self.state.log_line,
-                        &[],
-                        &vec![String::from("test"), String::from("test1")],
-                    );
-
-                    if was_open && !self.state.log_pane.open {
-                        log::info!("sending close..");
-                        if let Err(e) = self
-                            .state
-                            .backend_handle
-                            .as_ref()
-                            .unwrap()
-                            .commands
-                            .try_send(BackendCommand::CloseLogTab)
-                        {
-                            log::info!("{e:?}");
-                        }
-                    }
-
-                    let palette_action = cmd_pallete.show(
+                    if let Some(action) = cmd_pallete.show(
                         &ui,
                         &ov_theme,
                         self.search_items.as_slice(),
                         actions.palette,
-                    );
-
-                    if palette_action.is_some() {
-                        match palette_action.unwrap() {
-                            PaletteAction::Search(s_term) => {
-                                self.state
-                                    .backend_handle
-                                    .as_ref()
-                                    .unwrap()
-                                    .commands
-                                    .try_send(BackendCommand::Search(SearchTerm {
-                                        cluster_id: self.context_id,
-                                        term: s_term,
-                                    }));
-                            }
-                            PaletteAction::Selected(uid) => {
-                                self.state
-                                    .backend_handle
-                                    .as_ref()
-                                    .unwrap()
-                                    .commands
-                                    .try_send(BackendCommand::SearchDaThing(ResourceKey {
-                                        cluster_id: self.context_id,
-                                        uid: uid.to_string(),
-                                    }));
-                            }
-                        }
+                    ) {
+                        self.handle_palette_action(action);
                     }
 
-                    egui::Panel::left("nav")
-                        .exact_size(196.0)
-                        .resizable(true)
-                        .frame(
-                            egui::Frame::NONE
-                                .fill(ov_theme.card_bg)
-                                .inner_margin(Margin::symmetric(0, 8)),
-                        )
-                        .show(ui, |ui| {
-                            let r = ui.max_rect();
-                            ui.painter().vline(
-                                r.right(),
-                                r.y_range(),
-                                Stroke::new(1.0, ov_theme.card_border),
-                            );
-
-                            sidebar(ui, &ov_theme, &mut self.state, &mut self.open);
-                        });
+                    self.sidebar_ui(ui, &ov_theme);
 
                     let central_panel = egui::containers::panel::CentralPanel::default()
                         .frame(egui::Frame::NONE.fill(colors::BG));
 
-                    if let Some(ref resource) = pending_logs {
-                        let ns = self
-                            .state
-                            .view_state
-                            .selected_namespace
-                            .clone()
-                            .unwrap_or_default();
-
-                        self.state.log_pane.open_session(
-                            format!("logs: {}", resource.uid),
-                            "logs",
-                            resource.name.clone(),
-                            format!(
-                                "kubectl --context {} -n {} logs pod/{} --all-containers=true",
-                                self.selected_context, ns, resource.name
-                            ),
-                        );
-
-                        let _ = self
-                            .state
-                            .backend_handle
-                            .as_ref()
-                            .unwrap()
-                            .commands
-                            .try_send(BackendCommand::FetchLogs(resource.clone()));
-
+                    if let Some(resource) = logs_resource_ref.take() {
+                        active_content = Some(PanelContent::Logs);
+                        dock_pane.open = true;
+                        self.open_logs(&resource);
                         ui.request_repaint();
                     }
 
@@ -754,109 +832,35 @@ impl App {
                                             );
                                         });
 
-                                        if let Some(resource) = self
-                                            .state
-                                            .data
-                                            .namespace_resources
-                                            .get(&String::from("Overview"))
+                                        if let Some(resource) =
+                                            self.state.data.namespace_resources.get("Overview")
                                         {
                                             if let Ok((meta, nsp)) = make_namespace_data(resource) {
-                                                {
-                                                    resource_tables_ui(
-                                                        ui,
-                                                        "nothing",
-                                                        "",
-                                                        &meta,
-                                                        &nsp,
-                                                        &mut ns_filter,
-                                                        &OvTheme::default(),
-                                                    );
-                                                }
+                                                resource_tables_ui(
+                                                    ui,
+                                                    "nothing",
+                                                    "",
+                                                    &meta,
+                                                    &nsp,
+                                                    &mut ns_filter,
+                                                    &ov_theme,
+                                                );
                                             }
                                         }
                                     });
                                 });
                             });
                         }
-
                         View::Nodes => {
-                            central_panel.show(ui, |ui| {
-                                match self.state.view_state.selected_node.as_deref() {
-                                    Some(node_name) => {
-                                        if let Some(node) =
-                                            self.state.data.node_data.values().find_map(|n| {
-                                                n.iter().find(|x| x.name == node_name)
-                                            })
-                                        {
-                                            node_overview(
-                                                ui,
-                                                node,
-                                                &OvTheme::default(),
-                                                &mut self.state.view_state.selected_node,
-                                            );
-                                        }
-                                    }
-
-                                    None => {
-                                        let len = self.state.data.node_data.values().count();
-
-                                        nodes_collection(
-                                            ui,
-                                            &mut self.state.view_state.selected_node,
-                                            self.state
-                                                .data
-                                                .node_data
-                                                .values()
-                                                .flat_map(|x| x.iter()),
-                                            len,
-                                        );
-                                    }
-                                }
-                            });
+                            central_panel.show(ui, |ui| self.nodes_ui(ui));
                         }
-
                         View::Namespaces => {
-                            central_panel.show(ui, |ui| {
-                                let Some(namespace_name) =
-                                    self.state.view_state.selected_namespace.as_deref()
-                                else {
-                                    return;
-                                };
-
-                                let Some(namespace) = self
-                                    .state
-                                    .data
-                                    .namespace_data
-                                    .values()
-                                    .find_map(|x| x.iter().find(|n| n.name == namespace_name))
-                                else {
-                                    return;
-                                };
-
-                                if let Some(resources) =
-                                    self.state.data.namespace_resources.get(namespace_name)
-                                {
-                                    if let Ok((meta, nsp)) = make_namespace_data(resources) {
-                                        {
-                                            resource_tables_ui(
-                                                ui,
-                                                "something",
-                                                "",
-                                                &meta,
-                                                &nsp,
-                                                &mut ns_filter,
-                                                &OvTheme::default(),
-                                            );
-                                        }
-                                    }
-                                }
-                            });
+                            central_panel.show(ui, |ui| self.namespaces_ui(ui, &mut ns_filter));
                         }
-
                         View::Pods => {
                             self.request_overview(ResourceKind::Pod);
 
-                            central_panel.show(ui, |mut ui| {
+                            central_panel.show(ui, |ui| {
                                 workspace.tab_ui(ui, &ov_theme);
                                 let actions = pods_view(
                                     ui,
@@ -873,7 +877,10 @@ impl App {
                                     self.pods(self.state.view_state.selected_namespace.as_deref()),
                                 );
 
-                                pending_logs = actions.logs;
+                                if actions.logs_resource_ref.is_some() {
+                                    logs_resource_ref = actions.logs_resource_ref;
+                                }
+
                                 if actions.deselect {
                                     self.selected_resource = None;
                                     open_inspect = false;
@@ -883,7 +890,6 @@ impl App {
                                 }
                             });
                         }
-
                         View::Deployments => {
                             central_panel.show(ui, |ui| {
                                 deployments_view(

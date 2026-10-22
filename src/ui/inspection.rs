@@ -61,6 +61,7 @@ pub struct InspectorActions {
     pub toggle_pin: bool,
     pub expand: bool,
     pub logs: bool,
+    pub shell: bool,
     pub open_related: Option<String>, // id of the clicked related object
 }
 
@@ -208,10 +209,10 @@ pub fn inspector_panel(
     let screen_w = ctx.content_rect().width();
     let can_log = matches!(
         obj.kind.as_str(),
-        "Pods" | "Deployments" | "StatefulSets" | "DaemonSets"
+        "Pod" | "Deployment" | "StatefulSet" | "DaemonSet"
     );
-    let is_pod = obj.kind == "Pods";
-    let can_port = matches!(obj.kind.as_str(), "Pods" | "Services");
+    let is_pod = obj.kind == "Pod";
+    let can_port = matches!(obj.kind.as_str(), "Pod" | "Service");
 
     egui::Panel::right("inspector")
         .resizable(true)
@@ -276,7 +277,9 @@ pub fn inspector_panel(
                             a.logs = true;
                         }
                         if is_pod {
-                            let _ = action_btn(ui, t, "Shell"); // TODO
+                            if action_btn(ui, t, "Shell") {
+                                a.shell = true;
+                            }
                         }
                         if can_port {
                             let _ = action_btn(ui, t, "Port-Forward"); // TODO

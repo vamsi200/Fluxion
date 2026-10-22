@@ -15,10 +15,10 @@ use crate::{
 #[derive(Default)]
 pub struct CollectionActions {
     pub header: HeaderActions,
-    pub select: Option<String>,    // single click: select + open inspector
-    pub open: Option<String>,      // double click: open full object view
-    pub logs: Option<ResourceRef>, // inline logs part
-    pub yaml: Option<String>,      // editable yaml thingy
+    pub select: Option<String>, // single click: select + open inspector
+    pub open: Option<String>,   // double click: open full object view
+    pub logs_resource_ref: Option<ResourceRef>, // inline logs part
+    pub yaml: Option<String>,   // editable yaml thingy
     pub deselect: bool,
     pub close_log_tab: bool,
 }
@@ -191,7 +191,7 @@ pub fn pods_view<'a>(
                                         .clicked()
                                     {
                                         out.select = Some(p.uid.clone());
-                                        out.logs = Some(p.search_data().resource);
+                                        out.logs_resource_ref = Some(p.search_data().resource);
                                     }
                                 });
 

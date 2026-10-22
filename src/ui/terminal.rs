@@ -136,26 +136,14 @@ fn to_c32(c: termwiz::color::SrgbaTuple) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
-pub fn terminal_view(
-    ui: &mut egui::Ui,
-    t: &OvTheme,
-    term: &mut TerminalSession,
-) -> Option<(u16, u16)> {
-    // let (dot, label) = if term.connected {
-    //     (t.ok, "connected")
-    // } else {
-    //     (t.warn, "connecting")
-    // };
-    // ui.horizontal(|ui| {
-    //     ui.label(RichText::new(label).monospace().size(10.0).color(t.muted));
-    // });
-
+pub fn terminal_view(ui: &mut egui::Ui, t: &OvTheme, term: &mut TerminalSession) {
     ui.label(
         RichText::new(&term.command)
             .monospace()
             .size(10.0)
             .color(t.muted),
     );
+
     ui.add_space(8.0);
 
     let font = FontId::monospace(12.0);
@@ -163,18 +151,19 @@ pub fn terminal_view(
         .painter()
         .layout_no_wrap("M".into(), font.clone(), Color32::WHITE)
         .size();
-    let avail = ui.available_size();
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(avail.x, avail.y.max(160.0)), Sense::click());
-    let pad = 10.0;
-    let cols = (((rect.width() - pad * 2.0) / cell.x).floor() as usize).max(2);
-    let rows = (((rect.height() - pad * 2.0) / cell.y).floor() as usize).max(2);
+
+    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+
+    let cols = ((rect.width() / cell.x).floor() as usize).max(2);
+    let rows = ((rect.height() / cell.y).floor() as usize).max(2);
 
     let id = resp.id;
+
     if term.focus_pending || resp.clicked() {
         ui.memory_mut(|m| m.request_focus(id));
         term.focus_pending = false;
     }
+
     ui.memory_mut(|m| {
         m.set_focus_lock_filter(
             id,
@@ -186,12 +175,13 @@ pub fn terminal_view(
             },
         )
     });
+
     let focused = ui.memory(|m| m.has_focus(id));
+
     if focused {
         forward_input(ui, &mut term.term.terminal);
     }
 
-    let mut resized = None;
     if term.size != (rows, cols) {
         term.term.terminal.resize(TerminalSize {
             rows,
@@ -200,20 +190,22 @@ pub fn terminal_view(
             pixel_height: (rows as f32 * cell.y) as usize,
             dpi: 0,
         });
+
         term.size = (rows, cols);
-        resized = Some((rows as u16, cols as u16));
     }
 
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, t.terminal_bg);
+
+    painter.rect_filled(rect, 0.0, t.terminal_bg);
+
     painter.rect_stroke(
         rect,
-        2.0,
+        0.0,
         Stroke::new(1.0, if focused { t.accent } else { t.card_border }),
         StrokeKind::Inside,
     );
 
-    let origin = rect.min + Vec2::splat(pad);
+    let origin = rect.min;
     let palette = term.term.terminal.palette();
     let screen = term.term.terminal.screen();
     let vis_rows = term.term.terminal.get_size().rows;
@@ -223,7 +215,6 @@ pub fn terminal_view(
     for (r, line) in lines.iter().enumerate() {
         let y = origin.y + r as f32 * cell.y;
 
-        // group neighbouring cells with the same colour into one text call
         let mut run = String::new();
         let mut run_col = 0usize;
         let mut run_color = t.value;
@@ -249,6 +240,7 @@ pub fn terminal_view(
             }
 
             let col = c.cell_index();
+
             if let Some(bg) = bg {
                 painter.rect_filled(
                     Rect::from_min_size(
@@ -269,14 +261,18 @@ pub fn terminal_view(
                         font.clone(),
                         run_color,
                     );
+
                     run.clear();
                 }
+
                 run_col = col;
                 run_color = fg;
             }
+
             run.push_str(c.str());
             next_col = col + c.width();
         }
+
         if !run.is_empty() {
             painter.text(
                 Pos2::new(origin.x + run_col as f32 * cell.x, y),
@@ -290,6 +286,7 @@ pub fn terminal_view(
 
     let cur = term.term.terminal.cursor_pos();
     let cur_row = cur.y as isize;
+
     if cur_row >= 0 && (cur_row as usize) < vis_rows {
         let r = Rect::from_min_size(
             Pos2::new(
@@ -298,12 +295,11 @@ pub fn terminal_view(
             ),
             cell,
         );
+
         if focused {
             painter.rect_filled(r, 0.0, t.accent.gamma_multiply(0.7));
         } else {
             painter.rect_stroke(r, 0.0, Stroke::new(1.0, t.accent), StrokeKind::Inside);
         }
     }
-
-    resized
 }

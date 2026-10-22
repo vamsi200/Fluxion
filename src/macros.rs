@@ -468,3 +468,13 @@ macro_rules! collect_objects {
         $output(Arc::new(objects))
     }};
 }
+
+#[macro_export]
+macro_rules! render_panel_content {
+    ($ui:expr, $t:expr, $pane:expr, $lines:expr, $ops:expr, $containers:expr, $terminal:expr) => {
+        match $terminal {
+            Some(session) => terminal_view($ui, $t, session),
+            None => logs_content($ui, $t, $pane, $lines, $ops, $containers),
+        }
+    };
+}
