@@ -27,6 +27,7 @@ static NEXT_TERMINAL_ID: AtomicU64 = AtomicU64::new(1);
 pub struct LocalSession {
     pub pair: portable_pty::PtyPair,
     pub child: Box<dyn portable_pty::Child + Send + Sync>,
+    pub exited: bool,
 }
 
 impl Drop for LocalSession {
@@ -39,6 +40,7 @@ pub struct PodSession {
     pub process: AttachedProcess,
     pub input_task: JoinHandle<anyhow::Result<()>>,
     pub output_task: JoinHandle<anyhow::Result<()>>,
+    pub exited: bool,
 }
 
 impl Drop for PodSession {
@@ -129,7 +131,11 @@ impl Term {
         let writer = pair.master.take_writer()?;
         let child = pair.slave.spawn_command(command)?;
 
-        let session = LocalSession { pair, child };
+        let session = LocalSession {
+            pair,
+            child,
+            exited: false,
+        };
 
         let terminal = Terminal::new(
             TerminalSize::default(),
@@ -262,6 +268,7 @@ impl Term {
                 process,
                 input_task,
                 output_task,
+                exited: false,
             }),
             id: Self::next_id(),
         })
@@ -271,13 +278,38 @@ impl Term {
         self.id
     }
 
+    pub fn has_exited(&mut self) -> bool {
+        match &mut self.session {
+            Session::Local(session) => {
+                if session.exited {
+                    return true;
+                }
+
+                match session.child.try_wait() {
+                    Ok(Some(_)) => {
+                        session.exited = true;
+                        true
+                    }
+                    Ok(None) => false,
+                    Err(error) => {
+                        log::error!("failed to check terminal process: {error}");
+                        false
+                    }
+                }
+            }
+            Session::Pod(_) => false,
+        }
+    }
+
     pub fn kill(&mut self) {
         self.reader.close();
 
         match &mut self.session {
             Session::Local(session) => {
-                if let Err(error) = session.child.kill() {
-                    eprintln!("failed to stop local terminal: {error}");
+                if !session.exited {
+                    if let Err(error) = session.child.kill() {
+                        log::error!("failed to stop local terminal: {error}");
+                    }
                 }
             }
             Session::Pod(session) => {

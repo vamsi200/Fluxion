@@ -2,8 +2,8 @@
 
 use std::arch::x86_64;
 
-use egui::Rect;
 use egui::{Pos2, Stroke, Ui, Vec2};
+use egui::{Rect, RichText};
 
 use crate::{
     activity::ResourceRef,
@@ -117,6 +117,12 @@ impl Workspace {
     }
 }
 
+#[derive(Debug)]
+pub enum DockAction {
+    CloseLogs(String),
+    CloseTerminal(String),
+}
+
 pub enum DockContent {
     Logs,
     Terminal,
@@ -175,13 +181,20 @@ impl DockPane {
         self.open = true;
     }
 
-    pub fn close_tab(&mut self, tab: &DockTab) {
-        match tab {
-            DockTab::Logs(id) | DockTab::Terminal(id) => {
-                self.sessions.retain(|s| &s.id != id);
-            }
-            DockTab::Operations => {}
-        }
+    pub fn close_tab(&mut self, tab: &DockTab) -> Option<DockAction> {
+        let action = match tab {
+            DockTab::Logs(id) => DockAction::CloseLogs(id.clone()),
+            DockTab::Terminal(id) => DockAction::CloseTerminal(id.clone()),
+            DockTab::Operations => return None,
+        };
+
+        self.sessions.retain(|s| {
+            &s.id
+                != match tab {
+                    DockTab::Logs(id) | DockTab::Terminal(id) => id,
+                    DockTab::Operations => unreachable!(),
+                }
+        });
 
         if self.active.as_ref() == Some(tab) {
             self.active = self.sessions.last().map(|s| {
@@ -191,21 +204,25 @@ impl DockPane {
                     DockTab::Logs(s.id.clone())
                 }
             });
+
+            if self.active.is_none() {
+                self.open = false;
+            }
         }
 
-        if self.active.is_none() {
-            self.open = false;
-        }
+        Some(action)
     }
 }
 
-pub fn dock_tabs(ui: &mut egui::Ui, t: &OvTheme, dock: &mut DockPane) {
+pub fn dock_tabs(ui: &mut egui::Ui, t: &OvTheme, dock: &mut DockPane) -> Option<DockAction> {
     let mut close = None;
     let mut activate = None;
+    let mut hide = false;
+    let mut toggle_max = false;
 
     egui::Frame::NONE.fill(t.card_bg).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
 
         ui.horizontal(|ui| {
             ui.set_height(30.0);
@@ -238,12 +255,41 @@ pub fn dock_tabs(ui: &mut egui::Ui, t: &OvTheme, dock: &mut DockPane) {
             }
 
             let active = dock.active == Some(DockTab::Operations);
-
-            let (clicked, _) = log_tab(ui, t, "Operations", active, false);
+            let (clicked, _) = log_tab(ui, t, "Operations Log", active, false);
 
             if clicked {
                 activate = Some(DockTab::Operations);
             }
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
+                ui.add_space(6.0);
+
+                if ui
+                    .add(egui::Button::new(RichText::new("×").color(t.muted)).frame(false))
+                    .on_hover_text("Hide")
+                    .clicked()
+                {
+                    hide = true;
+                }
+
+                egui::ComboBox::from_id_salt("dock_layout")
+                    .width(90.0)
+                    .selected_text(RichText::new(dock.layout.label()).monospace().size(10.0))
+                    .show_ui(ui, |ui| {
+                        for layout in DockLayout::ALL {
+                            ui.selectable_value(&mut dock.layout, layout, layout.label());
+                        }
+                    });
+
+                if ui
+                    .add(egui::Button::new(RichText::new("⛶ ").color(t.muted)).frame(false))
+                    .on_hover_text("Maximize / restore")
+                    .clicked()
+                {
+                    toggle_max = true;
+                }
+            });
         });
     });
 
@@ -251,9 +297,21 @@ pub fn dock_tabs(ui: &mut egui::Ui, t: &OvTheme, dock: &mut DockPane) {
         dock.active = Some(tab);
     }
 
-    if let Some(tab) = close {
-        dock.close_tab(&tab);
+    let action = close.and_then(|tab| dock.close_tab(&tab));
+
+    if toggle_max {
+        dock.layout = if dock.layout == DockLayout::Maximized {
+            DockLayout::Bottom
+        } else {
+            DockLayout::Maximized
+        };
     }
+
+    if hide {
+        dock.open = false;
+    }
+
+    action
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -267,9 +325,9 @@ pub fn panel(
     t: &OvTheme,
     dock: &mut DockPane,
     content: impl FnOnce(&mut egui::Ui, &mut DockPane),
-) {
+) -> Option<DockAction> {
     if !dock.open {
-        return;
+        return None;
     }
 
     let screen = ctx.content_rect();
@@ -277,10 +335,11 @@ pub fn panel(
         .fill(t.terminal_bg)
         .stroke(Stroke::new(1.0, t.card_border));
 
+    let mut action = None;
     let layout = dock.layout;
 
     let render = |ui: &mut egui::Ui| {
-        dock_tabs(ui, t, dock);
+        action = dock_tabs(ui, t, dock);
         content(ui, dock);
     };
 
@@ -288,7 +347,6 @@ pub fn panel(
         DockLayout::Bottom => {
             egui::Panel::bottom("dock_bottom")
                 .resizable(true)
-                .default_size(250.0)
                 .frame(frame)
                 .show(ctx, render);
         }
@@ -320,4 +378,6 @@ pub fn panel(
                 .show(ctx.ctx(), render);
         }
     }
+
+    action
 }

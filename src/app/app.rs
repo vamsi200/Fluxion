@@ -12,8 +12,8 @@ use crate::{
             SetupPhase::{self, Ready, ResourcesLoaded},
             SetupState,
         },
-        terminal::Term,
-        workspace::{DockPane, DockTab, PanelContent, TabView, Workspace, panel},
+        terminal::{Session, Term},
+        workspace::{DockAction, DockPane, DockTab, PanelContent, TabView, Workspace, panel},
     },
     cluster::{
         search::{SearchData, SearchIndex, Searchable},
@@ -556,17 +556,10 @@ impl App {
     fn open_terminal(&mut self, resource: &ResourceRef) {
         self.state
             .dock_pane
-            .open_terminal(format!("shell: {}", resource.uid), resource.name.clone());
+            .open_terminal(format!("{}", resource.uid), resource.name.clone());
     }
 
     fn open_logs(&mut self, resource: &ResourceRef) {
-        // let ns = self
-        //     .state
-        //     .view_state
-        //     .selected_namespace
-        //     .clone()
-        //     .unwrap_or_default();
-
         let _ = self
             .state
             .backend_handle
@@ -577,7 +570,7 @@ impl App {
 
         self.state
             .dock_pane
-            .open_logs(format!("logs: {}", resource.uid), "logs".into());
+            .open_logs(format!("{}", resource.uid), resource.name.clone());
     }
 
     fn close_logs_if_needed(&mut self, was_open: bool) {
@@ -701,6 +694,8 @@ impl App {
             sort_type: ResourceSort::NameAsc,
         };
 
+        let (tsw_tx, mut tsw_rx) = tokio::sync::mpsc::channel::<portable_pty::ExitStatus>(5);
+
         let mut terminal_session = TerminalSession {
             id: String::new(),
             command: String::new(),
@@ -709,14 +704,6 @@ impl App {
             connected: true,
             focus_pending: true,
             size: (0, 0),
-        };
-
-        let mut active_content = None;
-        let mut dock_pane = DockPane {
-            open: false,
-            layout: DockLayout::default(),
-            active: None,
-            sessions: vec![],
         };
 
         eframe::run_ui_native("App", options, move |ui, _frame| {
@@ -753,21 +740,44 @@ impl App {
                         logs_resource_ref = self.selected_pod_resource();
                     }
 
-                    panel(
+                    let exit_action = if terminal_session.term.has_exited() {
+                        let id = &terminal_session.id;
+
+                        if self
+                            .state
+                            .dock_pane
+                            .sessions
+                            .iter()
+                            .any(|s| s.id == *id && s.kind == "shell")
+                        {
+                            self.state
+                                .dock_pane
+                                .close_tab(&DockTab::Terminal(id.clone()))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    let dock_action = panel(
                         ui,
                         &ov_theme,
                         &mut self.state.dock_pane,
                         |ui, dock| match dock.active.clone() {
-                            Some(DockTab::Logs(_)) => {
-                                logs_content(
-                                    ui,
-                                    &ov_theme,
-                                    &mut self.state.log_pane,
-                                    &self.state.log_line,
-                                    &[],
-                                );
+                            Some(DockTab::Logs(id)) => {
+                                if let Some(session) = dock.sessions.iter().find(|s| s.id == id) {
+                                    logs_content(
+                                        ui,
+                                        &ov_theme,
+                                        &mut self.state.log_pane,
+                                        &self.state.log_line,
+                                        &[],
+                                    );
+                                }
                             }
-                            Some(DockTab::Terminal(_)) => {
+                            Some(DockTab::Terminal(id)) => {
+                                terminal_session.id = id;
                                 terminal_view(ui, &ov_theme, &mut terminal_session);
                             }
                             Some(DockTab::Operations) => {
@@ -777,10 +787,54 @@ impl App {
                         },
                     );
 
+                    for action in [exit_action, dock_action].into_iter().flatten() {
+                        match action {
+                            DockAction::CloseLogs(_) => {
+                                let _ = self
+                                    .state
+                                    .backend_handle
+                                    .as_ref()
+                                    .unwrap()
+                                    .commands
+                                    .try_send(BackendCommand::CloseLogTab);
+                            }
+
+                            DockAction::CloseTerminal(id) => {
+                                if terminal_session.id == id {
+                                    log::info!("Killing terminal session: {id}");
+                                    if !terminal_session.term.has_exited() {
+                                        terminal_session.term.kill();
+                                    }
+
+                                    terminal_session.connected = false;
+                                }
+                            }
+                        }
+                    }
+
+                    if let Some(resource) = logs_resource_ref.take() {
+                        self.state.dock_pane.open = true;
+                        self.open_logs(&resource);
+                        ui.request_repaint();
+                    }
+
                     if inspector_actions.shell {
-                        active_content = Some(PanelContent::Terminal);
-                        dock_pane.open = true;
-                        self.open_terminal(&self.selected_pod_resource().unwrap());
+                        if !terminal_session.connected || terminal_session.term.has_exited() {
+                            terminal_session.term =
+                                Term::local("zsh").expect("failed to create terminal");
+
+                            terminal_session.connected = true;
+                            terminal_session.focus_pending = true;
+                            terminal_session.size = (0, 0);
+                        }
+
+                        let id = format!("shell:{}", self.selected_pod_resource().unwrap().uid);
+
+                        terminal_session.id = id.clone();
+
+                        self.state
+                            .dock_pane
+                            .open_terminal(id, self.selected_pod_resource().unwrap().name.clone());
                     }
 
                     let actions = top_bar(
@@ -807,13 +861,6 @@ impl App {
 
                     let central_panel = egui::containers::panel::CentralPanel::default()
                         .frame(egui::Frame::NONE.fill(colors::BG));
-
-                    if let Some(resource) = logs_resource_ref.take() {
-                        active_content = Some(PanelContent::Logs);
-                        dock_pane.open = true;
-                        self.open_logs(&resource);
-                        ui.request_repaint();
-                    }
 
                     match self.state.view_state.view {
                         View::Overview => {

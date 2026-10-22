@@ -38,8 +38,9 @@ pub enum DockLayout {
 }
 
 impl DockLayout {
-    const ALL: [DockLayout; 4] = [Self::Bottom, Self::Right, Self::Floating, Self::Maximized];
-    fn label(self) -> &'static str {
+    pub const ALL: [DockLayout; 4] = [Self::Bottom, Self::Right, Self::Floating, Self::Maximized];
+
+    pub fn label(self) -> &'static str {
         match self {
             Self::Bottom => "Bottom",
             Self::Right => "Right",
@@ -236,16 +237,6 @@ pub fn logs_content(
                 .id_salt("log_body")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    let DockTab::Logs(id) = &pane.active else {
-                        return;
-                    };
-
-                    let Some(session) = pane.sessions.iter().find(|s| &s.id == id) else {
-                        return;
-                    };
-
-                    let command = session.command.clone();
-
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
 
@@ -339,10 +330,6 @@ pub fn logs_content(
                     });
 
                     ui.add_space(6.0);
-
-                    ui.label(RichText::new(command).monospace().size(10.0).color(t.muted));
-
-                    ui.add_space(8.0);
 
                     egui::Grid::new("log_grid")
                         .num_columns(5)

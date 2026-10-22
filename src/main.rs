@@ -7,7 +7,7 @@ use std::{
 };
 
 use Fluxion::{
-    CONFIG_PATH, DB_PATH, LOG_BATCH_SIZE,
+    CONFIG_PATH, DB_PATH, LOG_BATCH_SIZE, MAX_LOGS_PER_PAGE,
     activity::{RawLog, ResourceKind, ResourceRef, fetch_all_logs, fetch_logs},
     api_info,
     app::{
@@ -297,10 +297,12 @@ async fn spawn_cluster_fetcher(
                         });
 
                         let mut log_lines = Vec::with_capacity(LOG_BATCH_SIZE);
+                        let mut len = 0;
                         let source = resource_ref.kind.label().to_string();
 
                         while let Some(logs) = log_rx.recv().await {
                             for log in logs {
+                                len += 1;
                                 log_lines.push(LogLine {
                                     time: log.timestamp.to_string(),
                                     source: source.clone(),
@@ -309,7 +311,7 @@ async fn spawn_cluster_fetcher(
                                     message: log.message,
                                 });
 
-                                if log_lines.len() == LOG_BATCH_SIZE {
+                                if log_lines.len() == LOG_BATCH_SIZE && len < MAX_LOGS_PER_PAGE {
                                     if tx
                                         .send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
                                         .await
@@ -321,7 +323,7 @@ async fn spawn_cluster_fetcher(
                                 }
                             }
 
-                            if !log_lines.is_empty() {
+                            if !log_lines.is_empty() && len < MAX_LOGS_PER_PAGE {
                                 if tx
                                     .send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
                                     .await
