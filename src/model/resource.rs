@@ -7,7 +7,10 @@ use crate::{
     convert_labels,
     error::ConvertError,
     get_containers, get_image_generic, impl_age, impl_search_item, object_condition, object_taints,
-    ui::{cmd_palette::SearchItem, overview::NeedsAttention},
+    ui::{
+        cmd_palette::SearchItem, inspection::InspectorObject, namespaces::pod_health,
+        overview::NeedsAttention,
+    },
 };
 use k8s_openapi::{
     api::core::v1::{Container, NodeCondition, PodCondition, PodStatus},
@@ -454,6 +457,25 @@ impl Searchable for Pod {
 }
 
 impl Pod {
+    pub fn inspector_object(&self) -> crate::ui::inspection::InspectorObject {
+        InspectorObject {
+            id: self.uid.clone(),
+            kind: ResourceKind::Pod.as_str().to_string(),
+            ns: self.namespace.clone(),
+            name: self.name.clone(),
+            status: self.status.clone().unwrap_or_default(),
+            health: pod_health(&self).0,
+            age: self.age(),
+            ready: Some(self.readiness().to_string()),
+            node: self.node.clone(),
+            restarts: Some(self.restarts()),
+            image: None,
+            ip: None,
+            reason: None,
+            related: vec![],
+        }
+    }
+
     pub fn is_ready(&self) -> bool {
         if let Some(pc) = self.pod_condition.as_ref() {
             pc.iter()
@@ -463,6 +485,18 @@ impl Pod {
         } else {
             false
         }
+    }
+
+    pub fn readiness(&self) -> &'static str {
+        self.pod_condition
+            .as_ref()
+            .and_then(|conditions| conditions.iter().find(|c| c.type_ == "Ready"))
+            .map(|c| match c.status.as_str() {
+                "True" => "Ready",
+                "False" => "NotReady",
+                _ => "Unknown",
+            })
+            .unwrap_or("Unknown")
     }
 
     convert_labels!();

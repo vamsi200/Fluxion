@@ -159,11 +159,13 @@ pub struct AppState {
     pub backend_handle: Option<BackendHandle>,
     pub log_pane: LogPane,
     pub log_line: Vec<LogLine>,
-    pub overview_state: LoadState,
+    pub overview_state: HashMap<ResourceKind, LoadState>,
 }
 
 #[derive(Default)]
 pub struct App {
+    pub active_view: View,
+    pub prev_view: View,
     pub overview: Overview,
     pub search_index: SearchIndex,
     pub search_items: SearchItems,
@@ -174,9 +176,18 @@ pub struct App {
     pub state: AppState,
     pub open: GroupOpen,
     pub theme: Theme,
+    pub inspector_object: Option<InspectorObject>,
 }
 
 impl App {
+    fn update_inspector(&mut self) {
+        let val = self
+            .pods(self.state.view_state.selected_namespace.as_deref())
+            .find(|pod| Some(pod.uid.as_str()) == self.selected_resource.as_deref())
+            .map(|pod| pod.inspector_object());
+        self.inspector_object = val;
+    }
+
     pub fn pods_len(&self) -> usize {
         self.state.data.pod_data.len()
     }
@@ -389,7 +400,12 @@ impl App {
                 _ => {}
             },
             AppEvent::LogLine(log) => self.state.log_line.extend(log),
-            AppEvent::LoadState(st) => self.state.overview_state = st,
+            AppEvent::LoadState(st) => match st {
+                LoadState::Loaded(ref kind) => {
+                    self.state.overview_state.insert(kind.clone(), st);
+                }
+                _ => {}
+            },
             AppEvent::OverviewInfo(overview) => self.overview = overview,
             _ => {}
         }
@@ -411,6 +427,28 @@ pub struct OverviewData<'a> {
 }
 
 impl App {
+    fn request_overview(&mut self, kind: ResourceKind) {
+        let state = self
+            .state
+            .overview_state
+            .entry(kind.clone())
+            .or_insert(LoadState::NotLoaded);
+
+        if matches!(state, LoadState::NotLoaded) {
+            if self
+                .state
+                .backend_handle
+                .as_ref()
+                .unwrap()
+                .commands
+                .try_send(BackendCommand::LoadOverviewData(kind))
+                .is_ok()
+            {
+                *state = LoadState::Loading;
+            }
+        }
+    }
+
     pub fn overview_data<'a>(
         resources: &'a NamespaceResources,
     ) -> anyhow::Result<OverviewData<'a>> {
@@ -489,7 +527,6 @@ impl App {
         let ov_theme = OvTheme::default();
         let mut pending_logs: Option<ResourceRef> = None;
         let mut inspector_tab = InspectorTab::Overview;
-        let mut obj = InspectorObject::default();
         let mut terminal = Term::local("zsh").context("terminal creation").unwrap();
         let mut resource_search = ResourceSearch {
             term: String::new(),
@@ -530,7 +567,7 @@ impl App {
         let mut open_inspect = false;
 
         eframe::run_ui_native("App", options, move |ui, _frame| {
-            // terminal_session.pump();
+            terminal_session.pump();
 
             while let Ok(msg) = self
                 .state
@@ -550,7 +587,7 @@ impl App {
             //     println!("{}", resource_search.term);
             // }
 
-            // let command = terminal_view(ctx, &ov_theme, &mut terminal_session);
+            // let command = terminal_view(ui, &ov_theme, &mut terminal_session);
 
             match self.state.setup_view {
                 SetupView::Boot => {
@@ -563,12 +600,22 @@ impl App {
                     context_selection_app.update(ui, &mut self.state, &theme);
                 }
                 SetupView::Main => {
-                    inspector_panel(
+                    self.active_view = self.state.view_state.view;
+                    if self.active_view != self.prev_view {
+                        self.prev_view = self.active_view;
+                        self.state.overview_state.clear();
+                    }
+
+                    if open_inspect {
+                        self.update_inspector();
+                    }
+
+                    let inspector_actions = inspector_panel(
                         ui,
                         &ov_theme,
                         &mut open_inspect,
                         &mut inspector_tab,
-                        Some(&obj),
+                        self.inspector_object.as_ref(),
                         false,
                     );
 
@@ -692,14 +739,7 @@ impl App {
 
                     match self.state.view_state.view {
                         View::Overview => {
-                            if matches!(self.state.overview_state, LoadState::NotLoaded) {
-                                self.state
-                                    .backend_handle
-                                    .as_ref()
-                                    .unwrap()
-                                    .commands
-                                    .try_send(BackendCommand::LoadOverviewData);
-                            }
+                            self.request_overview(ResourceKind::All);
 
                             central_panel.show(ui, |ui| {
                                 egui::Frame::NONE.fill(ov_theme.terminal_bg).show(ui, |ui| {
@@ -814,7 +854,10 @@ impl App {
                         }
 
                         View::Pods => {
+                            self.request_overview(ResourceKind::Pod);
+
                             central_panel.show(ui, |mut ui| {
+                                workspace.tab_ui(ui, &ov_theme);
                                 let actions = pods_view(
                                     ui,
                                     &ov_theme,
@@ -833,8 +876,10 @@ impl App {
                                 pending_logs = actions.logs;
                                 if actions.deselect {
                                     self.selected_resource = None;
+                                    open_inspect = false;
                                 } else if let Some(uid) = actions.select {
                                     self.selected_resource = Some(uid);
+                                    open_inspect = true;
                                 }
                             });
                         }

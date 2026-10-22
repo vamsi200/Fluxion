@@ -17,7 +17,7 @@ use serde::Serialize;
 use tokio::time::{Sleep, sleep};
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Default, Hash)]
 pub enum ResourceKind {
     #[default]
     All,

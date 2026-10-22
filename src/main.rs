@@ -56,10 +56,12 @@ use kube::{
     Client,
     api::{Api, ApiResource, ListParams, LogParams, PostParams, ResourceExt},
 };
+use portable_pty::PtyPair;
 use rusqlite::Connection;
 use termwiz::escape::{Action, OperatingSystemCommand};
 use tokio::{select, sync::Notify};
 use uuid::Uuid;
+use wezterm_term::Terminal;
 
 async fn spawn_cluster_fetcher(
     tx: tokio::sync::mpsc::Sender<AppEvent>,
@@ -336,7 +338,21 @@ async fn spawn_cluster_fetcher(
                 }
             }
 
-            BackendCommand::LoadOverviewData => {
+            BackendCommand::LoadOverviewData(kind) => {
+                let kinds = if kind == ResourceKind::All {
+                    vec![
+                        &ResourceKind::Pod,
+                        &ResourceKind::Deployment,
+                        &ResourceKind::DaemonSet,
+                        &ResourceKind::StatefulSet,
+                        &ResourceKind::CronJob,
+                        &ResourceKind::Namespace,
+                    ]
+                } else {
+                    log::info!("fetching overview for {kind:?}");
+                    vec![&kind]
+                };
+
                 let config = get_init_config().unwrap();
                 let selected_context = config.config.selected_context.as_ref();
                 assert_ne!(selected_context, None);
@@ -352,21 +368,12 @@ async fn spawn_cluster_fetcher(
                     uid: String::new(),
                 };
 
-                let kinds = [
-                    ResourceKind::Pod,
-                    ResourceKind::Deployment,
-                    ResourceKind::DaemonSet,
-                    ResourceKind::StatefulSet,
-                    ResourceKind::CronJob,
-                    ResourceKind::Namespace,
-                ];
-
                 let mut overview = Overview::default();
                 overview.selected_context = selected_context.unwrap().clone();
 
                 let _ = tx.send(AppEvent::LoadState(LoadState::Loading)).await;
 
-                for kind in kinds.as_ref() {
+                for kind in kinds {
                     let query = ResourceQuery {
                         kind: kind.clone(),
                         ..Default::default()
@@ -382,6 +389,7 @@ async fn spawn_cluster_fetcher(
                             Ok(Some(object)) if object.len() > 0 => {
                                 construct_overview_info(&mut overview, &object);
 
+                                // send only first page
                                 if page_idx == 0 {
                                     let _ = tx.send(AppEvent::LoadOverviewData(object)).await;
                                 }
@@ -400,7 +408,9 @@ async fn spawn_cluster_fetcher(
                 }
 
                 let _ = tx.send(AppEvent::OverviewInfo(overview)).await;
-                let _ = tx.send(AppEvent::LoadState(LoadState::Loaded)).await;
+                let _ = tx
+                    .send(AppEvent::LoadState(LoadState::Loaded(kind.clone())))
+                    .await;
             }
 
             BackendCommand::CloseLogTab => {
@@ -573,7 +583,6 @@ async fn main() -> anyhow::Result<()> {
     fluxion.state.backend_handle = Some(backend_handle);
     fluxion.app().await.unwrap();
 
-    //
     // loop {
     //     for _ in 0..16 {
     //         let Ok(actions) = term.reader.try_recv() else {

@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    activity::ResourceRef,
+    activity::{ResourceKind, ResourceRef},
     app::{app::ResourceObject, query::ResourceKey},
     cluster::{fetch::FetchType, search::SearchData, watch::ResourceEvent},
     model::resource::*,
@@ -168,7 +168,7 @@ pub enum BackendCommand {
     SearchDaThing(ResourceKey),
     Search(SearchTerm),
     FetchLogs(ResourceRef),
-    LoadOverviewData,
+    LoadOverviewData(ResourceKind),
     CloseLogTab,
 }
 
@@ -223,6 +223,6 @@ pub enum LoadState {
     #[default]
     NotLoaded,
     Loading,
-    Loaded,
+    Loaded(ResourceKind),
     Failed,
 }

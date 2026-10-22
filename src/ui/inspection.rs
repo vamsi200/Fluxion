@@ -48,7 +48,7 @@ pub struct InspectorObject {
     pub age: String,
     pub ready: Option<String>,
     pub node: Option<String>,
-    pub restarts: Option<u32>,
+    pub restarts: Option<i32>,
     pub image: Option<String>,
     pub ip: Option<String>,
     pub reason: Option<String>,

@@ -66,11 +66,10 @@ fn pod_rows(pods: &[Pod], t: &OvTheme) -> Vec<Row> {
     pods.iter()
         .map(|p| {
             let (h, label) = pod_health(p);
-            let ready = if p.is_ready() { "Ready" } else { "NotReady" };
             Row {
                 name: p.name.clone(),
                 cells: vec![
-                    Cell::plain(ready),
+                    Cell::plain(p.readiness()),
                     Cell::health(label, h.color(t)),
                     Cell::plain(p.restarts().to_string()),
                     Cell::plain(p.node.clone().unwrap_or_else(|| "— ".into())),
