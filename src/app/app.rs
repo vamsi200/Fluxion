@@ -32,6 +32,7 @@ use crate::{
     ui::{
         cmd_palette::{CommandPalette, PaletteAction, SearchItem, SearchItems},
         deployments::deployments_view,
+        history_and_retention::{HistoryData, HistoryDialog, HistoryPolicy},
         inspection::{InspectorObject, InspectorTab, inspector_panel},
         logs::{
             DockLayout, LogLine, LogPane, OpEntry, OperationsLog, logs_content, operations_content,
@@ -707,7 +708,13 @@ impl App {
         };
 
         let mut page_no = 0;
+        let mut history_data = HistoryData::default();
+        let mut history_dialogue = HistoryDialog::new(HistoryPolicy::default(), 0);
+        history_dialogue.open = true;
+
         eframe::run_ui_native("App", options, move |ui, _frame| {
+            history_dialogue.show(&ui.ctx(), &history_data);
+
             terminal_session.pump();
             self.handle_backend_events(&mut workspace);
 

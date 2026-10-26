@@ -12,16 +12,32 @@ pub fn create_log_table(connection: &Connection) -> anyhow::Result<()> {
         PRAGMA synchronous = NORMAL;
         PRAGMA foreign_keys = ON;
         PRAGMA temp_store = MEMORY;
-        ",
-    )?;
 
-    connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS logs {
-        id INTEGER PRIMARY KEY,
-        context TEXT NOT NULL UNIQUE,
-        uid TEXT NOT NULL,
-        logs BLOB NOT NULL,
-    }",
+        CREATE TABLE IF NOT EXISTS log_batches (
+            id INTEGER PRIMARY KEY,
+
+            cluster_id INTEGER NOT NULL,
+            pod_uid TEXT NOT NULL,
+            container_name TEXT NOT NULL,
+
+            container_id TEXT,
+            restart_count INTEGER,
+
+            first_timestamp INTEGER NOT NULL,
+            last_timestamp INTEGER NOT NULL,
+
+            line_count INTEGER NOT NULL,
+            data BLOB NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_log_batches_resource
+        ON log_batches (
+            cluster_id,
+            pod_uid,
+            container_name,
+            id
+        );
+        ",
     )?;
 
     Ok(())

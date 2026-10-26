@@ -17,7 +17,12 @@ use std::{
 };
 
 use crate::{
-    BATCH_LIST_LIMIT, MEMORY_BATCH_LIMIT, api_info,
+    BATCH_LIST_LIMIT, MEMORY_BATCH_LIMIT,
+    activity::{
+        CaptureTarget, ContainerTarget, RawLog, ResourceRef, capture_container_logs,
+        resolve_capture_targets,
+    },
+    api_info,
     app::{
         app::ResourceObject,
         query::ResourceKey,
@@ -188,6 +193,7 @@ pub enum DbCommand {
     UpdateResource(ResourceUpdate),
     WriteHistory,
     DecompressBatch,
+    WriteLogs(CaptureTarget),
 }
 
 pub fn compress_object<T: serde::Serialize>(data: T) -> anyhow::Result<Vec<u8>> {
@@ -205,6 +211,79 @@ where
     let object = rmp_serde::from_slice::<T>(&decompressed)?;
 
     Ok(object)
+}
+
+pub struct CapturedLogBatch {
+    pub target: ContainerTarget,
+    pub logs: Vec<RawLog>,
+}
+
+pub async fn write_logs(
+    connection: &mut Connection,
+    target: &CaptureTarget,
+    cluster_id: i64,
+) -> anyhow::Result<()> {
+    let mut client = Client::try_default().await?; //FIX: Change this
+    let targets = resolve_capture_targets(&client, &target, cluster_id).await?;
+    let (log_channel_tx, mut log_channel_rx) = tokio::sync::mpsc::channel::<CapturedLogBatch>(1024);
+
+    for target in targets {
+        let client = client.clone();
+        let tx = log_channel_tx.clone();
+
+        tokio::spawn(async move {
+            if let Err(err) = capture_container_logs(&client, &target, &tx).await {
+                log::error!("Log capture failed: {err}");
+            }
+        });
+    }
+
+    drop(log_channel_tx);
+
+    while let Some(captured) = log_channel_rx.recv().await {
+        let mut stmt = connection.prepare_cached(
+            "
+    INSERT INTO log_batches (
+        cluster_id,
+        pod_uid,
+        container_name,
+        container_id,
+        first_timestamp,
+        last_timestamp,
+        line_count,
+        data
+    )
+    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+    ",
+        )?;
+
+        let Some(first) = captured.logs.first() else {
+            continue;
+        };
+
+        let Some(last) = captured.logs.last() else {
+            continue;
+        };
+
+        let first_timestamp = first.timestamp;
+        let last_timestamp = last.timestamp;
+
+        let line_count = captured.logs.len() as i64;
+        let data = compress_object(captured.logs)?;
+
+        stmt.execute(params![
+            cluster_id,
+            captured.target.pod_uid,
+            captured.target.container_name,
+            captured.target.container_id,
+            first_timestamp,
+            last_timestamp,
+            line_count,
+            data
+        ])?;
+    }
+
+    Ok(())
 }
 
 pub async fn handle_batches(
@@ -229,6 +308,9 @@ pub async fn handle_batches(
 
             DbCommand::UpdateResource(_) => {}
 
+            DbCommand::WriteLogs(ref target) => {
+                write_logs(connection, target, cluster_id);
+            }
             _ => {}
         }
 

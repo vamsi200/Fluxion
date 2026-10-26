@@ -15,12 +15,14 @@ use kube::api::LogParams;
 use rusqlite::ToSql;
 use rusqlite::types::FromSql;
 use rusqlite::types::ValueRef::Real;
+use serde::Deserialize;
 use serde::Serialize;
 use tokio::time::{Sleep, sleep};
 use uuid::Uuid;
 
 use crate::LOG_BATCH_SIZE;
 use crate::MAX_LOGS_PER_PAGE;
+use crate::cluster::init::CapturedLogBatch;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Default, Hash)]
 pub enum ResourceKind {
@@ -305,9 +307,9 @@ pub struct LogSource {
 }
 
 // Logs Tab
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawLog {
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: i64,
     pub message: String,
 }
 
@@ -345,11 +347,11 @@ impl LogParse for JsonLogParser {
     }
 }
 
-fn parse_ts(line: &str) -> Option<DateTime<Utc>> {
+fn parse_ts(line: &str) -> Option<i64> {
     let ts_str = line.split_whitespace().next()?;
     DateTime::parse_from_rfc3339(ts_str)
         .ok()
-        .map(|dt| dt.with_timezone(&Utc))
+        .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
 }
 
 fn detect_severity(message: &str) -> Severity {
@@ -370,7 +372,7 @@ pub async fn fetch_all_logs<K>(
     client: Client,
     resource: &ResourceRef,
     log_params: &LogParams,
-) -> anyhow::Result<(Option<DateTime<Utc>>, Vec<RawLog>)>
+) -> anyhow::Result<(Option<i64>, Vec<RawLog>)>
 where
     K: kube::Resource<Scope = NamespaceResourceScope, DynamicType = ()>
         + kube::api::Log
@@ -420,7 +422,7 @@ where
 
     logs.lines().for_each(|x| {
         raw_logs.push(RawLog {
-            timestamp: parse_ts(x).unwrap_or_default(),
+            timestamp: parse_ts(x).unwrap_or_default(), // timestamp is guaranteed by log_params
             message: x.to_owned(),
         });
     });
@@ -480,7 +482,7 @@ pub async fn fetch_logs(
     log_send_channel.send(raw_logs).await?;
 
     Ok(match last_ts {
-        Some(ts) => Timestamp::from_second(ts.timestamp())?,
+        Some(ts) => Timestamp::from_second(ts)?,
         None => timestamp.unwrap_or_else(Timestamp::now),
     })
 }
@@ -511,7 +513,7 @@ pub struct HistoryPolicy {
     pub max_raw_log_bytes: u64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum CaptureTarget {
     Resource(ResourceRef),
     Namespace {
@@ -525,13 +527,26 @@ pub enum CaptureTarget {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ContainerTarget {
     pub cluster_id: i64,
     pub namespace: String,
     pub pod_uid: String,
     pub pod_name: String,
     pub container_name: String,
+    pub container_id: Option<String>,
+}
+
+impl ToSql for ContainerTarget {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        todo!()
+    }
+}
+
+impl FromSql for ContainerTarget {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        todo!()
+    }
 }
 
 fn collect_pod_containers(
@@ -539,29 +554,34 @@ fn collect_pod_containers(
     cluster_id: i64,
     targets: &mut Vec<ContainerTarget>,
 ) {
-    let Some(uid) = pod.metadata.uid else {
+    let Some(uid) = pod.metadata.uid.as_ref() else {
+        return;
+    };
+    let Some(name) = pod.metadata.name.as_ref() else {
+        return;
+    };
+    let Some(namespace) = pod.metadata.namespace.as_ref() else {
+        return;
+    };
+    let Some(spec) = pod.spec.as_ref() else {
         return;
     };
 
-    let Some(name) = pod.metadata.name else {
-        return;
-    };
+    for container in &spec.containers {
+        let container_id = pod
+            .status
+            .as_ref()
+            .and_then(|status| status.container_statuses.as_ref())
+            .and_then(|statuses| statuses.iter().find(|s| s.name == container.name))
+            .and_then(|s| s.container_id.clone());
 
-    let Some(namespace) = pod.metadata.namespace else {
-        return;
-    };
-
-    let Some(spec) = pod.spec else {
-        return;
-    };
-
-    for container in spec.containers {
         targets.push(ContainerTarget {
             cluster_id,
             namespace: namespace.clone(),
             pod_uid: uid.clone(),
             pod_name: name.clone(),
-            container_name: container.name,
+            container_name: container.name.clone(),
+            container_id,
         });
     }
 }
@@ -626,12 +646,22 @@ pub async fn resolve_capture_targets(
 
                     if let Some(spec) = pod.spec {
                         for container in spec.containers {
+                            let container_id = pod
+                                .status
+                                .as_ref()
+                                .and_then(|status| status.container_statuses.as_ref())
+                                .and_then(|statuses| {
+                                    statuses.iter().find(|s| s.name == container.name)
+                                })
+                                .and_then(|s| s.container_id.clone());
+
                             container_targets.push(ContainerTarget {
                                 cluster_id,
                                 namespace: namespace.to_owned(),
                                 pod_uid: resource.uid.clone(),
                                 pod_name: resource.name.clone(),
                                 container_name: container.name,
+                                container_id,
                             });
                         }
                     }
@@ -717,12 +747,22 @@ pub async fn resolve_capture_targets(
                         };
 
                         for container in spec.containers {
+                            let container_id = pod
+                                .status
+                                .as_ref()
+                                .and_then(|status| status.container_statuses.as_ref())
+                                .and_then(|statuses| {
+                                    statuses.iter().find(|s| s.name == container.name)
+                                })
+                                .and_then(|s| s.container_id.clone());
+
                             container_targets.push(ContainerTarget {
                                 cluster_id,
                                 namespace: namespace.to_owned(),
                                 pod_uid: pod_uid.clone(),
                                 pod_name: pod_name.clone(),
                                 container_name: container.name,
+                                container_id,
                             });
                         }
                     }
@@ -768,12 +808,22 @@ pub async fn resolve_capture_targets(
                             };
 
                             for container in spec.containers {
+                                let container_id = pod
+                                    .status
+                                    .as_ref()
+                                    .and_then(|status| status.container_statuses.as_ref())
+                                    .and_then(|statuses| {
+                                        statuses.iter().find(|s| s.name == container.name)
+                                    })
+                                    .and_then(|s| s.container_id.clone());
+
                                 container_targets.push(ContainerTarget {
                                     cluster_id,
                                     namespace: namespace.to_owned(),
                                     pod_uid: pod_uid.clone(),
                                     pod_name: pod_name.clone(),
                                     container_name: container.name,
+                                    container_id,
                                 });
                             }
                         }
@@ -886,7 +936,7 @@ pub async fn resolve_capture_targets(
 pub async fn capture_container_logs(
     client: &Client,
     target: &ContainerTarget,
-    channel: &tokio::sync::mpsc::Sender<Vec<RawLog>>,
+    channel: &tokio::sync::mpsc::Sender<CapturedLogBatch>,
 ) -> anyhow::Result<()> {
     let pods: kube::api::Api<k8s_openapi::api::core::v1::Pod> =
         kube::api::Api::namespaced(client.clone(), &target.namespace);
@@ -917,14 +967,17 @@ pub async fn capture_container_logs(
 
                         last_timestamp = Some(
                             Timestamp::from_second(
-                                raw_log.timestamp.timestamp()
+                                raw_log.timestamp
                             ).unwrap_or_default()
                         );
 
                         logs.push(raw_log);
 
                         if logs.len() >= LOG_BATCH_SIZE {
-                            channel.send(std::mem::take(&mut logs)).await?;
+                            channel.send(CapturedLogBatch {
+                                logs: std::mem::take(&mut logs),
+                                target: target.to_owned()
+                            }).await?;
                         }
                     }
 
@@ -939,14 +992,22 @@ pub async fn capture_container_logs(
 
             _ = flush_interval.tick() => {
                 if !logs.is_empty() {
-                    channel.send(std::mem::take(&mut logs)).await?;
+                     channel.send(CapturedLogBatch {
+                        logs: std::mem::take(&mut logs),
+                        target: target.to_owned()
+                    }).await?;
                 }
             }
         }
     }
 
     if !logs.is_empty() {
-        channel.send(std::mem::take(&mut logs)).await?;
+        channel
+            .send(CapturedLogBatch {
+                logs: std::mem::take(&mut logs),
+                target: target.to_owned(),
+            })
+            .await?;
     }
 
     Ok(())
@@ -957,4 +1018,36 @@ pub async fn capture_container_logs(
 // Leave existing captures running.
 pub async fn reconsile_capture_targets() -> anyhow::Result<()> {
     Ok(())
+}
+
+pub struct LogCursor {
+    pub batch_id: i64,
+    pub line_offset: usize,
+}
+
+pub struct LogPage {
+    pub logs: Vec<RawLog>,
+    pub older_cursor: Option<LogCursor>,
+    pub newer_cursor: Option<LogCursor>,
+}
+
+pub enum LogPageDirection {
+    Older,
+    Newer,
+}
+
+pub fn query_log_page(
+    conn: &rusqlite::Connection,
+    resource_uid: &str,
+    container_name: &str,
+    cursor: Option<LogCursor>,
+    direction: LogPageDirection,
+    limit: usize,
+) -> anyhow::Result<LogPage> {
+    // Find the appropriate compressed batch.
+    // Decompress it.
+    // Read up to `limit` lines.
+    // Return the logs and navigation cursors.
+
+    todo!()
 }
