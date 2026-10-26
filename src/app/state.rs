@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    activity::{ResourceKind, ResourceRef},
+    activity::{CaptureTarget, ResourceKind, ResourceRef},
     app::{app::ResourceObject, query::ResourceKey},
     cluster::{fetch::FetchType, search::SearchData, watch::ResourceEvent},
     model::resource::*,
@@ -170,6 +170,7 @@ pub enum BackendCommand {
     FetchLogs(ResourceRef),
     LoadOverviewData(ResourceKind),
     CloseLogTab,
+    CaptureTarget(CaptureTarget),
 }
 
 pub enum InternalCommand {

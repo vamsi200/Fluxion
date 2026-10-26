@@ -706,6 +706,7 @@ impl App {
             size: (0, 0),
         };
 
+        let mut page_no = 0;
         eframe::run_ui_native("App", options, move |ui, _frame| {
             terminal_session.pump();
             self.handle_backend_events(&mut workspace);
@@ -773,6 +774,7 @@ impl App {
                                         &mut self.state.log_pane,
                                         &self.state.log_line,
                                         &[],
+                                        &mut page_no,
                                     );
                                 }
                             }

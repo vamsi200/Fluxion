@@ -22,7 +22,7 @@ pub const ROWS_PER_PAGE: i64 = 25;
 pub const PREVIEW_LIMIT: usize = 10;
 pub const HIGHLIGHT: Duration = Duration::from_secs(3);
 pub const LOG_BATCH_SIZE: usize = 128;
-pub const MAX_LOGS_PER_PAGE: usize = 512;
+pub const MAX_LOGS_PER_PAGE: usize = 10;
 pub const OVERVIEW_TABLE_SIZE: usize = 5;
 
 pub static PROJECT_DIRS: LazyLock<ProjectDirs> = LazyLock::new(|| {

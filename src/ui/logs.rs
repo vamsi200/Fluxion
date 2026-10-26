@@ -214,14 +214,22 @@ fn level_color(t: &OvTheme, l: LogLevel) -> Color32 {
     }
 }
 
+#[derive(Debug, PartialEq)]
+pub enum PageActions {
+    LoadPrevPage(u16),
+    LoadNextPage(u16),
+}
+
 pub fn logs_content(
     ui: &mut egui::Ui,
     t: &OvTheme,
     pane: &mut LogPane,
     lines: &[LogLine],
     container_names: &[String],
-) {
+    page_no: &mut u16,
+) -> Option<PageActions> {
     let query = pane.query.to_lowercase();
+    let mut action = None;
     let filtered_lines: Vec<&LogLine> = lines
         .iter()
         .filter(|x| x.message.contains(&query))
@@ -233,130 +241,160 @@ pub fn logs_content(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
 
-            egui::ScrollArea::both()
-                .id_salt("log_body")
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
+            ui.allocate_ui_with_layout(
+                ui.available_size(),
+                egui::Layout::bottom_up(egui::Align::Min),
+                |ui| {
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
+                        if ui.button("Previous").clicked() && *page_no > 0 {
+                            action = Some(PageActions::LoadPrevPage(*page_no - 1));
+                        }
 
-                        egui::ComboBox::from_id_salt("log_range")
-                            .selected_text(RichText::new(RANGES[pane.range]).monospace().size(10.0))
-                            .show_ui(ui, |ui| {
-                                for (i, r) in RANGES.iter().enumerate() {
-                                    ui.selectable_value(&mut pane.range, i, *r);
-                                }
-                            });
+                        ui.label(format!("Page {}", *page_no + 1));
 
-                        egui::ComboBox::from_id_salt("log_scope")
-                            .selected_text(
-                                RichText::new(if pane.scope_namespace {
-                                    "Namespace"
-                                } else {
-                                    "Selected resource"
-                                })
-                                .monospace()
-                                .size(10.0),
-                            )
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut pane.scope_namespace,
-                                    false,
-                                    "Selected resource",
-                                );
-
-                                ui.selectable_value(&mut pane.scope_namespace, true, "Namespace");
-                            });
-
-                        egui::ComboBox::from_id_salt("resource_scope")
-                            .selected_text(
-                                RichText::new(match &pane.container_sel {
-                                    ContainerSelection::All => "All Containers",
-                                    ContainerSelection::Single(name) => name.as_str(),
-                                })
-                                .monospace()
-                                .size(10.0),
-                            )
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(
-                                    &mut pane.container_sel,
-                                    ContainerSelection::All,
-                                    "All Containers",
-                                );
-
-                                for name in container_names.iter() {
-                                    ui.selectable_value(
-                                        &mut pane.container_sel,
-                                        ContainerSelection::Single(name.clone()),
-                                        name,
-                                    );
-                                }
-                            });
-
-                        egui::ComboBox::from_id_salt("log_type_scope")
-                            .selected_text(
-                                RichText::new(match &pane.log_type {
-                                    LogType::All => "All",
-                                    LogType::Severity(sev) => sev.as_ref(),
-                                })
-                                .monospace()
-                                .size(10.0),
-                            )
-                            .show_ui(ui, |ui| {
-                                ui.selectable_value(&mut pane.log_type, LogType::All, "All");
-
-                                for name in SEVERITY_TYPES.iter() {
-                                    ui.selectable_value(
-                                        &mut pane.log_type,
-                                        LogType::Severity(name.clone()),
-                                        name.as_ref(),
-                                    );
-                                }
-                            });
-
-                        ui.label(
-                            RichText::new(format!("{} targets", lines.len()))
-                                .monospace()
-                                .size(10.0)
-                                .color(t.muted),
-                        );
-
-                        ui.add(
-                            egui::TextEdit::singleline(&mut pane.query)
-                                .hint_text("Search Messages")
-                                .font(egui::TextStyle::Monospace)
-                                .desired_width(180.0),
-                        );
+                        if ui.button("Next").clicked() {
+                            action = Some(PageActions::LoadNextPage(*page_no + 1));
+                        }
                     });
 
-                    ui.add_space(6.0);
-
-                    egui::Grid::new("log_grid")
-                        .num_columns(5)
-                        .spacing([14.0, 5.0])
+                    egui::ScrollArea::both()
+                        .id_salt("log_body")
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            for l in filtered_lines {
-                                let mono = |s: &str, c: Color32| {
-                                    RichText::new(s).monospace().size(12.0).color(c)
-                                };
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
 
-                                ui.label(mono(&l.time, t.muted));
-                                ui.label(mono(&l.source, t.muted));
-                                ui.label(mono(&l.container, t.value));
+                                egui::ComboBox::from_id_salt("log_range")
+                                    .selected_text(
+                                        RichText::new(RANGES[pane.range]).monospace().size(10.0),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        for (i, r) in RANGES.iter().enumerate() {
+                                            ui.selectable_value(&mut pane.range, i, *r);
+                                        }
+                                    });
 
-                                let lvl = match l.level {
-                                    LogLevel::Info => "INFO",
-                                    LogLevel::Warn => "WARN",
-                                    LogLevel::Error => "ERROR",
-                                };
+                                egui::ComboBox::from_id_salt("log_scope")
+                                    .selected_text(
+                                        RichText::new(if pane.scope_namespace {
+                                            "Namespace"
+                                        } else {
+                                            "Selected resource"
+                                        })
+                                        .monospace()
+                                        .size(10.0),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut pane.scope_namespace,
+                                            false,
+                                            "Selected resource",
+                                        );
 
-                                ui.label(mono(lvl, level_color(t, l.level)));
-                                ui.label(mono(&l.message, t.value));
-                                ui.end_row();
-                            }
+                                        ui.selectable_value(
+                                            &mut pane.scope_namespace,
+                                            true,
+                                            "Namespace",
+                                        );
+                                    });
+
+                                egui::ComboBox::from_id_salt("resource_scope")
+                                    .selected_text(
+                                        RichText::new(match &pane.container_sel {
+                                            ContainerSelection::All => "All Containers",
+                                            ContainerSelection::Single(name) => name.as_str(),
+                                        })
+                                        .monospace()
+                                        .size(10.0),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut pane.container_sel,
+                                            ContainerSelection::All,
+                                            "All Containers",
+                                        );
+
+                                        for name in container_names.iter() {
+                                            ui.selectable_value(
+                                                &mut pane.container_sel,
+                                                ContainerSelection::Single(name.clone()),
+                                                name,
+                                            );
+                                        }
+                                    });
+
+                                egui::ComboBox::from_id_salt("log_type_scope")
+                                    .selected_text(
+                                        RichText::new(match &pane.log_type {
+                                            LogType::All => "All",
+                                            LogType::Severity(sev) => sev.as_ref(),
+                                        })
+                                        .monospace()
+                                        .size(10.0),
+                                    )
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(
+                                            &mut pane.log_type,
+                                            LogType::All,
+                                            "All",
+                                        );
+
+                                        for name in SEVERITY_TYPES.iter() {
+                                            ui.selectable_value(
+                                                &mut pane.log_type,
+                                                LogType::Severity(name.clone()),
+                                                name.as_ref(),
+                                            );
+                                        }
+                                    });
+
+                                ui.label(
+                                    RichText::new(format!("{} targets", lines.len()))
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(t.muted),
+                                );
+
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut pane.query)
+                                        .hint_text("Search Messages")
+                                        .font(egui::TextStyle::Monospace)
+                                        .desired_width(180.0),
+                                );
+                            });
+
+                            ui.add_space(6.0);
+
+                            egui::Grid::new("log_grid")
+                                .num_columns(5)
+                                .spacing([14.0, 5.0])
+                                .show(ui, |ui| {
+                                    for l in filtered_lines {
+                                        let mono = |s: &str, c: Color32| {
+                                            RichText::new(s).monospace().size(12.0).color(c)
+                                        };
+
+                                        ui.label(mono(&l.time, t.muted));
+                                        ui.label(mono(&l.source, t.muted));
+                                        ui.label(mono(&l.container, t.value));
+
+                                        let lvl = match l.level {
+                                            LogLevel::Info => "INFO",
+                                            LogLevel::Warn => "WARN",
+                                            LogLevel::Error => "ERROR",
+                                        };
+
+                                        ui.label(mono(lvl, level_color(t, l.level)));
+                                        ui.label(mono(&l.message, t.value));
+                                        ui.end_row();
+                                    }
+                                });
                         });
-                });
+                },
+            );
         });
+
+    action
 }
 
 pub fn operations_content(

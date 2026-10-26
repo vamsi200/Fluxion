@@ -1,14 +1,16 @@
 #![allow(unused)]
 use std::time::Duration;
 
-use chrono::format::Numeric::Timestamp;
 use chrono::{DateTime, Utc};
 use futures::AsyncBufReadExt;
+use futures::StreamExt;
 use futures::TryStreamExt;
+use k8s_openapi::jiff::Timestamp;
 use k8s_openapi::{NamespaceResourceScope, jiff};
 use k8s_openapi::{serde, serde_json};
 use kube::Client;
 use kube::ResourceExt;
+use kube::api::ListParams;
 use kube::api::LogParams;
 use rusqlite::ToSql;
 use rusqlite::types::FromSql;
@@ -16,6 +18,9 @@ use rusqlite::types::ValueRef::Real;
 use serde::Serialize;
 use tokio::time::{Sleep, sleep};
 use uuid::Uuid;
+
+use crate::LOG_BATCH_SIZE;
+use crate::MAX_LOGS_PER_PAGE;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Default, Hash)]
 pub enum ResourceKind {
@@ -426,52 +431,64 @@ where
 pub async fn fetch_logs(
     client: Client,
     resource: &ResourceRef,
+    timestamp: Option<Timestamp>,
     log_send_channel: &tokio::sync::mpsc::Sender<Vec<RawLog>>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Timestamp> {
     let mut log_params = LogParams {
         timestamps: true,
         ..Default::default()
     };
 
-    let (last_ts, raw_logs) = match resource.kind {
-        ResourceKind::Pod => {
-            fetch_all_logs::<k8s_openapi::api::core::v1::Pod>(client.clone(), resource, &log_params)
-                .await?
+    let (last_ts, mut raw_logs) = match timestamp {
+        None => {
+            let (last_ts, mut logs) = match resource.kind {
+                ResourceKind::Pod => {
+                    fetch_all_logs::<k8s_openapi::api::core::v1::Pod>(
+                        client.clone(),
+                        resource,
+                        &log_params,
+                    )
+                    .await?
+                }
+                _ => anyhow::bail!("Unsupported resource kind: {}", resource.kind.as_str()),
+            };
+
+            if logs.len() > MAX_LOGS_PER_PAGE {
+                logs.drain(..logs.len() - MAX_LOGS_PER_PAGE);
+            }
+
+            (last_ts, logs)
         }
-        _ => return Ok(()),
+
+        Some(ts) => {
+            log_params.since_time = Some(ts);
+
+            let logs = fetch_logs_since::<k8s_openapi::api::core::v1::Pod>(
+                client.clone(),
+                resource,
+                &log_params,
+            )
+            .await?;
+
+            let last_ts = logs.last().map(|line| line.timestamp);
+
+            (last_ts, logs)
+        }
     };
 
+    let last_ts = raw_logs.last().map(|line| line.timestamp).or(last_ts);
     log_send_channel.send(raw_logs).await?;
 
-    let mut last_ts = match last_ts {
-        Some(ts) => ts,
-        None => return Ok(()),
-    };
+    Ok(match last_ts {
+        Some(ts) => Timestamp::from_second(ts.timestamp())?,
+        None => timestamp.unwrap_or_else(Timestamp::now),
+    })
+}
 
-    let timestamp = jiff::Timestamp::from_second(last_ts.timestamp())?;
-    log_params.since_time = Some(timestamp);
-
-    loop {
-        tokio::select! {
-            _ = log_send_channel.closed() => break Ok(()),
-            _ =  tokio::time::sleep(Duration::from_secs(5)) => {
-                let new_logs = fetch_logs_since::<k8s_openapi::api::core::v1::Pod>(
-                    client.clone(),
-                    resource,
-                    &log_params,
-                ).await?;
-
-                if let Some(last_line) = new_logs.last() {
-                    last_ts = last_line.timestamp;
-                }
-
-                if log_send_channel.send(new_logs).await.is_err() {
-                    break Ok(());
-                }
-
-            }
-        }
-        println!("sleeping 5secs...");
+fn parse_raw_log(log: String) -> RawLog {
+    RawLog {
+        timestamp: parse_ts(&log).unwrap_or_default(), // timestamp is guaranteed by log_params
+        message: log,
     }
 }
 
@@ -483,4 +500,461 @@ pub fn process_logs(
     container: Option<String>,
 ) -> anyhow::Result<ActivityEntry> {
     todo!()
+}
+
+pub struct HistoryPolicy {
+    pub resource_retention_days: u32,
+    pub activity_retention_days: u32,
+    pub raw_log_retention_days: u32,
+
+    pub max_disk_bytes: u64,
+    pub max_raw_log_bytes: u64,
+}
+
+#[derive(Debug)]
+pub enum CaptureTarget {
+    Resource(ResourceRef),
+    Namespace {
+        cluster_id: i64,
+        namespace: String,
+    },
+    LabelSelector {
+        cluster_id: i64,
+        namespace: Option<String>,
+        selector: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ContainerTarget {
+    pub cluster_id: i64,
+    pub namespace: String,
+    pub pod_uid: String,
+    pub pod_name: String,
+    pub container_name: String,
+}
+
+fn collect_pod_containers(
+    pod: k8s_openapi::api::core::v1::Pod,
+    cluster_id: i64,
+    targets: &mut Vec<ContainerTarget>,
+) {
+    let Some(uid) = pod.metadata.uid else {
+        return;
+    };
+
+    let Some(name) = pod.metadata.name else {
+        return;
+    };
+
+    let Some(namespace) = pod.metadata.namespace else {
+        return;
+    };
+
+    let Some(spec) = pod.spec else {
+        return;
+    };
+
+    for container in spec.containers {
+        targets.push(ContainerTarget {
+            cluster_id,
+            namespace: namespace.clone(),
+            pod_uid: uid.clone(),
+            pod_name: name.clone(),
+            container_name: container.name,
+        });
+    }
+}
+
+async fn collect_owned_pods(
+    client: &Client,
+    namespace: &str,
+    owner_uid: &str,
+    owner_kind: &str,
+    cluster_id: i64,
+    targets: &mut Vec<ContainerTarget>,
+) -> anyhow::Result<()> {
+    let pods: kube::Api<k8s_openapi::api::core::v1::Pod> =
+        kube::Api::namespaced(client.clone(), namespace);
+
+    let pod_list = pods.list(&ListParams::default()).await?;
+
+    for pod in pod_list.items {
+        let owned = pod
+            .metadata
+            .owner_references
+            .as_ref()
+            .is_some_and(|owners| {
+                owners.iter().any(|owner| {
+                    owner.uid == owner_uid
+                        && owner.kind == owner_kind
+                        && owner.controller.unwrap_or(false)
+                })
+            });
+
+        if owned {
+            collect_pod_containers(pod, cluster_id, targets);
+        }
+    }
+
+    Ok(())
+}
+
+pub async fn resolve_capture_targets(
+    client: &Client,
+    target: &CaptureTarget,
+    cluster_id: i64,
+) -> anyhow::Result<Vec<ContainerTarget>> {
+    let mut container_targets: Vec<ContainerTarget> = vec![];
+
+    match target {
+        CaptureTarget::Resource(resource) => {
+            // Pod -> containers
+            // Deployment -> ReplicaSets -> Pods
+            // Service -> selected Pods
+
+            match resource.kind {
+                ResourceKind::Pod => {
+                    let namespace = resource.namespace.as_deref().unwrap_or("default");
+
+                    let api = kube::Api::<k8s_openapi::api::core::v1::Pod>::namespaced(
+                        client.clone(),
+                        namespace,
+                    );
+
+                    let pod = api.get(&resource.name).await?;
+
+                    if let Some(spec) = pod.spec {
+                        for container in spec.containers {
+                            container_targets.push(ContainerTarget {
+                                cluster_id,
+                                namespace: namespace.to_owned(),
+                                pod_uid: resource.uid.clone(),
+                                pod_name: resource.name.clone(),
+                                container_name: container.name,
+                            });
+                        }
+                    }
+                }
+
+                ResourceKind::Deployment => {
+                    let namespace = resource.namespace.as_deref().unwrap_or("default");
+                    let api = kube::Api::<k8s_openapi::api::apps::v1::Deployment>::namespaced(
+                        client.clone(),
+                        namespace,
+                    );
+
+                    let deployments: kube::Api<k8s_openapi::api::apps::v1::Deployment> =
+                        kube::Api::namespaced(client.clone(), namespace);
+                    let replicasets: kube::Api<k8s_openapi::api::apps::v1::ReplicaSet> =
+                        kube::Api::namespaced(client.clone(), namespace);
+                    let pods: kube::Api<k8s_openapi::api::core::v1::Pod> =
+                        kube::Api::namespaced(client.clone(), namespace);
+
+                    let deployment = api.get(&resource.name).await?;
+                    let deployment_uid = deployment.metadata.uid.as_deref();
+
+                    let selector = deployment
+                        .spec
+                        .as_ref()
+                        .and_then(|spec| spec.selector.match_labels.as_ref())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("Deployment has no match_labels selector")
+                        })?;
+
+                    let selector_string = selector
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join(",");
+
+                    let replica_set_list = replicasets.list(&ListParams::default()).await?;
+
+                    let owned_rs_uids: std::collections::HashSet<String> = replica_set_list
+                        .items
+                        .iter()
+                        .filter(|rs| {
+                            rs.metadata.owner_references.as_ref().is_some_and(|owners| {
+                                owners.iter().any(|owner| {
+                                    owner.kind == "Deployment"
+                                        && Some(owner.uid.as_str()) == deployment_uid
+                                })
+                            })
+                        })
+                        .filter_map(|rs| rs.metadata.uid.clone())
+                        .collect();
+
+                    let pod_list = pods
+                        .list(&ListParams::default().labels(&selector_string))
+                        .await?;
+
+                    for pod in pod_list.items {
+                        let is_deployment =
+                            pod.metadata
+                                .owner_references
+                                .as_ref()
+                                .is_some_and(|owners| {
+                                    owners.iter().any(|owner| {
+                                        owner.kind == "ReplicaSet"
+                                            && owned_rs_uids.contains(&owner.uid)
+                                    })
+                                });
+
+                        if !is_deployment {
+                            continue;
+                        }
+
+                        let Some(pod_uid) = pod.metadata.uid.clone() else {
+                            continue;
+                        };
+
+                        let Some(pod_name) = pod.metadata.name.clone() else {
+                            continue;
+                        };
+
+                        let Some(spec) = pod.spec else {
+                            continue;
+                        };
+
+                        for container in spec.containers {
+                            container_targets.push(ContainerTarget {
+                                cluster_id,
+                                namespace: namespace.to_owned(),
+                                pod_uid: pod_uid.clone(),
+                                pod_name: pod_name.clone(),
+                                container_name: container.name,
+                            });
+                        }
+                    }
+                }
+
+                ResourceKind::Service => {
+                    let namespace = resource.namespace.as_deref().unwrap_or("default");
+
+                    let services: kube::Api<k8s_openapi::api::core::v1::Service> =
+                        kube::Api::namespaced(client.clone(), namespace);
+
+                    let pods: kube::Api<k8s_openapi::api::core::v1::Pod> =
+                        kube::Api::namespaced(client.clone(), namespace);
+
+                    let service = services.get(&resource.name).await?;
+
+                    if let Some(selector) = service
+                        .spec
+                        .as_ref()
+                        .and_then(|spec| spec.selector.as_ref())
+                    {
+                        let selector_string = selector
+                            .iter()
+                            .map(|(key, value)| format!("{key}={value}"))
+                            .collect::<Vec<_>>()
+                            .join(",");
+
+                        let pod_list = pods
+                            .list(&ListParams::default().labels(&selector_string))
+                            .await?;
+
+                        for pod in pod_list.items {
+                            let Some(pod_uid) = pod.metadata.uid else {
+                                continue;
+                            };
+
+                            let Some(pod_name) = pod.metadata.name else {
+                                continue;
+                            };
+
+                            let Some(spec) = pod.spec else {
+                                continue;
+                            };
+
+                            for container in spec.containers {
+                                container_targets.push(ContainerTarget {
+                                    cluster_id,
+                                    namespace: namespace.to_owned(),
+                                    pod_uid: pod_uid.clone(),
+                                    pod_name: pod_name.clone(),
+                                    container_name: container.name,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                ResourceKind::ReplicaSet | ResourceKind::StatefulSet | ResourceKind::DaemonSet => {
+                    let namespace = resource.namespace.as_deref().unwrap_or("default");
+
+                    let kind = match resource.kind {
+                        ResourceKind::ReplicaSet => "ReplicaSet",
+                        ResourceKind::StatefulSet => "StatefulSet",
+                        ResourceKind::DaemonSet => "DaemonSet",
+                        _ => unreachable!(),
+                    };
+
+                    collect_owned_pods(
+                        client,
+                        namespace,
+                        &resource.uid,
+                        kind,
+                        cluster_id,
+                        &mut container_targets,
+                    )
+                    .await?;
+                }
+
+                ResourceKind::CronJob => {
+                    use k8s_openapi::api::batch::v1::Job;
+
+                    let namespace = resource.namespace.as_deref().unwrap_or("default");
+
+                    let jobs: kube::Api<Job> = kube::Api::namespaced(client.clone(), namespace);
+
+                    let job_list = jobs.list(&ListParams::default()).await?;
+
+                    for job in job_list.items {
+                        let belongs_to_cronjob = job
+                            .metadata
+                            .owner_references
+                            .as_ref()
+                            .is_some_and(|owners| {
+                                owners.iter().any(|owner| {
+                                    owner.kind == "CronJob"
+                                        && owner.uid == resource.uid
+                                        && owner.controller.unwrap_or(false)
+                                })
+                            });
+
+                        if !belongs_to_cronjob {
+                            continue;
+                        }
+
+                        let Some(job_uid) = job.metadata.uid else {
+                            continue;
+                        };
+
+                        collect_owned_pods(
+                            client,
+                            namespace,
+                            &job_uid,
+                            "CronJob",
+                            cluster_id,
+                            &mut container_targets,
+                        )
+                        .await?;
+                    }
+                }
+
+                _ => {}
+            }
+        }
+
+        CaptureTarget::Namespace {
+            cluster_id,
+            namespace,
+        } => {
+            let api: kube::Api<k8s_openapi::api::core::v1::Pod> =
+                kube::Api::namespaced(client.clone(), namespace);
+
+            let pods = api.list(&ListParams::default()).await?;
+
+            for pod in pods.items {
+                collect_pod_containers(pod, *cluster_id, &mut container_targets);
+            }
+        }
+
+        CaptureTarget::LabelSelector {
+            cluster_id,
+            namespace,
+            selector,
+        } => {
+            let api: kube::Api<k8s_openapi::api::core::v1::Pod> = match namespace {
+                Some(ns) => kube::Api::namespaced(client.clone(), ns),
+                None => kube::Api::all(client.clone()),
+            };
+
+            let pods = api.list(&ListParams::default().labels(selector)).await?;
+
+            for pod in pods.items {
+                collect_pod_containers(pod, *cluster_id, &mut container_targets);
+            }
+        }
+    };
+
+    Ok(container_targets)
+}
+
+// capture logs and write to db
+pub async fn capture_container_logs(
+    client: &Client,
+    target: &ContainerTarget,
+    channel: &tokio::sync::mpsc::Sender<Vec<RawLog>>,
+) -> anyhow::Result<()> {
+    let pods: kube::api::Api<k8s_openapi::api::core::v1::Pod> =
+        kube::api::Api::namespaced(client.clone(), &target.namespace);
+
+    let mut last_timestamp = None;
+    let mut logs = Vec::new();
+
+    let mut flush_interval = tokio::time::interval(Duration::from_secs(2));
+    flush_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
+    let params = LogParams {
+        follow: true,
+        timestamps: true,
+        container: Some(target.container_name.clone()),
+        since_time: last_timestamp.clone(),
+        ..Default::default()
+    };
+
+    let stream = pods.log_stream(&target.pod_name, &params).await?;
+    let mut lines = stream.lines();
+
+    loop {
+        tokio::select! {
+            result = lines.next() => {
+                match result {
+                    Some(Ok(line)) => {
+                        let raw_log = parse_raw_log(line);
+
+                        last_timestamp = Some(
+                            Timestamp::from_second(
+                                raw_log.timestamp.timestamp()
+                            ).unwrap_or_default()
+                        );
+
+                        logs.push(raw_log);
+
+                        if logs.len() >= LOG_BATCH_SIZE {
+                            channel.send(std::mem::take(&mut logs)).await?;
+                        }
+                    }
+
+                    Some(Err(err)) => {
+                        log::warn!("Log stream error: {err}");
+                        break;
+                    }
+
+                    None => break,
+                }
+            }
+
+            _ = flush_interval.tick() => {
+                if !logs.is_empty() {
+                    channel.send(std::mem::take(&mut logs)).await?;
+                }
+            }
+        }
+    }
+
+    if !logs.is_empty() {
+        channel.send(std::mem::take(&mut logs)).await?;
+    }
+
+    Ok(())
+}
+
+// Start capture for newly discovered containers.
+// Stop capture for removed containers.
+// Leave existing captures running.
+pub async fn reconsile_capture_targets() -> anyhow::Result<()> {
+    Ok(())
 }
