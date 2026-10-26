@@ -20,6 +20,7 @@ use crate::{
 pub mod cmd_palette;
 pub mod daemonsets;
 pub mod deployments;
+pub mod history_and_retention;
 pub mod inspection;
 pub mod logs;
 pub mod namespaces;
