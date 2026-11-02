@@ -247,6 +247,7 @@ pub fn clear_session_data(connection: &mut Connection) -> anyhow::Result<()> {
         "
         DELETE FROM resource_relationships;
         DELETE FROM resources;
+        DELETE FROM live_logs;
         ",
     )?;
 

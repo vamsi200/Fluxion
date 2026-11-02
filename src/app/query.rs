@@ -3,11 +3,11 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
     ROWS_PER_PAGE, SEARCH_RESULT_LIMIT,
-    activity::ResourceKind,
+    activity::{CaptureTarget, RawLog, ResourceKind},
     app::{app::ResourceObject, state::ObjectType},
     build_search_item,
     cluster::{
-        init::decompress_object,
+        init::{DbCommand, LogSession, decompress_object, write_logs},
         search::{OwnerRefData, Searchable, search_box_data},
         watch::ResourceEvent,
     },
@@ -18,9 +18,12 @@ use crate::{
 };
 
 use kube::Client;
+use r2d2::{Pool, PooledConnection};
+use r2d2_sqlite::SqliteConnectionManager;
 use rusqlite::{
     Connection, fallible_streaming_iterator::FallibleStreamingIterator, params, types::Value,
 };
+use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct HistoryQuery {
@@ -444,4 +447,93 @@ pub fn build_resource_query(
     params.push(Value::Integer(offset));
 
     Ok(PreparedResourceQuery { sql, params })
+}
+
+pub struct LogsCommitted {
+    pub session_id: Uuid,
+    pub latest_log_id: i64,
+    pub line_count: usize,
+}
+
+pub struct LiveLogSession {
+    pub id: Uuid,
+    pub target: CaptureTarget,
+    pub page_size: usize,
+    pub follow_live: bool,
+    pub current_page: Option<LogPage>,
+}
+
+pub enum LiveLogEvent {
+    InitialFetchComplete {
+        session_id: Uuid,
+    },
+    LogsCommitted {
+        session_id: Uuid,
+        latest_log_id: i64,
+        line_count: usize,
+    },
+    Error {
+        session_id: Uuid,
+        message: String,
+    },
+}
+
+#[derive(Debug)]
+pub struct LogPage {
+    pub logs: Vec<RawLog>,
+    pub next_cursor: Option<i64>,
+    pub previous_cursor: Option<i64>,
+}
+
+impl LiveLogSession {
+    pub async fn load_page(
+        &self,
+        pool: &Pool<SqliteConnectionManager>,
+        cursor: Option<i64>,
+        limit: usize,
+    ) -> anyhow::Result<LogPage> {
+        let read_connection = pool.get()?;
+        let mut stmt = read_connection.prepare_cached(
+            "SELECT id, message
+                    FROM live_logs
+                    WHERE session_id = ?1
+                    AND (?2 IS NULL OR id < ?2)
+                    ORDER BY id DESC
+                    LIMIT ?3",
+        )?;
+
+        let rows = stmt.query_map(
+            params![self.id.to_string(), cursor, (limit + 1) as i64],
+            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+        )?;
+
+        let mut logs: Vec<(i64, RawLog)> = Vec::new();
+
+        for row in rows {
+            let (id, data) = row?;
+            let log: RawLog = decompress_object(&data)?;
+
+            logs.push((id, log));
+        }
+
+        let has_more = logs.len() > limit;
+        logs.truncate(limit);
+
+        let next_cursor = if has_more {
+            logs.last().map(|(id, _)| *id)
+        } else {
+            None
+        };
+
+        let logs = logs
+            .iter()
+            .map(|(_, raw_log)| raw_log.to_owned())
+            .collect::<Vec<RawLog>>();
+
+        Ok(LogPage {
+            previous_cursor: cursor,
+            next_cursor,
+            logs,
+        })
+    }
 }

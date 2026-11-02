@@ -243,20 +243,8 @@ pub fn logs_content(
 
             ui.allocate_ui_with_layout(
                 ui.available_size(),
-                egui::Layout::bottom_up(egui::Align::Min),
+                egui::Layout::top_down(egui::Align::Min),
                 |ui| {
-                    ui.horizontal(|ui| {
-                        if ui.button("Previous").clicked() && *page_no > 0 {
-                            action = Some(PageActions::LoadPrevPage(*page_no - 1));
-                        }
-
-                        ui.label(format!("Page {}", *page_no + 1));
-
-                        if ui.button("Next").clicked() {
-                            action = Some(PageActions::LoadNextPage(*page_no + 1));
-                        }
-                    });
-
                     egui::ScrollArea::both()
                         .id_salt("log_body")
                         .auto_shrink([false, false])
@@ -389,6 +377,18 @@ pub fn logs_content(
                                         ui.end_row();
                                     }
                                 });
+
+                            ui.horizontal(|ui| {
+                                if ui.button("Previous").clicked() && *page_no > 0 {
+                                    action = Some(PageActions::LoadPrevPage(*page_no - 1));
+                                }
+
+                                ui.label(format!("Page {}", *page_no + 1));
+
+                                if ui.button("Next").clicked() {
+                                    action = Some(PageActions::LoadNextPage(*page_no + 1));
+                                }
+                            });
                         });
                 },
             );

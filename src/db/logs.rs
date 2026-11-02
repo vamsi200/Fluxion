@@ -37,7 +37,18 @@ pub fn create_log_table(connection: &Connection) -> anyhow::Result<()> {
             container_name,
             id
         );
-        ",
+
+        CREATE TABLE IF NOT EXISTS live_logs (
+            id INTEGER PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            pod_uid TEXT NOT NULL,
+            container_name TEXT NOT NULL,
+            timestamp INTEGER NOT NULL,
+            message BLOB NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_live_logs_session
+            ON live_logs(session_id, id);",
     )?;
 
     Ok(())

@@ -47,6 +47,8 @@ use k8s_openapi::{Resource, api::core::v1::PodCondition};
 use kube::{Client, api::ListParams};
 use rusqlite::{Connection, params};
 use serde::de::DeserializeOwned;
+use tokio::sync::Notify;
+use uuid::Uuid;
 
 #[derive(Debug, Clone)]
 pub struct ResourceBatch {
@@ -196,6 +198,12 @@ pub enum DbCommand {
     WriteLogs(CaptureTarget),
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogSession {
+    pub id: Uuid,
+    pub target: CaptureTarget,
+}
+
 pub fn compress_object<T: serde::Serialize>(data: T) -> anyhow::Result<Vec<u8>> {
     Ok(zstd::encode_all(
         rmp_serde::to_vec_named(&data)?.as_slice(),
@@ -213,9 +221,70 @@ where
     Ok(object)
 }
 
+#[derive(Debug)]
 pub struct CapturedLogBatch {
     pub target: ContainerTarget,
     pub logs: Vec<RawLog>,
+}
+
+pub async fn write_live_logs(
+    connection: &mut Connection,
+    cluster_id: i64,
+    session_id: Uuid,
+    target: &CaptureTarget,
+    notify: Arc<tokio::sync::Notify>,
+) -> anyhow::Result<()> {
+    let mut client = Client::try_default().await?; //FIX: Change this
+    let targets = resolve_capture_targets(&client, target, cluster_id).await?;
+    let (log_channel_tx, mut log_channel_rx) = tokio::sync::mpsc::channel::<CapturedLogBatch>(1024);
+
+    for target in targets {
+        let client = client.clone();
+        let tx = log_channel_tx.clone();
+
+        tokio::spawn(async move {
+            if let Err(err) = capture_container_logs(&client, &target, &tx).await {
+                log::error!("Log capture failed: {err}");
+            }
+        });
+    }
+
+    drop(log_channel_tx);
+
+    let session_id = session_id.to_string();
+    println!("inserted session_id: {session_id}");
+    while let Some(captured) = log_channel_rx.recv().await {
+        let tx = connection.transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO live_logs (
+                session_id,
+                pod_uid,
+                container_name,
+                timestamp,
+                message
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+
+            for log in captured.logs {
+                let message = compress_object(&log)?;
+
+                let s = stmt.execute(params![
+                    session_id,
+                    captured.target.pod_uid,
+                    captured.target.container_name,
+                    log.timestamp,
+                    message,
+                ])?;
+            }
+        }
+
+        tx.commit()?;
+        log::info!("committed..");
+        notify.notify_one();
+    }
+    Ok(())
 }
 
 pub async fn write_logs(
@@ -311,6 +380,7 @@ pub async fn handle_batches(
             DbCommand::WriteLogs(ref target) => {
                 write_logs(connection, target, cluster_id);
             }
+
             _ => {}
         }
 

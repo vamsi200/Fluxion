@@ -1,5 +1,6 @@
 #![allow(unused)]
 use std::time::Duration;
+use std::time::Instant;
 
 use chrono::{DateTime, Utc};
 use futures::AsyncBufReadExt;
@@ -21,6 +22,7 @@ use tokio::time::{Sleep, sleep};
 use uuid::Uuid;
 
 use crate::LOG_BATCH_SIZE;
+use crate::LOG_FLUSH_INTERVAL;
 use crate::MAX_LOGS_PER_PAGE;
 use crate::cluster::init::CapturedLogBatch;
 
@@ -957,6 +959,7 @@ pub async fn capture_container_logs(
 
     let stream = pods.log_stream(&target.pod_name, &params).await?;
     let mut lines = stream.lines();
+    let mut now = Instant::now();
 
     loop {
         tokio::select! {
@@ -973,12 +976,14 @@ pub async fn capture_container_logs(
 
                         logs.push(raw_log);
 
-                        if logs.len() >= LOG_BATCH_SIZE {
+                        if logs.len() >= LOG_BATCH_SIZE || now.elapsed() >=  LOG_FLUSH_INTERVAL{
                             channel.send(CapturedLogBatch {
                                 logs: std::mem::take(&mut logs),
                                 target: target.to_owned()
                             }).await?;
                         }
+
+                        now = Instant::now();
                     }
 
                     Some(Err(err)) => {

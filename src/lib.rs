@@ -21,8 +21,16 @@ pub const MEMORY_BATCH_LIMIT: i64 = 3;
 pub const ROWS_PER_PAGE: i64 = 25;
 pub const PREVIEW_LIMIT: usize = 10;
 pub const HIGHLIGHT: Duration = Duration::from_secs(3);
+
+// Max logs in one compressed sqlite blob
 pub const LOG_BATCH_SIZE: usize = 128;
+
+// Max no.of logs the UI displays at once
 pub const MAX_LOGS_PER_PAGE: usize = 10;
+
+// Max time buffered logs wait before being flushed
+pub const LOG_FLUSH_INTERVAL: Duration = Duration::from_millis(250);
+
 pub const OVERVIEW_TABLE_SIZE: usize = 5;
 
 pub static PROJECT_DIRS: LazyLock<ProjectDirs> = LazyLock::new(|| {

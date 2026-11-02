@@ -8,11 +8,11 @@ use std::{
 
 use Fluxion::{
     CONFIG_PATH, DB_PATH, LOG_BATCH_SIZE, MAX_LOGS_PER_PAGE,
-    activity::{RawLog, ResourceKind, ResourceRef, fetch_all_logs, fetch_logs},
+    activity::{CaptureTarget, RawLog, ResourceKind, ResourceRef, fetch_all_logs, fetch_logs},
     api_info,
     app::{
         app::{App, BackendHandle, ClusterConfigInfo, ResourceObject},
-        query::{FluxionStorage, ResourceKey, ResourceQuery, ResourceStore},
+        query::{FluxionStorage, LiveLogSession, ResourceKey, ResourceQuery, ResourceStore},
         state::{
             AppEvent::{self},
             BackendCommand, Context, LoadState, ObjectType, SearchTerm,
@@ -26,13 +26,16 @@ use Fluxion::{
             fetch_pod_relationships, fetch_pods, fetch_resource_ownership,
         },
         init::{
-            DbCommand, ObjectStream, get_batches, get_objects_in_batches, handle_batches,
-            write_batch,
+            DbCommand, LogSession, ObjectStream, get_batches, get_objects_in_batches,
+            handle_batches, write_batch, write_live_logs, write_logs,
         },
         search::{OwnerRefData, SearchData, Searchable, index_cmds, search_box_data},
         watch::{ResourceEvent, watch_pods},
     },
-    db::resources::{delete_tables, get_stuff, init_db},
+    db::{
+        logs::create_log_table,
+        resources::{clear_session_data, delete_tables, get_stuff, init_db},
+    },
     init_dirs,
     model::resource::NamespaceResources,
     record_cmds::KubectlCommand,
@@ -71,12 +74,13 @@ async fn spawn_cluster_fetcher(
     storage: FluxionStorage,
 ) {
     let mut cluster: Option<Cluster> = None;
-    let mut cluster_id: Option<i64> = None;
+    let mut cluster_id_main: Option<i64> = None;
     let mut connection = storage.db_pool.get().unwrap();
-
+    let mut log_pool = storage.db_pool.clone();
     let mut log_task: Option<tokio::task::JoinHandle<()>> = None;
 
     while let Some(command) = rx.recv().await {
+        let mut live_log_session: Option<LiveLogSession> = None;
         log::info!("Received command: {command:?}");
 
         match command {
@@ -103,12 +107,13 @@ async fn spawn_cluster_fetcher(
                     let selected_context = config.config.selected_context.as_ref();
                     assert_ne!(selected_context, None);
 
-                    let cluster_id = if let Some(cluster_id) = cluster_id {
+                    let cluster_id = if let Some(cluster_id) = cluster_id_main {
                         cluster_id
                     } else {
                         get_or_create_cluster_id(&connection, selected_context.unwrap()).unwrap()
                     };
 
+                    cluster_id_main = Some(cluster_id);
                     tx.send(AppEvent::ContextInfo(Context {
                         context_id: cluster_id,
                         selected_context: selected_context.unwrap().clone(),
@@ -171,7 +176,7 @@ async fn spawn_cluster_fetcher(
                 let mut stream =
                     get_objects_in_batches(cluster.client, kc_tx.clone(), FetchType::Fetch);
 
-                let cluster_id = if let Some(cluster_id) = cluster_id {
+                let cluster_id = if let Some(cluster_id) = cluster_id_main {
                     cluster_id
                 } else {
                     let config = get_init_config().unwrap();
@@ -215,7 +220,7 @@ async fn spawn_cluster_fetcher(
                     FetchType::WithNamespaced(namespace),
                 );
 
-                let cluster_id = if let Some(cluster_id) = cluster_id {
+                let cluster_id = if let Some(cluster_id) = cluster_id_main {
                     cluster_id
                 } else {
                     let config = get_init_config().unwrap();
@@ -261,7 +266,8 @@ async fn spawn_cluster_fetcher(
 
             BackendCommand::WriteContextInfoToDb(c_info) => {
                 for info in c_info {
-                    cluster_id = Some(get_or_create_cluster_id(&connection, &info.name).unwrap());
+                    cluster_id_main =
+                        Some(get_or_create_cluster_id(&connection, &info.name).unwrap());
                 }
             }
 
@@ -278,66 +284,69 @@ async fn spawn_cluster_fetcher(
             }
 
             BackendCommand::FetchLogs(resource_ref) => {
-                if let Some(cluster) = &cluster {
-                    if let Some(task) = log_task.take() {
-                        task.abort();
-                    }
+                let mut notify = Arc::new(tokio::sync::Notify::new());
+                let notify_clone = notify.clone();
+                let mut pool = storage.db_pool.clone();
 
-                    let client = cluster.client.clone();
-                    let resource = resource_ref.clone();
-                    let tx = tx.clone();
-                    let mut timestamp = None;
+                let capture_target = CaptureTarget::Resource(resource_ref.clone());
+                let cpt_clone = capture_target.clone();
 
-                    log_task = Some(tokio::spawn(async move {
-                        let (log_tx, mut log_rx) = tokio::sync::mpsc::channel::<Vec<RawLog>>(1024);
+                let mut writer_conn = pool.get().unwrap();
+                let id = Uuid::new_v4();
 
-                        let producer = tokio::spawn(async move {
-                            if let Ok(ts) = fetch_logs(client, &resource, timestamp, &log_tx).await
-                            {
-                                timestamp = Some(ts);
-                            }
-                        });
+                tokio::spawn(async move {
+                    let _ = write_live_logs(
+                        &mut writer_conn,
+                        cluster_id_main.unwrap(),
+                        id,
+                        &cpt_clone,
+                        notify_clone,
+                    )
+                    .await;
+                });
 
-                        let mut log_lines = Vec::with_capacity(LOG_BATCH_SIZE);
-                        let source = resource_ref.kind.label().to_string();
+                let source = resource_ref.kind.label().to_string();
+                let log_pool = log_pool.clone();
+                let tx_clone = tx.clone();
 
-                        while let Some(logs) = log_rx.recv().await {
-                            for log in logs {
+                tokio::task::spawn(async move {
+                    let mut ls = LiveLogSession {
+                        id,
+                        target: capture_target,
+                        page_size: MAX_LOGS_PER_PAGE,
+                        follow_live: true,
+                        current_page: None,
+                    };
+
+                    live_log_session = Some(ls);
+                    let mut log_lines = Vec::with_capacity(100);
+
+                    let mut cursor: Option<i64> = None;
+                    loop {
+                        notify.notified().await;
+                        if let Some(mut session) = live_log_session.take() {
+                            let mut log_page =
+                                session.load_page(&log_pool, cursor, 10).await.unwrap();
+
+                            for logs in log_page.logs.as_mut_slice() {
                                 log_lines.push(LogLine {
-                                    time: log.timestamp.to_string(),
+                                    time: logs.timestamp.to_string(),
                                     source: source.clone(),
                                     container: String::new(),
                                     level: LogLevel::Info,
-                                    message: log.message,
+                                    message: std::mem::take(&mut logs.message),
                                 });
-
-                                if log_lines.len() == LOG_BATCH_SIZE {
-                                    if tx
-                                        .send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
-                                        .await
-                                        .is_err()
-                                    {
-                                        producer.abort();
-                                        return;
-                                    }
-                                }
                             }
 
-                            if !log_lines.is_empty() {
-                                if tx
-                                    .send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
-                                    .await
-                                    .is_err()
-                                {
-                                    producer.abort();
-                                    return;
-                                }
-                            }
+                            tx_clone
+                                .send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
+                                .await;
+
+                            cursor = log_page.next_cursor;
+                            session.current_page = Some(log_page);
                         }
-
-                        producer.abort();
-                    }));
-                }
+                    }
+                });
             }
 
             BackendCommand::LoadOverviewData(kind) => {
@@ -359,7 +368,7 @@ async fn spawn_cluster_fetcher(
                 let selected_context = config.config.selected_context.as_ref();
                 assert_ne!(selected_context, None);
 
-                let cluster_id = if let Some(cluster_id) = cluster_id {
+                let cluster_id = if let Some(cluster_id) = cluster_id_main {
                     cluster_id
                 } else {
                     get_or_create_cluster_id(&connection, selected_context.unwrap()).unwrap()
@@ -540,9 +549,12 @@ async fn main() -> anyhow::Result<()> {
     // println!("{:?}", get_init_config()?);
 
     let mut storage = FluxionStorage::new(&*DB_PATH)?;
+    // clear_session_data(&mut storage.db_pool.get().unwrap())?;
+
+    create_log_table(&storage.db_pool.get().unwrap())?;
     init_db(storage.db_pool.get()?)?;
 
-    //delete_tables(&mut storage.db_pool.get().unwrap());
+    // delete_tables(&mut storage.db_pool.get().unwrap());
 
     let mut fluxion = App::default();
 
