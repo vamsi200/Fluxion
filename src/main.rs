@@ -76,11 +76,16 @@ async fn spawn_cluster_fetcher(
     let mut cluster: Option<Cluster> = None;
     let mut cluster_id_main: Option<i64> = None;
     let mut connection = storage.db_pool.get().unwrap();
-    let mut log_pool = storage.db_pool.clone();
-    let mut log_task: Option<tokio::task::JoinHandle<()>> = None;
+
+    let log_pool = storage.db_pool.clone();
+    let mut log_writer_task: Option<tokio::task::JoinHandle<()>> = None;
+    let mut log_reader_task: Option<tokio::task::JoinHandle<()>> = None;
+
+    let mut live_log_session: Option<LiveLogSession> = None;
+    let mut cursor: Option<i64> = None;
+    let mut source: Option<String> = None;
 
     while let Some(command) = rx.recv().await {
-        let mut live_log_session: Option<LiveLogSession> = None;
         log::info!("Received command: {command:?}");
 
         match command {
@@ -114,6 +119,7 @@ async fn spawn_cluster_fetcher(
                     };
 
                     cluster_id_main = Some(cluster_id);
+
                     tx.send(AppEvent::ContextInfo(Context {
                         context_id: cluster_id,
                         selected_context: selected_context.unwrap().clone(),
@@ -132,20 +138,20 @@ async fn spawn_cluster_fetcher(
                     .await
                     {
                         let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                        log::info!("failed to start handle_batches");
+
+                        log::error!("Failed to handle resource batches: {e}");
                     } else {
                         let _ = tx.send(AppEvent::ResourcesLoaded).await;
                     }
 
-                    let items = storage.suggestion().await;
-
-                    if let Err(ref e) = items {
-                        log::info!("errored: {e}");
+                    match storage.suggestion().await {
+                        Ok(items) => {
+                            let _ = tx.send(AppEvent::SearchItemsAdded(items)).await;
+                        }
+                        Err(e) => {
+                            log::error!("Failed to load suggestions: {e}");
+                        }
                     }
-
-                    tx.send(AppEvent::SearchItemsAdded(items.unwrap()))
-                        .await
-                        .ok();
                 }
             }
 
@@ -154,57 +160,18 @@ async fn spawn_cluster_fetcher(
             BackendCommand::LoadConfig(config) => match get_kube_contexts(config).await {
                 Ok(config) => {
                     let _ = tx.send(AppEvent::ConfigLoaded(config)).await;
-                    log::info!("sending DiscoveredConfig..");
+
+                    log::info!("Sending discovered config");
                 }
                 Err(e) => {
-                    log::info!("failed here..");
                     let _ = tx.send(AppEvent::ConfigFailed(e.to_string())).await;
+
+                    log::error!("Failed to load config: {e}");
                 }
             },
 
             BackendCommand::ReloadConfig => {
-                let cluster = match connect_to_cluster(&tx).await {
-                    Ok(cluster) => cluster,
-                    Err(e) => {
-                        let _ = tx
-                            .send(AppEvent::ContextConnectionFailed(e.to_string()))
-                            .await;
-                        continue;
-                    }
-                };
-
-                let mut stream =
-                    get_objects_in_batches(cluster.client, kc_tx.clone(), FetchType::Fetch);
-
-                let cluster_id = if let Some(cluster_id) = cluster_id_main {
-                    cluster_id
-                } else {
-                    let config = get_init_config().unwrap();
-                    get_or_create_cluster_id(&connection, &config.config.selected_context.unwrap())
-                        .unwrap()
-                };
-
-                if let Err(e) = handle_batches(
-                    &mut connection,
-                    &mut stream,
-                    &tx,
-                    cluster_id,
-                    DbCommand::WriteBatch,
-                )
-                .await
-                {
-                    let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                    log::info!("failed to start handle_batches");
-                } else {
-                    let _ = tx.send(AppEvent::ResourcesLoaded).await;
-                    log::info!("resources loaded..");
-                }
-            }
-
-            BackendCommand::WithNamespace(namespace) => {
-                log::info!("loading data for namespace: {namespace}");
-
-                let cluster = match connect_to_cluster(&tx).await {
+                let connected_cluster = match connect_to_cluster(&tx).await {
                     Ok(cluster) => cluster,
                     Err(e) => {
                         let _ = tx
@@ -215,18 +182,21 @@ async fn spawn_cluster_fetcher(
                 };
 
                 let mut stream = get_objects_in_batches(
-                    cluster.client,
+                    connected_cluster.client,
                     kc_tx.clone(),
-                    FetchType::WithNamespaced(namespace),
+                    FetchType::Fetch,
                 );
 
                 let cluster_id = if let Some(cluster_id) = cluster_id_main {
                     cluster_id
                 } else {
                     let config = get_init_config().unwrap();
+
                     get_or_create_cluster_id(&connection, &config.config.selected_context.unwrap())
                         .unwrap()
                 };
+
+                cluster_id_main = Some(cluster_id);
 
                 if let Err(e) = handle_batches(
                     &mut connection,
@@ -238,44 +208,96 @@ async fn spawn_cluster_fetcher(
                 .await
                 {
                     let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
-                    log::info!("failed to start handle_batches");
+
+                    log::error!("Failed to reload resources: {e}");
                 } else {
                     let _ = tx.send(AppEvent::ResourcesLoaded).await;
-                    log::info!("resources loaded..");
+                    log::info!("Resources loaded");
                 }
             }
 
-            BackendCommand::WriteConfig(config) => {
-                if let Ok(config) = construct_config(config) {
-                    log::info!("writing config..");
+            BackendCommand::WithNamespace(namespace) => {
+                log::info!("Loading data for namespace: {namespace}");
 
-                    if write_init_config(&config).is_err() {
-                        eprintln!(
-                            "failed to write to {}, returning...",
+                let connected_cluster = match connect_to_cluster(&tx).await {
+                    Ok(cluster) => cluster,
+                    Err(e) => {
+                        let _ = tx
+                            .send(AppEvent::ContextConnectionFailed(e.to_string()))
+                            .await;
+                        continue;
+                    }
+                };
+
+                let mut stream = get_objects_in_batches(
+                    connected_cluster.client,
+                    kc_tx.clone(),
+                    FetchType::WithNamespaced(namespace),
+                );
+
+                let cluster_id = if let Some(cluster_id) = cluster_id_main {
+                    cluster_id
+                } else {
+                    let config = get_init_config().unwrap();
+
+                    get_or_create_cluster_id(&connection, &config.config.selected_context.unwrap())
+                        .unwrap()
+                };
+
+                cluster_id_main = Some(cluster_id);
+
+                if let Err(e) = handle_batches(
+                    &mut connection,
+                    &mut stream,
+                    &tx,
+                    cluster_id,
+                    DbCommand::WriteBatch,
+                )
+                .await
+                {
+                    let _ = tx.send(AppEvent::ResourcesFailed(e.to_string())).await;
+
+                    log::error!("Failed to load namespace resources: {e}");
+                } else {
+                    let _ = tx.send(AppEvent::ResourcesLoaded).await;
+                }
+            }
+
+            BackendCommand::WriteConfig(config) => match construct_config(config) {
+                Ok(config) => {
+                    log::info!("Writing config");
+
+                    if let Err(e) = write_init_config(&config) {
+                        log::error!(
+                            "Failed to write config to {}: {e}",
                             CONFIG_PATH.as_path().display()
                         );
-                        return;
+                        continue;
                     }
 
                     let _ = tx.send(AppEvent::ConfigWritten).await;
-                } else {
-                    eprintln!("Failed to construct config, returning...");
-                    return;
                 }
-            }
+                Err(e) => {
+                    log::error!("Failed to construct config: {e}");
+                }
+            },
 
             BackendCommand::WriteContextInfoToDb(c_info) => {
                 for info in c_info {
-                    cluster_id_main =
-                        Some(get_or_create_cluster_id(&connection, &info.name).unwrap());
+                    match get_or_create_cluster_id(&connection, &info.name) {
+                        Ok(id) => {
+                            cluster_id_main = Some(id);
+                        }
+                        Err(e) => {
+                            log::error!("Failed to write context {}: {e}", info.name);
+                        }
+                    }
                 }
             }
 
             BackendCommand::SearchDaThing(key) => {
-                if let Ok(resource) = storage.get(key).await {
-                    if let Some(obj) = resource {
-                        let _ = tx.send(AppEvent::NavigateToResource(obj)).await;
-                    }
+                if let Ok(Some(resource)) = storage.get(key).await {
+                    let _ = tx.send(AppEvent::NavigateToResource(resource)).await;
                 }
             }
 
@@ -284,69 +306,117 @@ async fn spawn_cluster_fetcher(
             }
 
             BackendCommand::FetchLogs(resource_ref) => {
-                let mut notify = Arc::new(tokio::sync::Notify::new());
-                let notify_clone = notify.clone();
-                let mut pool = storage.db_pool.clone();
+                if let Some(task) = log_reader_task.take() {
+                    task.abort();
+                }
 
-                let capture_target = CaptureTarget::Resource(resource_ref.clone());
-                let cpt_clone = capture_target.clone();
+                if let Some(task) = log_writer_task.take() {
+                    task.abort();
+                }
 
-                let mut writer_conn = pool.get().unwrap();
-                let id = Uuid::new_v4();
+                live_log_session = None;
+                cursor = None;
+                source = None;
 
-                tokio::spawn(async move {
-                    let _ = write_live_logs(
-                        &mut writer_conn,
-                        cluster_id_main.unwrap(),
-                        id,
-                        &cpt_clone,
-                        notify_clone,
-                    )
-                    .await;
+                let Some(cluster_id) = cluster_id_main else {
+                    log::error!("Cannot fetch logs: no active cluster ID");
+                    continue;
+                };
+
+                let target = CaptureTarget::Resource(resource_ref.clone());
+                let session_id = Uuid::new_v4();
+
+                let log_source = resource_ref.kind.label().to_string();
+
+                let notify = Arc::new(tokio::sync::Notify::new());
+
+                let writer_notify = notify.clone();
+                let reader_notify = notify.clone();
+
+                live_log_session = Some(LiveLogSession {
+                    id: session_id.clone(),
+                    target: target.clone(),
+                    page_size: MAX_LOGS_PER_PAGE,
+                    follow_live: true,
+                    current_page: None,
                 });
 
-                let source = resource_ref.kind.label().to_string();
-                let log_pool = log_pool.clone();
-                let tx_clone = tx.clone();
+                source = Some(log_source.clone());
 
-                tokio::task::spawn(async move {
-                    let mut ls = LiveLogSession {
-                        id,
-                        target: capture_target,
-                        page_size: MAX_LOGS_PER_PAGE,
-                        follow_live: true,
-                        current_page: None,
-                    };
+                let mut writer_conn = storage.db_pool.get().unwrap();
 
-                    live_log_session = Some(ls);
-                    let mut log_lines = Vec::with_capacity(100);
+                log_writer_task = Some(tokio::spawn(async move {
+                    if let Err(e) = write_live_logs(
+                        &mut writer_conn,
+                        cluster_id,
+                        session_id,
+                        &target,
+                        writer_notify,
+                    )
+                    .await
+                    {
+                        log::error!("Live log writer failed: {e}");
+                    }
+                }));
 
-                    let mut cursor: Option<i64> = None;
+                let reader_session = LiveLogSession {
+                    id: session_id,
+                    target: CaptureTarget::Resource(resource_ref),
+                    page_size: MAX_LOGS_PER_PAGE,
+                    follow_live: true,
+                    current_page: None,
+                };
+
+                let reader_pool = log_pool.clone();
+                let reader_tx = tx.clone();
+
+                log_reader_task = Some(tokio::spawn(async move {
+                    let mut reader_cursor: Option<i64> = None;
+
                     loop {
-                        notify.notified().await;
-                        if let Some(mut session) = live_log_session.take() {
-                            let mut log_page =
-                                session.load_page(&log_pool, cursor, 10).await.unwrap();
+                        reader_notify.notified().await;
 
-                            for logs in log_page.logs.as_mut_slice() {
-                                log_lines.push(LogLine {
-                                    time: logs.timestamp.to_string(),
-                                    source: source.clone(),
-                                    container: String::new(),
-                                    level: LogLevel::Info,
-                                    message: std::mem::take(&mut logs.message),
-                                });
+                        let page = match reader_session
+                            .load_page(&reader_pool, reader_cursor, MAX_LOGS_PER_PAGE)
+                            .await
+                        {
+                            Ok(page) => page,
+                            Err(e) => {
+                                log::error!("Failed to read live log page: {e}");
+                                break;
                             }
+                        };
 
-                            tx_clone
-                                .send(AppEvent::LogLine(std::mem::take(&mut log_lines)))
-                                .await;
+                        let next_cursor = page.next_cursor;
 
-                            cursor = log_page.next_cursor;
-                            session.current_page = Some(log_page);
+                        let lines: Vec<LogLine> = page
+                            .logs
+                            .into_iter()
+                            .map(|entry| LogLine {
+                                time: entry.timestamp.to_string(),
+                                source: log_source.clone(),
+                                container: String::new(),
+                                level: LogLevel::Info,
+                                message: entry.message,
+                            })
+                            .collect();
+
+                        if let Some(next) = next_cursor {
+                            reader_cursor = Some(next);
+                        }
+
+                        if lines.is_empty() {
+                            continue;
+                        }
+
+                        if reader_tx.send(AppEvent::LogLine(lines)).await.is_err() {
+                            log::warn!("Log event receiver closed");
+                            break;
                         }
                     }
-                });
+                }));
+
+                log::info!("Started live log session");
             }
 
             BackendCommand::LoadOverviewData(kind) => {
@@ -360,12 +430,13 @@ async fn spawn_cluster_fetcher(
                         &ResourceKind::Namespace,
                     ]
                 } else {
-                    log::info!("fetching overview for {kind:?}");
+                    log::info!("Fetching overview for {kind:?}");
                     vec![&kind]
                 };
 
                 let config = get_init_config().unwrap();
                 let selected_context = config.config.selected_context.as_ref();
+
                 assert_ne!(selected_context, None);
 
                 let cluster_id = if let Some(cluster_id) = cluster_id_main {
@@ -384,9 +455,9 @@ async fn spawn_cluster_fetcher(
 
                 let _ = tx.send(AppEvent::LoadState(LoadState::Loading)).await;
 
-                for kind in kinds {
+                for resource_kind in kinds {
                     let query = ResourceQuery {
-                        kind: kind.clone(),
+                        kind: resource_kind.clone(),
                         ..Default::default()
                     };
 
@@ -397,21 +468,26 @@ async fn spawn_cluster_fetcher(
                             .get_batch(resource_key.clone(), query.clone(), page_idx)
                             .await
                         {
-                            Ok(Some(object)) if object.len() > 0 => {
-                                construct_overview_info(&mut overview, &object);
+                            Ok(Some(objects)) if !objects.is_empty() => {
+                                construct_overview_info(&mut overview, &objects);
 
-                                // send only first page
+                                // Send only the first page.
                                 if page_idx == 0 {
-                                    let _ = tx.send(AppEvent::LoadOverviewData(object)).await;
+                                    let _ = tx.send(AppEvent::LoadOverviewData(objects)).await;
                                 }
 
                                 page_idx += 1;
                             }
 
-                            Ok(None) | Ok(Some(_)) => break,
+                            Ok(None) | Ok(Some(_)) => {
+                                break;
+                            }
 
                             Err(err) => {
-                                log::error!("Overview query failed for {kind:?}: {err}");
+                                log::error!(
+                                    "Overview query failed for \
+                                     {resource_kind:?}: {err}"
+                                );
                                 break;
                             }
                         }
@@ -419,6 +495,7 @@ async fn spawn_cluster_fetcher(
                 }
 
                 let _ = tx.send(AppEvent::OverviewInfo(overview)).await;
+
                 let _ = tx
                     .send(AppEvent::LoadState(LoadState::Loaded(kind.clone())))
                     .await;
@@ -427,22 +504,72 @@ async fn spawn_cluster_fetcher(
             BackendCommand::CloseLogTab => {
                 log::info!("Stopping log session");
 
-                if let Some(task) = log_task.take() {
+                if let Some(task) = log_reader_task.take() {
                     task.abort();
                 }
+
+                if let Some(task) = log_writer_task.take() {
+                    task.abort();
+                }
+
+                live_log_session = None;
+                cursor = None;
+                source = None;
             }
 
-            BackendCommand::CaptureTarget(target) => {
-                todo!()
+            BackendCommand::LoadPage(_action) => {
+                let Some(session) = live_log_session.as_mut() else {
+                    log::warn!("Cannot load log page: no active session");
+                    continue;
+                };
+
+                let Some(log_source) = source.as_ref() else {
+                    log::warn!("Cannot load log page: missing source");
+                    continue;
+                };
+
+                let page = match session
+                    .load_page(&log_pool, cursor, MAX_LOGS_PER_PAGE)
+                    .await
+                {
+                    Ok(page) => page,
+                    Err(e) => {
+                        log::error!("Failed to load log page: {e}");
+                        continue;
+                    }
+                };
+
+                let lines: Vec<LogLine> = page
+                    .logs
+                    .iter()
+                    .map(|entry| LogLine {
+                        time: entry.timestamp.to_string(),
+                        source: log_source.clone(),
+                        container: String::new(),
+                        level: LogLevel::Info,
+                        message: entry.message.clone(),
+                    })
+                    .collect();
+
+                cursor = page.next_cursor;
+                session.current_page = Some(page);
+
+                if tx.send(AppEvent::LogLine(lines)).await.is_err() {
+                    log::warn!("Failed to send log page to UI");
+                }
             }
         }
     }
 
-    if let Some(task) = log_task.take() {
+    if let Some(task) = log_reader_task.take() {
         task.abort();
     }
 
-    log::info!("backend command channel closed");
+    if let Some(task) = log_writer_task.take() {
+        task.abort();
+    }
+
+    log::info!("Backend command channel closed");
 }
 
 async fn search_worker(

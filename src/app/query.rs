@@ -455,6 +455,7 @@ pub struct LogsCommitted {
     pub line_count: usize,
 }
 
+#[derive(Debug)]
 pub struct LiveLogSession {
     pub id: Uuid,
     pub target: CaptureTarget,

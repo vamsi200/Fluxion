@@ -2,7 +2,7 @@
 
 use crate::{
     HIGHLIGHT, OVERVIEW_TABLE_SIZE,
-    activity::{ResourceKind, ResourceRef},
+    activity::{CaptureTarget, ResourceKind, ResourceRef},
     app::{
         query::{
             FluxionStorage, ResourceFilter, ResourceKey, ResourceQuery, ResourceSort, ResourceStore,
@@ -775,7 +775,7 @@ impl App {
                         |ui, dock| match dock.active.clone() {
                             Some(DockTab::Logs(id)) => {
                                 if let Some(session) = dock.sessions.iter().find(|s| s.id == id) {
-                                    logs_content(
+                                    let page_action = logs_content(
                                         ui,
                                         &ov_theme,
                                         &mut self.state.log_pane,
@@ -783,6 +783,14 @@ impl App {
                                         &[],
                                         &mut page_no,
                                     );
+                                    if let Some(action) = page_action {
+                                        self.state
+                                            .backend_handle
+                                            .as_ref()
+                                            .unwrap()
+                                            .commands
+                                            .try_send(BackendCommand::LoadPage(action));
+                                    }
                                 }
                             }
                             Some(DockTab::Terminal(id)) => {

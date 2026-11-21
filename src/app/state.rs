@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    activity::{CaptureTarget, ResourceKind, ResourceRef},
+    activity::{ResourceKind, ResourceRef},
     app::{app::ResourceObject, query::ResourceKey},
     cluster::{fetch::FetchType, search::SearchData, watch::ResourceEvent},
     model::resource::*,
@@ -9,7 +9,11 @@ use crate::{
         ConfigLoadType, ConstructConfig, ContextInfo, ContextSelectionResult, DiscoveredConfig,
         SetupView,
     },
-    ui::{cmd_palette::SearchItem, logs::LogLine, overview::Overview},
+    ui::{
+        cmd_palette::SearchItem,
+        logs::{LogLine, PageActions},
+        overview::Overview,
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -170,7 +174,7 @@ pub enum BackendCommand {
     FetchLogs(ResourceRef),
     LoadOverviewData(ResourceKind),
     CloseLogTab,
-    CaptureTarget(CaptureTarget),
+    LoadPage(PageActions),
 }
 
 pub enum InternalCommand {
