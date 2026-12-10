@@ -1,9 +1,10 @@
 use std::sync::Arc;
+use uuid::Uuid;
 
 use crate::{
     activity::{ResourceKind, ResourceRef},
     app::{app::ResourceObject, query::ResourceKey},
-    cluster::{fetch::FetchType, search::SearchData, watch::ResourceEvent},
+    cluster::{fetch::FetchType, search::SearchData},
     model::resource::*,
     setup::{
         ConfigLoadType, ConstructConfig, ContextInfo, ContextSelectionResult, DiscoveredConfig,
@@ -33,6 +34,7 @@ impl From<&FetchType> for ResourceScope {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObjectType {
+    Extra(Arc<Vec<crate::model::extra::ExtraResource>>),
     Nodes(Arc<Vec<Node>>),
     Namespaces(Arc<Vec<Namespace>>),
     Pods(Arc<Vec<Pod>>),
@@ -56,8 +58,50 @@ pub enum ObjectType {
 }
 
 impl ObjectType {
+    // Apply a single-kind delta without changing other kinds.
+    pub fn merge(&mut self, delta: ObjectType) {
+        macro_rules! merge {
+            ($items: ident, $incoming: ident) => {{
+                let items = Arc::make_mut($items);
+                for item in $incoming.iter() {
+                    if let Some(index) = items.iter().position(|old| old.uid == item.uid) {
+                        items[index] = item.clone();
+                    } else {
+                        items.push(item.clone());
+                    }
+                }
+            }};
+        }
+        match (self, delta) {
+            (Self::Extra(items), Self::Extra(incoming)) => merge!(items, incoming),
+            (Self::Pods(items), Self::Pods(incoming)) => merge!(items, incoming),
+            (Self::Nodes(items), Self::Nodes(incoming)) => merge!(items, incoming),
+            (Self::Namespaces(items), Self::Namespaces(incoming)) => merge!(items, incoming),
+            (Self::Deployments(items), Self::Deployments(incoming)) => merge!(items, incoming),
+            (Self::DaemonSets(items), Self::DaemonSets(incoming)) => merge!(items, incoming),
+            (Self::StatefulSets(items), Self::StatefulSets(incoming)) => merge!(items, incoming),
+            (Self::CronJobs(items), Self::CronJobs(incoming)) => merge!(items, incoming),
+            _ => {}
+        }
+    }
+
+    pub fn remove_uid(&mut self, uid: &str) {
+        match self {
+            Self::Extra(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::Pods(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::Nodes(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::Namespaces(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::Deployments(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::DaemonSets(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::StatefulSets(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::CronJobs(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            _ => {}
+        }
+    }
+
     pub fn len(&self) -> usize {
         match self {
+            Self::Extra(items) => items.len(),
             Self::Nodes(items) => items.len(),
             Self::Namespaces(items) => items.len(),
             Self::Pods(items) => items.len(),
@@ -90,6 +134,7 @@ impl ObjectType {
             Self::Pods(pods) => pods.iter().map(Pod::search_item).collect(),
             Self::Namespaces(ns) => ns.iter().map(Namespace::search_item).collect(),
             Self::Nodes(nd) => nd.iter().map(Node::search_item).collect(),
+            Self::Deployments(items) => items.iter().map(Deployment::search_item).collect(),
             _ => Vec::new(),
         }
     }
@@ -129,6 +174,34 @@ pub enum AppEvent {
     },
 
     ObjectFailed(String),
+    BackendError(String),
+    CommandRecorded {
+        time: String,
+        command: String,
+    },
+    ResourceYaml {
+        uid: String,
+        generation: u64,
+        yaml: String,
+    },
+    ForwardStatus {
+        generation: u64,
+        endpoint: Option<String>,
+    },
+    ManifestResult {
+        uid: String,
+        generation: u64,
+        result: Result<String, String>,
+    },
+    OperationNotice {
+        generation: u64,
+        message: String,
+    },
+    ResourceEvents {
+        uid: String,
+        generation: u64,
+        result: Result<Vec<crate::cluster::operations::EventRow>, String>,
+    },
 
     ResourcesLoaded,
     ResourcesFailed(String),
@@ -136,11 +209,32 @@ pub enum AppEvent {
     SearchItemsAdded(Vec<SearchItem>),
     SearchDataAdded(Vec<SearchData>),
 
-    WatchEvents(ResourceEvent),
+    LiveReset {
+        generation: u64,
+        request: Option<Uuid>,
+    },
+    LiveSnapshot {
+        generation: u64,
+        kind: ResourceKind,
+        object: ObjectType,
+    },
+    ConnectionStatus {
+        generation: u64,
+        status: String,
+    },
     ContextInfo(Context),
     NavigateToResource(Arc<ResourceObject>),
-    LogLine(Vec<LogLine>),
-    LoadOverviewData(ObjectType),
+    LogLine {
+        uid: String,
+        lines: Vec<LogLine>,
+        next_cursor: Option<i64>,
+    },
+    LogPage {
+        uid: String,
+        index: u16,
+        lines: Vec<LogLine>,
+        next_cursor: Option<i64>,
+    },
     OverviewInfo(Overview),
     LoadState(LoadState),
 }
@@ -159,20 +253,76 @@ pub struct SearchTerm {
 }
 
 // UI to backend communication
-#[derive(Debug)]
 pub enum BackendCommand {
+    Capture {
+        cluster: i64,
+        generation: u64,
+        action: crate::db::capture::Action,
+        reply: tokio::sync::oneshot::Sender<Result<crate::db::capture::Response, String>>,
+    },
+    HistoryQuery {
+        query: crate::db::history::Request,
+        reply: tokio::sync::oneshot::Sender<Result<crate::db::history::Page, String>>,
+    },
+    HistoryDetail {
+        cluster: i64,
+        event: i64,
+        reply: tokio::sync::oneshot::Sender<Result<String, String>>,
+    },
+    HistoryPolicy {
+        policy: crate::db::history::Policy,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     LoadConfig(ConfigLoadType),
-    WithNamespace(String),
     WriteContextInfoToDb(Vec<ContextInfo>),
     WriteConfig(ConstructConfig),
     ConnectCluster,
     LoadResources,
     ReloadConfig,
     WatchResources,
+    SwitchContext {
+        name: String,
+        request: Uuid,
+    },
+    Disconnect {
+        request: Uuid,
+    },
     SearchDaThing(ResourceKey),
     Search(SearchTerm),
     FetchLogs(ResourceRef),
-    LoadOverviewData(ResourceKind),
+    FetchResourceYaml {
+        resource: ResourceRef,
+        generation: u64,
+    },
+    ReplaceResourceYaml {
+        resource: ResourceRef,
+        generation: u64,
+        original: String,
+        edited: String,
+    },
+    FetchResourceEvents {
+        resource: ResourceRef,
+        generation: u64,
+    },
+    StartForward {
+        resource: ResourceRef,
+        generation: u64,
+        local: u16,
+        remote: u16,
+    },
+    StopForward {
+        generation: u64,
+    },
+    QuickAction {
+        resource: ResourceRef,
+        generation: u64,
+        action: crate::cluster::operations::QuickAction,
+    },
+    OpenPodShell {
+        resource: ResourceRef,
+        container: String,
+        reply: tokio::sync::oneshot::Sender<Result<kube::api::AttachedProcess, String>>,
+    },
     CloseLogTab,
     LoadPage(PageActions),
 }

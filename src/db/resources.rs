@@ -80,6 +80,24 @@ pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
         ",
     )?;
 
+    // Additive migration for databases created by older versions.
+    for (column, definition) in [("pod_status", "TEXT"), ("object_created_at", "INTEGER")] {
+        let exists: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('resources') WHERE name = ?1)",
+            [column],
+            |row| row.get(0),
+        )?;
+        if !exists {
+            connection.execute_batch(&format!(
+                "ALTER TABLE resources ADD COLUMN {column} {definition}"
+            ))?;
+        }
+    }
+    connection.execute_batch("
+        CREATE INDEX IF NOT EXISTS idx_resources_status ON resources(cluster_id, kind, namespace, pod_status, name, uid);
+        CREATE INDEX IF NOT EXISTS idx_resources_age ON resources(cluster_id, kind, namespace, object_created_at, uid);
+    ")?;
+
     // Persistent resource history
     // event_type here is WatchEvent enum
     connection.execute_batch(
@@ -114,6 +132,8 @@ pub fn create_tables(connection: &Connection) -> anyhow::Result<()> {
         );
         ",
     )?;
+
+    crate::db::history::init(connection)?;
 
     // Full-text search
     connection.execute_batch(
@@ -228,6 +248,10 @@ pub fn delete_tables(connection: &mut Connection) -> anyhow::Result<()> {
 
         DROP TABLE IF EXISTS resource_relationships;
         DROP TABLE IF EXISTS fts_resources;
+        DROP TABLE IF EXISTS history_activity;
+        DROP TABLE IF EXISTS history_policy;
+        DROP TABLE IF EXISTS history_bounds;
+        DROP TABLE IF EXISTS history_clusters;
         DROP TABLE IF EXISTS resource_history;
         DROP TABLE IF EXISTS resources;
         DROP TABLE IF EXISTS ingestion_batches;

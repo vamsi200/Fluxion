@@ -65,7 +65,7 @@ pub struct Node {
 
 impl NeedsAttention for Node {
     fn needs_attention(&self) -> bool {
-        self.status != NodeStatus::NotReady || self.status != NodeStatus::Unknown
+        self.status != NodeStatus::Ready
     }
 }
 
@@ -166,15 +166,16 @@ pub struct Pods_ {
 }
 
 impl Node {
-    fn get_ready_status(node_condition: &Vec<NodeCondition>) -> NodeStatus {
-        NodeStatus::try_convert(
-            node_condition
-                .iter()
-                .filter(|x| x.type_ == "Ready" || x.type_ == "NotReady")
-                .map(|x| x.type_.as_str())
-                .next()
-                .unwrap_or_default(),
-        )
+    fn get_ready_status(conditions: &[NodeCondition]) -> NodeStatus {
+        match conditions
+            .iter()
+            .find(|c| c.type_ == "Ready")
+            .map(|c| c.status.as_str())
+        {
+            Some("True") => NodeStatus::Ready,
+            Some("False") => NodeStatus::NotReady,
+            _ => NodeStatus::Unknown,
+        }
     }
 
     fn get_roles(labels: &BTreeMap<String, String>) -> Option<Vec<String>> {
@@ -415,11 +416,19 @@ pub struct Pod {
     pub pod_status: Option<PodStatus>,
     pub containers: Option<Vec<Container>>,
     pub labels: String,
+    #[serde(default)]
+    pub security: Option<Vec<(String, String)>>,
+    #[serde(default)]
+    pub service_account: Option<String>,
 }
 
 impl NeedsAttention for Pod {
     fn needs_attention(&self) -> bool {
-        self.status != Some("Running".into())
+        match self.status.as_deref() {
+            Some("Running") => !self.is_ready(),
+            Some("Succeeded") => false,
+            _ => true,
+        }
     }
 }
 
@@ -430,7 +439,7 @@ impl From<Pod> for ResourceRef {
             uid: rs.uid,
             namespace: Some(rs.namespace),
             resource_version: rs.resource_version,
-            kind: ResourceKind::ReplicaSet,
+            kind: ResourceKind::Pod,
         }
     }
 }
@@ -472,7 +481,19 @@ impl Pod {
             image: None,
             ip: None,
             reason: None,
-            related: vec![],
+            related: self
+                .owner_references
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|owner| crate::ui::inspection::RelatedObject {
+                    id: owner.uid.clone(),
+                    name: owner.name.clone(),
+                    kind: owner.kind.clone(),
+                })
+                .collect(),
+            yaml: None,
+            ..Default::default()
         }
     }
 
@@ -514,6 +535,110 @@ impl Pod {
     object_condition!(k8s_openapi::api::core::v1::Pod);
 }
 
+fn pod_security(spec: &k8s_openapi::api::core::v1::PodSpec) -> Vec<(String, String)> {
+    let mut details = Vec::new();
+    let mut push = |key: &str, value: Option<bool>| {
+        details.push((
+            key.to_owned(),
+            value
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "Not specified".into()),
+        ));
+    };
+
+    push("Host network", Some(spec.host_network.unwrap_or(false)));
+    push("Host PID", Some(spec.host_pid.unwrap_or(false)));
+    push("Host IPC", Some(spec.host_ipc.unwrap_or(false)));
+    push(
+        "Automount service account token",
+        spec.automount_service_account_token,
+    );
+
+    let pod_context = spec.security_context.as_ref();
+    let pod_non_root = pod_context.and_then(|c| c.run_as_non_root);
+    let pod_uid = pod_context.and_then(|c| c.run_as_user);
+
+    for container in spec
+        .containers
+        .iter()
+        .chain(spec.init_containers.as_deref().unwrap_or_default())
+    {
+        let context = container.security_context.as_ref();
+        push(
+            &format!("{} / Privileged", container.name),
+            Some(context.and_then(|c| c.privileged).unwrap_or(false)),
+        );
+        push(
+            &format!("{} / Allow privilege escalation", container.name),
+            context.and_then(|c| c.allow_privilege_escalation),
+        );
+        push(
+            &format!("{} / Read-only root filesystem", container.name),
+            Some(
+                context
+                    .and_then(|c| c.read_only_root_filesystem)
+                    .unwrap_or(false),
+            ),
+        );
+        push(
+            &format!("{} / Run as non-root", container.name),
+            context.and_then(|c| c.run_as_non_root).or(pod_non_root),
+        );
+    }
+
+    drop(push);
+    for container in spec
+        .containers
+        .iter()
+        .chain(spec.init_containers.as_deref().unwrap_or_default())
+    {
+        let context = container.security_context.as_ref();
+        let user = context.and_then(|c| c.run_as_user).or(pod_uid);
+        let key = format!("{} / Run as user", container.name);
+
+        details.push((
+            key,
+            user.map(|v| v.to_string())
+                .unwrap_or_else(|| "Image default / unspecified".into()),
+        ));
+
+        let profile = context
+            .and_then(|c| c.seccomp_profile.as_ref())
+            .or_else(|| pod_context.and_then(|c| c.seccomp_profile.as_ref()));
+        details.push((
+            format!("{} / Seccomp profile", container.name),
+            profile
+                .map(|p| p.type_.clone())
+                .unwrap_or_else(|| "Not specified".into()),
+        ));
+
+        if let Some(capabilities) = context.and_then(|c| c.capabilities.as_ref()) {
+            if let Some(add) = &capabilities.add {
+                details.push((
+                    format!("{} / Added capabilities", container.name),
+                    add.join(", "),
+                ));
+            }
+            if let Some(drop) = &capabilities.drop {
+                details.push((
+                    format!("{} / Dropped capabilities", container.name),
+                    drop.join(", "),
+                ));
+            }
+        }
+    }
+
+    let host_paths = spec
+        .volumes
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .filter(|volume| volume.host_path.is_some())
+        .count();
+    details.push(("HostPath volumes".into(), host_paths.to_string()));
+    details
+}
+
 impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Pod) -> Result<Self, Self::Error> {
@@ -521,8 +646,16 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
         let labels = Self::convert_labels(&value.labels());
         let owner_ref = value.metadata.owner_references;
         let containers = get_containers!(value);
+        let security = value.spec.as_ref().map(pod_security);
+        let service_account = value.spec.as_ref().map(|spec| {
+            spec.service_account_name
+                .clone()
+                .unwrap_or_else(|| "default".into())
+        });
 
         Ok(Self {
+            security,
+            service_account,
             containers,
             conditions,
             labels,
@@ -602,7 +735,7 @@ impl From<Deployment> for ResourceRef {
             uid: rs.uid,
             namespace: Some(rs.namespace),
             resource_version: rs.resource_version,
-            kind: ResourceKind::ReplicaSet,
+            kind: ResourceKind::Deployment,
         }
     }
 }
@@ -611,7 +744,7 @@ impl Searchable for Deployment {
     fn search_data(&self) -> SearchData {
         let resource_ref = ResourceRef {
             kind: ResourceKind::Deployment,
-            namespace: None,
+            namespace: Some(self.namespace.clone()),
             resource_version: self.resource_version.clone(),
             name: self.name.clone(),
             uid: self.uid.clone(),
@@ -832,6 +965,18 @@ pub struct StatefulSet {
     pub resource_version: Option<String>,
     pub namespace: Option<String>,
     pub labels: String,
+    #[serde(default)]
+    pub replica_status: Option<StatefulReplicaStatus>,
+    #[serde(default)]
+    pub owner_references: Option<Vec<OwnerReference>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatefulReplicaStatus {
+    pub desired: i32,
+    pub current: i32,
+    pub ready: i32,
+    pub updated: i32,
 }
 
 impl From<StatefulSet> for ResourceRef {
@@ -841,14 +986,25 @@ impl From<StatefulSet> for ResourceRef {
             uid: rs.uid,
             namespace: rs.namespace,
             resource_version: rs.resource_version,
-            kind: ResourceKind::ReplicaSet,
+            kind: ResourceKind::StatefulSet,
         }
     }
 }
 
 impl Searchable for StatefulSet {
     fn search_data(&self) -> SearchData {
-        todo!()
+        let mut terms = vec![self.name.clone()];
+        terms.extend(self.image.iter().cloned());
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::StatefulSet,
+                namespace: self.namespace.clone(),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms,
+        }
     }
 }
 
@@ -862,9 +1018,24 @@ impl StatefulSet {
 impl TryFrom<k8s_openapi::api::apps::v1::StatefulSet> for StatefulSet {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::apps::v1::StatefulSet) -> Result<Self, Self::Error> {
+        let replica_status = value.status.as_ref().map(|status| StatefulReplicaStatus {
+            desired: value
+                .spec
+                .as_ref()
+                .and_then(|spec| spec.replicas)
+                .unwrap_or(1),
+            current: status.replicas,
+            ready: status.ready_replicas.unwrap_or_default(),
+            updated: status.updated_replicas.unwrap_or_default(),
+        });
+
         Ok(Self {
+            replica_status,
+            owner_references: value.metadata.owner_references.clone(),
             labels: Self::convert_labels(&value.labels()),
-            namespace: value.namespace(),
+            namespace: Some(value.namespace().ok_or(ConvertError::MissingField(
+                "[StatefulSet] metadata.namespace",
+            ))?),
             resource_version: value.resource_version(),
             image: Self::get_image(&value),
             uid: value
@@ -890,6 +1061,8 @@ pub struct DaemonSet {
     pub resource_version: Option<String>,
     pub namespace: String,
     pub labels: String,
+    #[serde(default)]
+    pub owner_references: Option<Vec<OwnerReference>>,
 }
 
 impl From<DaemonSet> for ResourceRef {
@@ -899,7 +1072,7 @@ impl From<DaemonSet> for ResourceRef {
             uid: rs.uid,
             namespace: Some(rs.namespace),
             resource_version: rs.resource_version,
-            kind: ResourceKind::ReplicaSet,
+            kind: ResourceKind::DaemonSet,
         }
     }
 }
@@ -908,11 +1081,26 @@ impl From<DaemonSet> for ResourceRef {
 pub struct DaemonStatus {
     pub current_num_scheduled: i32,
     pub desired_num_scheduled: i32,
+    #[serde(default)]
+    pub ready: Option<i32>,
+    #[serde(default)]
+    pub available: Option<i32>,
 }
 
 impl Searchable for DaemonSet {
     fn search_data(&self) -> SearchData {
-        todo!()
+        let mut terms = vec![self.name.clone()];
+        terms.extend(self.image.iter().cloned());
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::DaemonSet,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms,
+        }
     }
 }
 
@@ -923,6 +1111,8 @@ impl DaemonSet {
         DaemonStatus {
             current_num_scheduled: status.current_number_scheduled,
             desired_num_scheduled: status.desired_number_scheduled,
+            ready: Some(status.number_ready),
+            available: status.number_available,
         }
     }
 
@@ -941,9 +1131,12 @@ impl TryFrom<k8s_openapi::api::apps::v1::DaemonSet> for DaemonSet {
         };
 
         Ok(Self {
+            owner_references: value.metadata.owner_references.clone(),
             labels,
             image: Self::get_image(&value),
-            namespace: value.namespace().unwrap_or_default(),
+            namespace: value
+                .namespace()
+                .ok_or(ConvertError::MissingField("[DaemonSet] metadata.namespace"))?,
             resource_version: value.metadata.resource_version,
             status,
             uid: value
@@ -971,6 +1164,8 @@ pub struct CronJob {
     pub last_schedule: String,
     pub resource_version: Option<String>,
     pub labels: String,
+    #[serde(default)]
+    pub owner_references: Option<Vec<OwnerReference>>,
 }
 
 impl From<CronJob> for ResourceRef {
@@ -980,14 +1175,28 @@ impl From<CronJob> for ResourceRef {
             uid: rs.uid,
             namespace: rs.namespace,
             resource_version: rs.resource_version,
-            kind: ResourceKind::ReplicaSet,
+            kind: ResourceKind::CronJob,
         }
     }
 }
 
 impl Searchable for CronJob {
     fn search_data(&self) -> SearchData {
-        todo!()
+        let terms = vec![
+            self.name.clone(),
+            self.schedule.clone(),
+            if self.suspend { "Suspended" } else { "Enabled" }.to_owned(),
+        ];
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::CronJob,
+                namespace: self.namespace.clone(),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms,
+        }
     }
 }
 
@@ -1008,9 +1217,14 @@ impl TryFrom<k8s_openapi::api::batch::v1::CronJob> for CronJob {
             .unwrap_or_default();
 
         Ok(Self {
+            owner_references: value.metadata.owner_references.clone(),
             labels: Self::convert_labels(&value.labels()),
             resource_version: value.resource_version(),
-            namespace: value.namespace(),
+            namespace: Some(
+                value
+                    .namespace()
+                    .ok_or(ConvertError::MissingField("[CronJob] metadata.namespace"))?,
+            ),
             uid: value
                 .metadata
                 .uid
@@ -1119,8 +1333,11 @@ impl TryFrom<k8s_openapi::api::networking::v1::Ingress> for Ingress {
                         let port = s
                             .port
                             .as_ref()
-                            .and_then(|p| p.number.or_else(|| p.name.as_deref().and_then(|_| None)))
-                            .map(|n| n.to_string())
+                            .and_then(|p| {
+                                p.number
+                                    .map(|number| number.to_string())
+                                    .or_else(|| p.name.clone())
+                            })
                             .unwrap_or_else(|| "-".into());
                         format!("{}:{}", s.name, port)
                     })
@@ -1575,7 +1792,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::Role> for Role {
                 .metadata
                 .name
                 .ok_or(ConvertError::MissingField("[Role] metadata.name"))?,
-            rules: value.rules.iter().len() as u32,
+            rules: value.rules.as_ref().map_or(0, |rules| rules.len() as u32),
             creation_time: value.metadata.creation_timestamp,
         })
     }
@@ -1653,7 +1870,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRole> for ClusterRole {
                 .metadata
                 .name
                 .ok_or(ConvertError::MissingField("[ClusterRole] metadata.name"))?,
-            rules: value.rules.iter().len() as u32,
+            rules: value.rules.as_ref().map_or(0, |rules| rules.len() as u32),
             creation_time: value.metadata.creation_timestamp,
         })
     }
@@ -1766,7 +1983,9 @@ impl TryFrom<k8s_openapi::api::apps::v1::ReplicaSet> for ReplicaSet {
 
         Ok(Self {
             resource_version: value.resource_version(),
-            uid: value.uid().unwrap_or_default(),
+            uid: value
+                .uid()
+                .ok_or(ConvertError::MissingField("[ReplicaSet] metadata.uid"))?,
             namespace: value.metadata.namespace.ok_or(ConvertError::MissingField(
                 "[ReplicaSet] metadata.namespace",
             ))?,

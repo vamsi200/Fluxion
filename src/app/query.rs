@@ -7,7 +7,7 @@ use crate::{
     app::{app::ResourceObject, state::ObjectType},
     build_search_item,
     cluster::{
-        init::{DbCommand, LogSession, decompress_object, write_logs},
+        init::decompress_object,
         search::{OwnerRefData, Searchable, search_box_data},
         watch::ResourceEvent,
     },
@@ -143,11 +143,15 @@ pub trait ResourceStore: Send + Sync {
 
     fn locate(
         &self,
+        cluster_id: i64,
         query: ResourceQuery,
         uid: &str,
     ) -> impl Future<Output = anyhow::Result<Option<usize>>> + Send;
 
-    fn suggestion(&self) -> impl Future<Output = anyhow::Result<Vec<SearchItem>>> + Send;
+    fn suggestion(
+        &self,
+        cluster_id: i64,
+    ) -> impl Future<Output = anyhow::Result<Vec<SearchItem>>> + Send;
 }
 
 fn decompress_resource(kind: ResourceKind, blob: &[u8]) -> anyhow::Result<ResourceObject> {
@@ -163,8 +167,25 @@ fn decompress_resource(kind: ResourceKind, blob: &[u8]) -> anyhow::Result<Resour
             ResourceObject::StatefulSet(decompress_object::<StatefulSet>(blob)?)
         }
         ResourceKind::CronJob => ResourceObject::CronJob(decompress_object::<CronJob>(blob)?),
+        ResourceKind::Job
+        | ResourceKind::ReplicaSet
+        | ResourceKind::Service
+        | ResourceKind::Ingress
+        | ResourceKind::NetworkPolicy
+        | ResourceKind::ConfigMap
+        | ResourceKind::Secret
+        | ResourceKind::PersistentVolumeClaim
+        | ResourceKind::ServiceAccount
+        | ResourceKind::PersistentVolume
+        | ResourceKind::StorageClass
+        | ResourceKind::Role
+        | ResourceKind::RoleBinding
+        | ResourceKind::ClusterRole
+        | ResourceKind::ClusterRoleBinding => ResourceObject::Extra(decompress_object::<
+            crate::model::extra::ExtraResource,
+        >(blob)?),
         other => {
-            anyhow::bail!("Unsupported resource kind: {:?}", other)
+            return anyhow::bail!("Unsupported resource kind: {:?}", other); // return error properly.
         }
     })
 }
@@ -266,7 +287,31 @@ impl ResourceStore for FluxionStorage {
     }
 
     async fn history(&self, query: HistoryQuery) -> anyhow::Result<Vec<ResourceObject>> {
-        todo!()
+        let pool = self.db_pool.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<ResourceObject>> {
+            let conn = pool.get()?;
+            anyhow::ensure!(crate::db::history::enabled(&conn, query.cluster_id)?, "History unavailable for this cluster");
+            let floor = crate::db::history::floor(&conn, crate::db::history::Mode::Revisions)?;
+
+            // HistoryQuery uses Unix seconds, persisted observation times use milliseconds.
+            let from = query.from.checked_mul(1000).ok_or_else(|| anyhow::anyhow!("Invalid start time"))?;
+            let to = query.to.checked_mul(1000).and_then(|v|v.checked_add(999)).ok_or_else(|| anyhow::anyhow!("Invalid end time"))?;
+
+            anyhow::ensure!(from <= to && from >= floor, "Invalid or expired history range");
+
+            let mut stmt = conn.prepare("SELECT kind,data_blob FROM resource_history WHERE cluster_id=?1 AND observed_at BETWEEN ?2 AND ?3 AND (?4 IS NULL OR kind=?4) AND (?5 IS NULL OR uid=?5) AND event_type NOT IN ('deleted','missing') ORDER BY observed_at,event_id LIMIT 1001")?;
+            let mut rows = stmt.query(params![query.cluster_id, from, to, query.kind, query.uid])?;
+            let mut result = Vec::new();
+
+            while let Some(row) = rows.next()? {
+                anyhow::ensure!(result.len()<1000, "History range exceeds 1000 revisions; narrow the query");
+                let kind: ResourceKind = row.get(0)?;
+                let blob: Vec<u8>=row.get(1)?;
+                result.push(decompress_resource(kind, &blob)?);
+            }
+
+            Ok(result)
+        }).await?
     }
 
     async fn get_batch(
@@ -319,6 +364,35 @@ impl ResourceStore for FluxionStorage {
                     ObjectType::StatefulSets
                 ),
 
+                ResourceKind::DaemonSet => collect_objects!(
+                    rows,
+                    ResourceKind::DaemonSet,
+                    ResourceObject::DaemonSet,
+                    ObjectType::DaemonSets
+                ),
+                ResourceKind::CronJob => collect_objects!(
+                    rows,
+                    ResourceKind::CronJob,
+                    ResourceObject::CronJob,
+                    ObjectType::CronJobs
+                ),
+                kind @ (ResourceKind::Job
+                | ResourceKind::ReplicaSet
+                | ResourceKind::Service
+                | ResourceKind::Ingress
+                | ResourceKind::NetworkPolicy
+                | ResourceKind::ConfigMap
+                | ResourceKind::Secret
+                | ResourceKind::PersistentVolumeClaim
+                | ResourceKind::ServiceAccount
+                | ResourceKind::PersistentVolume
+                | ResourceKind::StorageClass
+                | ResourceKind::Role
+                | ResourceKind::RoleBinding
+                | ResourceKind::ClusterRole
+                | ResourceKind::ClusterRoleBinding) => {
+                    collect_objects!(rows, kind, ResourceObject::Extra, ObjectType::Extra)
+                }
                 _ => {
                     return anyhow::bail!("invalid resource kind: {:?}", query.kind);
                 }
@@ -328,21 +402,18 @@ impl ResourceStore for FluxionStorage {
         })
         .await?;
 
-        if let Ok(objects) = objects {
-            Ok(Some(objects))
-        } else {
-            Ok(None)
-        }
+        Ok(Some(objects?))
     }
 
-    async fn suggestion(&self) -> anyhow::Result<Vec<SearchItem>> {
+    async fn suggestion(&self, cluster_id: i64) -> anyhow::Result<Vec<SearchItem>> {
         let pool = self.db_pool.clone();
 
         tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<SearchItem>> {
             let conn = pool.get()?;
-            let mut stmt = conn.prepare_cached("SELECT kind, data_blob from resources")?;
+            let mut stmt =
+                conn.prepare_cached("SELECT kind, data_blob FROM resources WHERE cluster_id = ?1")?;
 
-            let mut rows = stmt.query([])?;
+            let mut rows = stmt.query([cluster_id])?;
             let mut search_items = Vec::new();
 
             while let Some(row) = rows.next()? {
@@ -360,8 +431,47 @@ impl ResourceStore for FluxionStorage {
         .await?
     }
 
-    async fn locate(&self, query: ResourceQuery, uid: &str) -> anyhow::Result<Option<usize>> {
-        todo!()
+    async fn locate(
+        &self,
+        cluster_id: i64,
+        query: ResourceQuery,
+        uid: &str,
+    ) -> anyhow::Result<Option<usize>> {
+        anyhow::ensure!(
+            query.time_at.is_none(),
+            "Historical observations use the history query API"
+        );
+
+        let key = ResourceKey {
+            cluster_id,
+            uid: uid.to_owned(),
+        };
+
+        let PreparedResourceQuery {
+            sql: where_clause,
+            mut params,
+        } = build_where(&key, &query);
+
+        let order = resource_order(&query.sort);
+        let sql = format!(
+            "SELECT position FROM (SELECT resources.uid, ROW_NUMBER() OVER ({order}) - 1 AS position FROM resources {where_clause}) WHERE uid = ?"
+        );
+
+        params.push(Value::Text(key.uid));
+        let pool = self.db_pool.clone();
+        tokio::task::spawn_blocking(move || -> anyhow::Result<Option<usize>> {
+            use rusqlite::OptionalExtension;
+            let conn = pool.get()?;
+            let position: Option<i64> = conn
+                .query_row(&sql, rusqlite::params_from_iter(params.iter()), |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            position
+                .map(|index| usize::try_from(index / ROWS_PER_PAGE).map_err(anyhow::Error::from))
+                .transpose()
+        })
+        .await?
     }
 }
 
@@ -410,7 +520,47 @@ fn build_where(key: &ResourceKey, query: &ResourceQuery) -> PreparedResourceQuer
         params.push(Value::from(fts_prefix(search)));
     }
 
+    if let Some(name) = &query.name {
+        sql.push_str(" AND resources.name = ?");
+        params.push(Value::Text(name.clone()));
+    }
+    match &query.filter {
+        ResourceFilter::Running | ResourceFilter::Pending | ResourceFilter::CrashLoopBackOff => {
+            let status = match &query.filter {
+                ResourceFilter::Running => "Running",
+                ResourceFilter::Pending => "Pending",
+                _ => "CrashLoopBackOff"
+            };
+            sql.push_str(" AND resources.pod_status = ?");
+            params.push(Value::Text(status.into()));
+        }
+        ResourceFilter::NeedsAttention => sql.push_str(" AND resources.kind = 'Pod' AND (resources.pod_status IS NULL OR resources.pod_status <> 'Running')"),
+        ResourceFilter::Label { key, val } => {
+            sql.push_str(" AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(resources.labels_json) THEN resources.labels_json ELSE '{}' END) WHERE key = ?");
+            params.push(Value::Text(key.clone()));
+            if let Some(value) = val {
+                sql.push_str(" AND value = ?");
+                params.push(Value::Text(value.clone()));
+            }
+            sql.push(')');
+        }
+        ResourceFilter::None => {}
+    }
     PreparedResourceQuery { sql, params }
+}
+
+fn resource_order(sort: &ResourceSort) -> &'static str {
+    match sort {
+        ResourceSort::NameAsc => "ORDER BY resources.name ASC, resources.uid ASC",
+        ResourceSort::NameDesc => "ORDER BY resources.name DESC, resources.uid DESC",
+        ResourceSort::AgeAsc => {
+            "ORDER BY resources.object_created_at IS NULL, resources.object_created_at DESC, resources.uid ASC"
+        }
+        ResourceSort::AgeDesc => {
+            "ORDER BY resources.object_created_at IS NULL, resources.object_created_at ASC, resources.uid ASC"
+        }
+        _ => "ORDER BY resources.name ASC, resources.uid ASC",
+    }
 }
 
 pub fn build_resource_query(
@@ -424,6 +574,11 @@ pub fn build_resource_query(
         "Invalid pagination parameters"
     );
 
+    anyhow::ensure!(
+        query.time_at.is_none(),
+        "Historical observations use the history query API"
+    );
+
     let offset = page_idx
         .checked_mul(page_size)
         .ok_or_else(|| anyhow::anyhow!("Page offset overflow"))?;
@@ -435,11 +590,8 @@ pub fn build_resource_query(
 
     let mut sql = format!("SELECT resources.data_blob FROM resources {where_clause}");
 
-    sql.push_str(match query.sort {
-        ResourceSort::NameAsc => " ORDER BY resources.name ASC, resources.uid ASC",
-        ResourceSort::NameDesc => " ORDER BY resources.name DESC, resources.uid DESC",
-        _ => " ORDER BY resources.name ASC, resources.uid ASC",
-    });
+    sql.push(' ');
+    sql.push_str(resource_order(&query.sort));
 
     sql.push_str(" LIMIT ? OFFSET ?");
 
@@ -480,8 +632,15 @@ pub enum LiveLogEvent {
 }
 
 #[derive(Debug)]
+pub struct LiveLogRow {
+    pub log: RawLog,
+    pub pod_name: String,
+    pub container: String,
+}
+
+#[derive(Debug)]
 pub struct LogPage {
-    pub logs: Vec<RawLog>,
+    pub logs: Vec<LiveLogRow>,
     pub next_cursor: Option<i64>,
     pub previous_cursor: Option<i64>,
 }
@@ -495,7 +654,7 @@ impl LiveLogSession {
     ) -> anyhow::Result<LogPage> {
         let read_connection = pool.get()?;
         let mut stmt = read_connection.prepare_cached(
-            "SELECT id, message
+            "SELECT id, message, COALESCE(pod_name, pod_uid), container_name
                     FROM live_logs
                     WHERE session_id = ?1
                     AND (?2 IS NULL OR id < ?2)
@@ -505,16 +664,29 @@ impl LiveLogSession {
 
         let rows = stmt.query_map(
             params![self.id.to_string(), cursor, (limit + 1) as i64],
-            |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ))
+            },
         )?;
 
-        let mut logs: Vec<(i64, RawLog)> = Vec::new();
+        let mut logs: Vec<(i64, LiveLogRow)> = Vec::new();
 
         for row in rows {
-            let (id, data) = row?;
+            let (id, data, pod_name, container) = row?;
             let log: RawLog = decompress_object(&data)?;
-
-            logs.push((id, log));
+            logs.push((
+                id,
+                LiveLogRow {
+                    log,
+                    pod_name,
+                    container,
+                },
+            ));
         }
 
         let has_more = logs.len() > limit;
@@ -526,10 +698,7 @@ impl LiveLogSession {
             None
         };
 
-        let logs = logs
-            .iter()
-            .map(|(_, raw_log)| raw_log.to_owned())
-            .collect::<Vec<RawLog>>();
+        let logs = logs.into_iter().map(|(_, row)| row).collect();
 
         Ok(LogPage {
             previous_cursor: cursor,

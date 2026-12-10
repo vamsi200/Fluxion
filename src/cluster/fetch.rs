@@ -31,36 +31,15 @@ pub async fn connect_to_cluster(
     tx: &tokio::sync::mpsc::Sender<AppEvent>,
 ) -> anyhow::Result<Cluster> {
     let config = get_init_config()?;
-    let clusters = config.clusters().await?;
-    let context_name = config.config.selected_context.unwrap();
-
-    let out = clusters
-        .iter()
-        .find(|&x| x.context == context_name)
-        .cloned();
-
-    if out.is_none() {
-        anyhow::bail!("failed to find context");
-        tx.send(AppEvent::ContextNotFound).await?;
-    }
-
-    if out
-        .as_ref()
-        .unwrap()
+    let cluster = config.selected_cluster().await?;
+    let context_name = &cluster.context;
+    cluster
         .client
         .apiserver_version()
         .await
-        .is_ok()
-    {
-        tx.send(AppEvent::ContextConnected).await?;
-    } else {
-        tx.send(AppEvent::ContextConnectionFailed(format!(
-            "Failed to connect to context: {context_name}"
-        )))
-        .await?;
-    }
-
-    Ok(out.unwrap())
+        .with_context(|| format!("Failed to connect to context: {context_name}"))?;
+    tx.send(AppEvent::ContextConnected).await?;
+    Ok(cluster)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -68,124 +47,6 @@ pub enum FetchType {
     Fetch,
     WithNamespaced(String),
 }
-
-// pub async fn fetch_objects(
-//     fetch_type: FetchType,
-//     client: Client,
-//     app_event_tx: tokio::sync::mpsc::Sender<AppEvent>,
-//     index_cmds_tx: tokio::sync::mpsc::Sender<AppEvent>,
-//     db_tx: tokio::sync::mpsc::Sender<AppEvent>,
-//     kc_tx: tokio::sync::mpsc::Sender<KubectlCommand>,
-// ) -> anyhow::Result<()> {
-//     match fetch_type {
-//         FetchType::Fetch => {
-//             let pods = Arc::new(fetch_pods(client.clone(), &kc_tx, ).await.unwrap());
-//             let namespaces = Arc::new(fetch_namespaces(client.clone(), &kc_tx).await.unwrap());
-//             let nodes = Arc::new(fetch_nodes(client, &kc_tx).await.unwrap());
-//
-//             tokio::spawn(async move {
-//                 send_object!(
-//                     pods,
-//                     None,
-//                     index_cmds_tx,
-//                     app_event_tx => ObjectType::Pods,
-//                     db_tx => ObjectType::Pods
-//                 );
-//
-//                 send_object!(
-//                     namespaces,
-//                     None,
-//                     index_cmds_tx,
-//                     app_event_tx => ObjectType::Namespaces,
-//                     db_tx => ObjectType::Namespaces
-//                 );
-//
-//                 send_object!(
-//                     nodes,
-//                     None,
-//                     index_cmds_tx,
-//                     app_event_tx => ObjectType::Nodes,
-//                     db_tx => ObjectType::Nodes
-//                 );
-//             });
-//         }
-//
-//         FetchType::WithNamespaced(ns) => {
-//             let pods = Arc::new(
-//                 fetch_pods_with_namespace(client.clone(), &ns, kc_tx.clone())
-//                     .await
-//                     .unwrap(),
-//             );
-//
-//             let deployments = Arc::new(
-//                 fetch_deployments_with_namespace(client.clone(), &ns, kc_tx.clone())
-//                     .await
-//                     .unwrap(),
-//             );
-//
-//             let service_accounts = Arc::new(
-//                 fetch_services_with_namespace(client.clone(), &ns, kc_tx.clone())
-//                     .await
-//                     .unwrap(),
-//             );
-//
-//             let config_maps = Arc::new(
-//                 fetch_config_maps_with_namespace(client.clone(), &ns, kc_tx.clone())
-//                     .await
-//                     .unwrap(),
-//             );
-//
-//             let secrets = Arc::new(
-//                 fetch_secrets_with_namespace(client.clone(), &ns, kc_tx.clone())
-//                     .await
-//                     .unwrap(),
-//             );
-//
-//             tokio::spawn(async move {
-//                 send_object!(
-//                     pods,
-//                     Some(ns.clone()),
-//                     index_cmds_tx ,
-//                     app_event_tx => ObjectType::Pods,
-//                     db_tx => ObjectType::Pods
-//                 );
-//
-//                 send_object!(
-//                     deployments,
-//                     Some(ns.clone()),
-//                     index_cmds_tx ,
-//                     app_event_tx => ObjectType::Deployments,
-//                     db_tx => ObjectType::Deployments
-//                 );
-//
-//                 send_object!(
-//                     service_accounts,
-//                     Some(ns.clone()),
-//                     index_cmds_tx ,
-//                     app_event_tx => ObjectType::ServiceAccounts,
-//                     db_tx => ObjectType::ServiceAccounts
-//                 );
-//
-//                 send_object!(
-//                     config_maps,
-//                     Some(ns.clone()),
-//                     index_cmds_tx ,
-//                     app_event_tx => ObjectType::ConfigMaps,
-//                     db_tx => ObjectType::ConfigMaps
-//                 );
-//
-//                 send_object!(
-//                     secrets,
-//                     Some(ns.clone()),
-//                     index_cmds_tx ,
-//                     app_event_tx => ObjectType::Secrets,
-//                     db_tx => ObjectType::Secrets
-//                 );
-//             });
-//         }
-//     }
-//     Ok(())
-// }
 
 async fn fetch_and_send_index_object<F>(
     object: Arc<Vec<F>>,
@@ -789,93 +650,17 @@ pub async fn fetch_resource_ownership(
     namespace: &str,
     resource_name: &str,
 ) -> anyhow::Result<Option<Vec<OwnerReference>>> {
-    let owner_ref = match resource_kind {
-        ResourceKind::Namespace => {
-            cluster_owner!(
-                client.clone(),
-                namespace,
-                k8s_openapi::api::core::v1::Namespace
-            )
-        }
-        ResourceKind::ReplicaSet => {
-            namespaced_owner!(
-                client.clone(),
-                namespace,
-                resource_name,
-                k8s_openapi::api::apps::v1::ReplicaSet
-            )
-        }
-        ResourceKind::Pod => {
-            namespaced_owner!(
-                client.clone(),
-                namespace,
-                resource_name,
-                k8s_openapi::api::core::v1::Pod
-            )
-        }
-        ResourceKind::Node => {
-            cluster_owner!(client.clone(), namespace, k8s_openapi::api::core::v1::Node)
-        }
-        ResourceKind::Deployment => {
-            namespaced_owner!(
-                client.clone(),
-                namespace,
-                resource_name,
-                k8s_openapi::api::apps::v1::Deployment
-            )
-        }
-        ResourceKind::Service => {
-            namespaced_owner!(
-                client.clone(),
-                namespace,
-                resource_name,
-                k8s_openapi::api::core::v1::Pod
-            )
-        }
-        ResourceKind::DaemonSet => {
-            namespaced_owner!(
-                client.clone(),
-                namespace,
-                resource_name,
-                k8s_openapi::api::apps::v1::DaemonSet
-            )
-        }
-        ResourceKind::StatefulSet => {
-            namespaced_owner!(
-                client.clone(),
-                namespace,
-                resource_name,
-                k8s_openapi::api::apps::v1::StatefulSet
-            )
-        }
-        ResourceKind::CronJob => {
-            namespaced_owner!(
-                client.clone(),
-                namespace,
-                resource_name,
-                k8s_openapi::api::batch::v1::CronJob
-            )
-        }
-        ResourceKind::Ingress => {
-            namespaced_owner!(
-                client.clone(),
-                namespace,
-                resource_name,
-                k8s_openapi::api::networking::v1::Ingress
-            )
-        }
-        ResourceKind::NetworkPolicy => {
-            namespaced_owner!(
-                client.clone(),
-                namespace,
-                resource_name,
-                k8s_openapi::api::networking::v1::NetworkPolicy
-            )
-        }
-        _ => panic!(),
+    let descriptor = crate::cluster::operations::descriptor(&resource_kind)?;
+    let api: Api<kube::api::DynamicObject> = if resource_kind.is_cluster_scoped() {
+        Api::all_with(client, &descriptor)
+    } else {
+        anyhow::ensure!(!namespace.is_empty(), "Missing resource namespace");
+        Api::namespaced_with(client, namespace, &descriptor)
     };
 
-    Ok(owner_ref)
+    let object = api.get_metadata(resource_name).await?;
+
+    Ok(object.metadata.owner_references)
 }
 
 pub async fn collect_targets<K, T>(
@@ -1201,8 +986,8 @@ pub async fn fetch_daemonset_relationships(
 // Collect Pods owned by the specified DaemonSet
 pub async fn collect_daemonset_targets(
     client: Client,
-    daemonset_uid: &str,
     namespace: &str,
+    daemonset_uid: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
     let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
 
@@ -1224,7 +1009,7 @@ pub async fn collect_cronjob_targets(
     cronjob_uid: &str,
     namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
-    let api = Api::<k8s_openapi::api::batch::v1::CronJob>::namespaced(client, namespace);
+    let api = Api::<k8s_openapi::api::batch::v1::Job>::namespaced(client, namespace);
     collect_owned_targets(api, cronjob_uid, RelationKind::Owns).await
 }
 
@@ -1335,6 +1120,54 @@ pub async fn collect_ingress_targets(
     Ok(targets)
 }
 
+/// Kubernetes LabelSelector requirements are ANDed. NotIn also matches a
+/// missing key, while In requires a present key. An empty selector matches all.
+pub fn label_selector_matches(
+    selector: &k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector,
+    labels: Option<&std::collections::BTreeMap<String, String>>,
+) -> anyhow::Result<bool> {
+    let lookup = |key: &str| labels.and_then(|labels| labels.get(key));
+    let mut matches = selector.match_labels.as_ref().is_none_or(|required| {
+        required
+            .iter()
+            .all(|(key, value)| lookup(key) == Some(value))
+    });
+    for requirement in selector.match_expressions.as_deref().unwrap_or_default() {
+        let values = requirement.values.as_deref().unwrap_or_default();
+        let actual = lookup(&requirement.key);
+        let accepted = match requirement.operator.as_str() {
+            "In" | "NotIn" => {
+                anyhow::ensure!(
+                    !values.is_empty(),
+                    "{} requires values",
+                    requirement.operator
+                );
+                let contains = actual.is_some_and(|value| values.contains(value));
+                if requirement.operator == "In" {
+                    contains
+                } else {
+                    !contains
+                }
+            }
+            "Exists" | "DoesNotExist" => {
+                anyhow::ensure!(
+                    values.is_empty(),
+                    "{} does not accept values",
+                    requirement.operator
+                );
+                if requirement.operator == "Exists" {
+                    actual.is_some()
+                } else {
+                    actual.is_none()
+                }
+            }
+            operator => anyhow::bail!("Invalid LabelSelector operator: {operator}"),
+        };
+        matches &= accepted;
+    }
+    Ok(matches)
+}
+
 // NetworkPolicy
 pub async fn fetch_network_policy_relationships(
     client: Client,
@@ -1362,28 +1195,14 @@ pub async fn collect_network_policy_targets(
         .pod_selector;
 
     let Some(selector) = selector else {
-        anyhow::bail!("no label");
+        return anyhow::bail!("no label");
     };
-
-    if selector
-        .match_expressions
-        .as_ref()
-        .is_some_and(|x| !x.is_empty())
-    {
-        anyhow::bail!("match_expressions not implemented");
-    }
-
-    let labels = selector.match_labels.as_ref();
 
     let pods = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
     let mut targets = Vec::new();
 
     for pod in pods.list(&ListParams::default()).await?.items {
-        let matches = labels.is_none_or(|selector_labels| {
-            selector_labels
-                .iter()
-                .all(|(k, v)| pod.metadata.labels.as_ref().and_then(|l| l.get(k)) == Some(v))
-        });
+        let matches = label_selector_matches(selector, pod.metadata.labels.as_ref())?;
 
         if matches {
             if let Some(uid) = pod.uid() {

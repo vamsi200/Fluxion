@@ -26,7 +26,7 @@ use crate::LOG_FLUSH_INTERVAL;
 use crate::MAX_LOGS_PER_PAGE;
 use crate::cluster::init::CapturedLogBatch;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Default, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default, Hash)]
 pub enum ResourceKind {
     #[default]
     All,
@@ -38,6 +38,7 @@ pub enum ResourceKind {
     DaemonSet,
     StatefulSet,
     CronJob,
+    Job,
     Service,
     Ingress,
     NetworkPolicy,
@@ -65,6 +66,7 @@ impl FromSql for ResourceKind {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
         let s = value.as_str()?;
         match s {
+            "All" => Ok(ResourceKind::All),
             "Namespace" => Ok(ResourceKind::Namespace),
             "ReplicaSet" => Ok(ResourceKind::ReplicaSet),
             "Pod" => Ok(ResourceKind::Pod),
@@ -73,6 +75,7 @@ impl FromSql for ResourceKind {
             "DaemonSet" => Ok(ResourceKind::DaemonSet),
             "StatefulSet" => Ok(ResourceKind::StatefulSet),
             "CronJob" => Ok(ResourceKind::CronJob),
+            "Job" => Ok(ResourceKind::Job),
             "Service" => Ok(ResourceKind::Service),
             "Ingress" => Ok(ResourceKind::Ingress),
             "NetworkPolicy" => Ok(ResourceKind::NetworkPolicy),
@@ -108,6 +111,7 @@ impl ResourceKind {
             ResourceKind::DaemonSet => "ds",
             ResourceKind::StatefulSet => "sts",
             ResourceKind::CronJob => "cj",
+            ResourceKind::Job => "job",
             ResourceKind::Service => "svc",
             ResourceKind::Ingress => "ing",
             ResourceKind::NetworkPolicy => "netpol",
@@ -146,6 +150,7 @@ impl ResourceKind {
             ResourceKind::DaemonSet,
             ResourceKind::StatefulSet,
             ResourceKind::CronJob,
+            ResourceKind::Job,
             ResourceKind::Service,
             ResourceKind::Ingress,
             ResourceKind::NetworkPolicy,
@@ -173,6 +178,7 @@ impl ResourceKind {
             ResourceKind::DaemonSet => "DaemonSet",
             ResourceKind::StatefulSet => "StatefulSet",
             ResourceKind::CronJob => "CronJob",
+            ResourceKind::Job => "Job",
             ResourceKind::Service => "Service",
             ResourceKind::Ingress => "Ingress",
             ResourceKind::NetworkPolicy => "NetworkPolicy",
@@ -190,8 +196,6 @@ impl ResourceKind {
     }
 }
 
-// This is supposed to answer who the hell did it,
-// TODO: add ClusterID as well
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ResourceRef {
     pub kind: ResourceKind,
@@ -335,9 +339,94 @@ pub trait LogParse: Send + Sync {
 
 pub struct LogfmtParser;
 
+fn severity_from_name(value: &str) -> Option<Severity> {
+    Some(match value.to_ascii_lowercase().as_str() {
+        "trace" => Severity::Trace,
+        "debug" => Severity::Debug,
+        "info" | "information" => Severity::Info,
+        "warn" | "warning" => Severity::Warn,
+        "error" => Severity::Error,
+        "fatal" | "panic" | "critical" => Severity::Fatal,
+        _ => return None,
+    })
+}
+
+fn application_time(value: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(value)
+        .ok()
+        .map(|t| t.with_timezone(&Utc))
+}
+
+// Parse key=value pairs, including quoted values and common escapes. Reject
+// malformed input instead of treating a partial parse as structured data.
+fn logfmt_fields(input: &str) -> Option<std::collections::BTreeMap<String, String>> {
+    let mut chars = input.chars().peekable();
+    let mut fields = std::collections::BTreeMap::new();
+
+    while chars.peek().is_some() {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+
+        if chars.peek().is_none() {
+            break;
+        }
+        let mut key = String::new();
+        while chars
+            .peek()
+            .is_some_and(|c| !c.is_whitespace() && *c != '=')
+        {
+            key.push(chars.next()?);
+        }
+
+        if key.is_empty() || chars.next() != Some('=') {
+            return None;
+        }
+        let mut value = String::new();
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            loop {
+                match chars.next()? {
+                    '"' => break,
+                    '\\' => match chars.next()? {
+                        'n' => value.push('\n'),
+                        'r' => value.push('\r'),
+                        't' => value.push('\t'),
+                        '"' => value.push('"'),
+                        '\\' => value.push('\\'),
+                        _ => return None,
+                    },
+                    c => value.push(c),
+                }
+            }
+            if chars.peek().is_some_and(|c| !c.is_whitespace()) {
+                return None;
+            }
+        } else {
+            while chars.peek().is_some_and(|c| !c.is_whitespace()) {
+                value.push(chars.next()?);
+            }
+        }
+        fields.insert(key, value);
+    }
+    (!fields.is_empty()).then_some(fields)
+}
+
 impl LogParse for LogfmtParser {
     fn parse(&self, message: &str) -> Option<ParsedMessage> {
-        todo!()
+        let fields = logfmt_fields(message)?;
+        let lookup = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| fields.get(*key).map(String::as_str))
+        };
+
+        Some(ParsedMessage {
+            app_timestamp: lookup(&["timestamp", "time", "ts", "@timestamp"])
+                .and_then(application_time),
+            severity: lookup(&["level", "severity", "log.level", "lvl"])
+                .and_then(severity_from_name),
+            message: lookup(&["message", "msg"]).unwrap_or(message).to_owned(),
+        })
     }
 }
 
@@ -345,8 +434,37 @@ pub struct JsonLogParser;
 
 impl LogParse for JsonLogParser {
     fn parse(&self, message: &str) -> Option<ParsedMessage> {
-        todo!()
+        let value: serde_json::Value = serde_json::from_str(message).ok()?;
+        let fields = value.as_object()?;
+        let lookup = |keys: &[&str]| {
+            keys.iter()
+                .find_map(|key| fields.get(*key).and_then(|v| v.as_str()))
+        };
+
+        Some(ParsedMessage {
+            app_timestamp: lookup(&["timestamp", "time", "ts", "@timestamp"])
+                .and_then(application_time),
+            severity: lookup(&["level", "severity", "log.level", "lvl"])
+                .and_then(severity_from_name),
+            message: lookup(&["message", "msg"]).unwrap_or(message).to_owned(),
+        })
     }
+}
+
+pub fn parse_application_log(message: &str) -> ParsedMessage {
+    JsonLogParser
+        .parse(message)
+        .or_else(|| LogfmtParser.parse(message))
+        .unwrap_or_else(|| {
+            let severity = message.split_whitespace().take(4).find_map(|word| {
+                severity_from_name(word.trim_matches(|c| matches!(c, '[' | ']' | ':' | ',' | '"')))
+            });
+            ParsedMessage {
+                app_timestamp: None,
+                severity,
+                message: message.to_owned(),
+            }
+        })
 }
 
 fn parse_ts(line: &str) -> Option<i64> {
@@ -354,20 +472,6 @@ fn parse_ts(line: &str) -> Option<i64> {
     DateTime::parse_from_rfc3339(ts_str)
         .ok()
         .map(|dt| dt.with_timezone(&Utc).timestamp_millis())
-}
-
-fn detect_severity(message: &str) -> Severity {
-    let text = message.to_ascii_lowercase();
-
-    if text.contains("fatal") || text.contains("panic") {
-        Severity::Fatal
-    } else if text.contains("error") {
-        Severity::Error
-    } else if text.contains("warn") {
-        Severity::Warn
-    } else {
-        Severity::Unknown
-    }
 }
 
 pub async fn fetch_all_logs<K>(
@@ -484,7 +588,7 @@ pub async fn fetch_logs(
     log_send_channel.send(raw_logs).await?;
 
     Ok(match last_ts {
-        Some(ts) => Timestamp::from_second(ts)?,
+        Some(ts) => Timestamp::from_millisecond(ts)?,
         None => timestamp.unwrap_or_else(Timestamp::now),
     })
 }
@@ -496,14 +600,46 @@ fn parse_raw_log(log: String) -> RawLog {
     }
 }
 
-// This would be in Operations Log Tab
-//TODO: need to use diff parser types to extract timestamp and message
+// Normalize a batch without dropping entries.
+// The raw log is retained separately by the caller. Kubernetes observation
+// time takes precedence over an application-supplied timestamp.
 pub fn process_logs(
     logs: Vec<RawLog>,
     resource: &ResourceRef,
     container: Option<String>,
-) -> anyhow::Result<ActivityEntry> {
-    todo!()
+) -> anyhow::Result<Vec<ActivityEntry>> {
+    logs.into_iter()
+        .enumerate()
+        .map(|(index, log)| {
+            let (prefix_time, body) = log
+                .message
+                .split_once(' ')
+                .and_then(|(prefix, body)| application_time(prefix).map(|time| (Some(time), body)))
+                .unwrap_or((None, log.message.as_str()));
+
+            let parsed = parse_application_log(body);
+            let timestamp = prefix_time
+                .or_else(|| {
+                    (log.timestamp != 0)
+                        .then(|| DateTime::<Utc>::from_timestamp_millis(log.timestamp))
+                        .flatten()
+                })
+                .or(parsed.app_timestamp)
+                .ok_or_else(|| anyhow::anyhow!("Log entry {index} has no valid timestamp"))?;
+
+            Ok(ActivityEntry {
+                id: Uuid::new_v4(),
+                timestamp,
+                source: ActivitySource::Log,
+                action: None,
+                change: None,
+                severity: parsed.severity.unwrap_or(Severity::Unknown),
+                resource: resource.clone(),
+                container: container.clone(),
+                message: parsed.message,
+            })
+        })
+        .collect()
 }
 
 pub struct HistoryPolicy {
@@ -541,13 +677,18 @@ pub struct ContainerTarget {
 
 impl ToSql for ContainerTarget {
     fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        todo!()
+        let encoded = serde_json::to_string(self)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        Ok(rusqlite::types::ToSqlOutput::Owned(
+            rusqlite::types::Value::Text(encoded),
+        ))
     }
 }
 
 impl FromSql for ContainerTarget {
     fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
-        todo!()
+        serde_json::from_str(value.as_str()?)
+            .map_err(|error| rusqlite::types::FromSqlError::Other(Box::new(error)))
     }
 }
 
@@ -627,6 +768,7 @@ pub async fn resolve_capture_targets(
     target: &CaptureTarget,
     cluster_id: i64,
 ) -> anyhow::Result<Vec<ContainerTarget>> {
+    let requested_cluster = cluster_id;
     let mut container_targets: Vec<ContainerTarget> = vec![];
 
     match target {
@@ -637,7 +779,11 @@ pub async fn resolve_capture_targets(
 
             match resource.kind {
                 ResourceKind::Pod => {
-                    let namespace = resource.namespace.as_deref().unwrap_or("default");
+                    let namespace = resource
+                        .namespace
+                        .as_deref()
+                        .filter(|ns| !ns.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("Missing resource namespace"))?;
 
                     let api = kube::Api::<k8s_openapi::api::core::v1::Pod>::namespaced(
                         client.clone(),
@@ -645,6 +791,10 @@ pub async fn resolve_capture_targets(
                     );
 
                     let pod = api.get(&resource.name).await?;
+                    anyhow::ensure!(
+                        pod.metadata.uid.as_deref() == Some(resource.uid.as_str()),
+                        "Pod was replaced"
+                    );
 
                     if let Some(spec) = pod.spec {
                         for container in spec.containers {
@@ -670,7 +820,11 @@ pub async fn resolve_capture_targets(
                 }
 
                 ResourceKind::Deployment => {
-                    let namespace = resource.namespace.as_deref().unwrap_or("default");
+                    let namespace = resource
+                        .namespace
+                        .as_deref()
+                        .filter(|ns| !ns.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("Missing resource namespace"))?;
                     let api = kube::Api::<k8s_openapi::api::apps::v1::Deployment>::namespaced(
                         client.clone(),
                         namespace,
@@ -686,19 +840,10 @@ pub async fn resolve_capture_targets(
                     let deployment = api.get(&resource.name).await?;
                     let deployment_uid = deployment.metadata.uid.as_deref();
 
-                    let selector = deployment
-                        .spec
-                        .as_ref()
-                        .and_then(|spec| spec.selector.match_labels.as_ref())
-                        .ok_or_else(|| {
-                            anyhow::anyhow!("Deployment has no match_labels selector")
-                        })?;
-
-                    let selector_string = selector
-                        .iter()
-                        .map(|(k, v)| format!("{k}={v}"))
-                        .collect::<Vec<_>>()
-                        .join(",");
+                    anyhow::ensure!(
+                        deployment_uid == Some(resource.uid.as_str()),
+                        "Deployment was replaced"
+                    );
 
                     let replica_set_list = replicasets.list(&ListParams::default()).await?;
 
@@ -716,9 +861,7 @@ pub async fn resolve_capture_targets(
                         .filter_map(|rs| rs.metadata.uid.clone())
                         .collect();
 
-                    let pod_list = pods
-                        .list(&ListParams::default().labels(&selector_string))
-                        .await?;
+                    let pod_list = pods.list(&ListParams::default()).await?;
 
                     for pod in pod_list.items {
                         let is_deployment =
@@ -771,7 +914,11 @@ pub async fn resolve_capture_targets(
                 }
 
                 ResourceKind::Service => {
-                    let namespace = resource.namespace.as_deref().unwrap_or("default");
+                    let namespace = resource
+                        .namespace
+                        .as_deref()
+                        .filter(|ns| !ns.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("Missing resource namespace"))?;
 
                     let services: kube::Api<k8s_openapi::api::core::v1::Service> =
                         kube::Api::namespaced(client.clone(), namespace);
@@ -780,11 +927,16 @@ pub async fn resolve_capture_targets(
                         kube::Api::namespaced(client.clone(), namespace);
 
                     let service = services.get(&resource.name).await?;
+                    anyhow::ensure!(
+                        service.metadata.uid.as_deref() == Some(resource.uid.as_str()),
+                        "Service was replaced"
+                    );
 
                     if let Some(selector) = service
                         .spec
                         .as_ref()
                         .and_then(|spec| spec.selector.as_ref())
+                        .filter(|selector| !selector.is_empty())
                     {
                         let selector_string = selector
                             .iter()
@@ -832,13 +984,21 @@ pub async fn resolve_capture_targets(
                     }
                 }
 
-                ResourceKind::ReplicaSet | ResourceKind::StatefulSet | ResourceKind::DaemonSet => {
-                    let namespace = resource.namespace.as_deref().unwrap_or("default");
+                ResourceKind::ReplicaSet
+                | ResourceKind::StatefulSet
+                | ResourceKind::DaemonSet
+                | ResourceKind::Job => {
+                    let namespace = resource
+                        .namespace
+                        .as_deref()
+                        .filter(|ns| !ns.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("Missing resource namespace"))?;
 
                     let kind = match resource.kind {
                         ResourceKind::ReplicaSet => "ReplicaSet",
                         ResourceKind::StatefulSet => "StatefulSet",
                         ResourceKind::DaemonSet => "DaemonSet",
+                        ResourceKind::Job => "Job",
                         _ => unreachable!(),
                     };
 
@@ -856,7 +1016,11 @@ pub async fn resolve_capture_targets(
                 ResourceKind::CronJob => {
                     use k8s_openapi::api::batch::v1::Job;
 
-                    let namespace = resource.namespace.as_deref().unwrap_or("default");
+                    let namespace = resource
+                        .namespace
+                        .as_deref()
+                        .filter(|ns| !ns.is_empty())
+                        .ok_or_else(|| anyhow::anyhow!("Missing resource namespace"))?;
 
                     let jobs: kube::Api<Job> = kube::Api::namespaced(client.clone(), namespace);
 
@@ -887,7 +1051,7 @@ pub async fn resolve_capture_targets(
                             client,
                             namespace,
                             &job_uid,
-                            "CronJob",
+                            "Job",
                             cluster_id,
                             &mut container_targets,
                         )
@@ -895,7 +1059,10 @@ pub async fn resolve_capture_targets(
                     }
                 }
 
-                _ => {}
+                _ => anyhow::bail!(
+                    "Resource kind {} cannot resolve container logs",
+                    resource.kind.as_str()
+                ),
             }
         }
 
@@ -903,6 +1070,10 @@ pub async fn resolve_capture_targets(
             cluster_id,
             namespace,
         } => {
+            anyhow::ensure!(
+                *cluster_id == requested_cluster,
+                "Capture target belongs to another cluster"
+            );
             let api: kube::Api<k8s_openapi::api::core::v1::Pod> =
                 kube::Api::namespaced(client.clone(), namespace);
 
@@ -918,6 +1089,11 @@ pub async fn resolve_capture_targets(
             namespace,
             selector,
         } => {
+            anyhow::ensure!(
+                *cluster_id == requested_cluster,
+                "Capture target belongs to another cluster"
+            );
+            anyhow::ensure!(!selector.trim().is_empty(), "Empty capture selector");
             let api: kube::Api<k8s_openapi::api::core::v1::Pod> = match namespace {
                 Some(ns) => kube::Api::namespaced(client.clone(), ns),
                 None => kube::Api::all(client.clone()),
@@ -969,7 +1145,7 @@ pub async fn capture_container_logs(
                         let raw_log = parse_raw_log(line);
 
                         last_timestamp = Some(
-                            Timestamp::from_second(
+                            Timestamp::from_millisecond(
                                 raw_log.timestamp
                             ).unwrap_or_default()
                         );
@@ -1016,43 +1192,4 @@ pub async fn capture_container_logs(
     }
 
     Ok(())
-}
-
-// Start capture for newly discovered containers.
-// Stop capture for removed containers.
-// Leave existing captures running.
-pub async fn reconsile_capture_targets() -> anyhow::Result<()> {
-    Ok(())
-}
-
-pub struct LogCursor {
-    pub batch_id: i64,
-    pub line_offset: usize,
-}
-
-pub struct LogPage {
-    pub logs: Vec<RawLog>,
-    pub older_cursor: Option<LogCursor>,
-    pub newer_cursor: Option<LogCursor>,
-}
-
-pub enum LogPageDirection {
-    Older,
-    Newer,
-}
-
-pub fn query_log_page(
-    conn: &rusqlite::Connection,
-    resource_uid: &str,
-    container_name: &str,
-    cursor: Option<LogCursor>,
-    direction: LogPageDirection,
-    limit: usize,
-) -> anyhow::Result<LogPage> {
-    // Find the appropriate compressed batch.
-    // Decompress it.
-    // Read up to `limit` lines.
-    // Return the logs and navigation cursors.
-
-    todo!()
 }

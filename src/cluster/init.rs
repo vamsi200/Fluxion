@@ -43,7 +43,7 @@ use crate::{
 };
 use anyhow::Result;
 use futures::Stream;
-use k8s_openapi::{Resource, api::core::v1::PodCondition};
+use k8s_openapi::{Resource, api::core::v1::PodCondition, serde_json};
 use kube::{Client, api::ListParams};
 use rusqlite::{Connection, params};
 use serde::de::DeserializeOwned;
@@ -65,6 +65,13 @@ pub struct ObjectBatch<T> {
 
 pub struct ObjectStream {
     pub rx: tokio::sync::mpsc::Receiver<anyhow::Result<ResourceBatch>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for ObjectStream {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl Stream for ObjectStream {
@@ -85,7 +92,7 @@ pub fn get_objects_in_batches(
 ) -> ObjectStream {
     let (tx, rx) = tokio::sync::mpsc::channel(10_000);
 
-    tokio::spawn(async move {
+    let task = tokio::spawn(async move {
         tokio::join!(
             paginate!(
                 client,
@@ -153,55 +160,7 @@ pub fn get_objects_in_batches(
         );
     });
 
-    ObjectStream { rx }
-}
-
-// fn generate_pods(count: usize) -> Vec<Pod> {
-//     (0..count)
-//         .map(|i| Pod {
-//             owner_references: None,
-//             uid: uuid::Uuid::new_v4().to_string(),
-//             namespace: format!("namespace-{}", i % 100),
-//             name: format!("pod-{i}"),
-//             labels: String::new(),
-//             status: Some(
-//                 match i % 4 {
-//                     0 => "Running",
-//                     1 => "Pending",
-//                     2 => "Succeeded",
-//                     _ => "Failed",
-//                 }
-//                 .to_string(),
-//             ),
-//
-//             pod_condition: Vec::new(),
-//
-//             resource_version: None,
-//             creation_time: None,
-//         })
-//         .collect()
-// }
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum ResourceUpdate {
-    Upsert(ResourceObject),
-    Delete(ResourceKey),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub enum DbCommand {
-    WriteBatch,
-    WriteRelationships,
-    UpdateResource(ResourceUpdate),
-    WriteHistory,
-    DecompressBatch,
-    WriteLogs(CaptureTarget),
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct LogSession {
-    pub id: Uuid,
-    pub target: CaptureTarget,
+    ObjectStream { rx, task }
 }
 
 pub fn compress_object<T: serde::Serialize>(data: T) -> anyhow::Result<Vec<u8>> {
@@ -228,23 +187,35 @@ pub struct CapturedLogBatch {
 }
 
 pub async fn write_live_logs(
+    client: Client,
     connection: &mut Connection,
     cluster_id: i64,
     session_id: Uuid,
     target: &CaptureTarget,
     notify: Arc<tokio::sync::Notify>,
+    gui: tokio::sync::mpsc::Sender<AppEvent>,
 ) -> anyhow::Result<()> {
-    let mut client = Client::try_default().await?; //FIX: Change this
     let targets = resolve_capture_targets(&client, target, cluster_id).await?;
+    anyhow::ensure!(
+        !targets.is_empty(),
+        "No eligible containers found for live logs"
+    );
     let (log_channel_tx, mut log_channel_rx) = tokio::sync::mpsc::channel::<CapturedLogBatch>(1024);
 
+    let mut captures = tokio::task::JoinSet::new();
     for target in targets {
         let client = client.clone();
         let tx = log_channel_tx.clone();
 
-        tokio::spawn(async move {
+        let gui = gui.clone();
+        captures.spawn(async move {
             if let Err(err) = capture_container_logs(&client, &target, &tx).await {
-                log::error!("Log capture failed: {err}");
+                let _ = gui
+                    .send(AppEvent::BackendError(format!(
+                        "Log stream {}/{}: {err}",
+                        target.pod_name, target.container_name
+                    )))
+                    .await;
             }
         });
     }
@@ -260,11 +231,12 @@ pub async fn write_live_logs(
                 "INSERT INTO live_logs (
                 session_id,
                 pod_uid,
+                pod_name,
                 container_name,
                 timestamp,
                 message
             )
-            VALUES (?1, ?2, ?3, ?4, ?5)",
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
 
             for log in captured.logs {
@@ -273,6 +245,7 @@ pub async fn write_live_logs(
                 let s = stmt.execute(params![
                     session_id,
                     captured.target.pod_uid,
+                    captured.target.pod_name,
                     captured.target.container_name,
                     log.timestamp,
                     message,
@@ -280,127 +253,13 @@ pub async fn write_live_logs(
             }
         }
 
+        // Temporary viewing cache: keep at most the most recent 50,000 lines per session.
+        tx.execute("DELETE FROM live_logs WHERE session_id = ?1 AND id < (SELECT id FROM live_logs WHERE session_id = ?1 ORDER BY id DESC LIMIT 1 OFFSET 49999)",
+            [&session_id])?;
         tx.commit()?;
         log::info!("committed..");
         notify.notify_one();
     }
-    Ok(())
-}
-
-pub async fn write_logs(
-    connection: &mut Connection,
-    target: &CaptureTarget,
-    cluster_id: i64,
-) -> anyhow::Result<()> {
-    let mut client = Client::try_default().await?; //FIX: Change this
-    let targets = resolve_capture_targets(&client, &target, cluster_id).await?;
-    let (log_channel_tx, mut log_channel_rx) = tokio::sync::mpsc::channel::<CapturedLogBatch>(1024);
-
-    for target in targets {
-        let client = client.clone();
-        let tx = log_channel_tx.clone();
-
-        tokio::spawn(async move {
-            if let Err(err) = capture_container_logs(&client, &target, &tx).await {
-                log::error!("Log capture failed: {err}");
-            }
-        });
-    }
-
-    drop(log_channel_tx);
-
-    while let Some(captured) = log_channel_rx.recv().await {
-        let mut stmt = connection.prepare_cached(
-            "
-    INSERT INTO log_batches (
-        cluster_id,
-        pod_uid,
-        container_name,
-        container_id,
-        first_timestamp,
-        last_timestamp,
-        line_count,
-        data
-    )
-    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-    ",
-        )?;
-
-        let Some(first) = captured.logs.first() else {
-            continue;
-        };
-
-        let Some(last) = captured.logs.last() else {
-            continue;
-        };
-
-        let first_timestamp = first.timestamp;
-        let last_timestamp = last.timestamp;
-
-        let line_count = captured.logs.len() as i64;
-        let data = compress_object(captured.logs)?;
-
-        stmt.execute(params![
-            cluster_id,
-            captured.target.pod_uid,
-            captured.target.container_name,
-            captured.target.container_id,
-            first_timestamp,
-            last_timestamp,
-            line_count,
-            data
-        ])?;
-    }
-
-    Ok(())
-}
-
-pub async fn handle_batches(
-    connection: &mut Connection,
-    stream: &mut ObjectStream,
-    gui_tx: &tokio::sync::mpsc::Sender<AppEvent>,
-    cluster_id: i64,
-    db_command: DbCommand,
-) -> anyhow::Result<()> {
-    let mut batch_id = 0;
-
-    while let Some(batch) = stream.rx.recv().await {
-        let batch = batch?;
-        let batch_len = batch.objects.len() as i64;
-
-        match db_command {
-            DbCommand::WriteBatch => {
-                write_batch(connection, batch.objects.clone(), cluster_id)?;
-            }
-
-            DbCommand::WriteRelationships => {}
-
-            DbCommand::UpdateResource(_) => {}
-
-            DbCommand::WriteLogs(ref target) => {
-                write_logs(connection, target, cluster_id);
-            }
-
-            _ => {}
-        }
-
-        if batch.page_idx < MEMORY_BATCH_LIMIT {
-            gui_tx
-                .send(AppEvent::ObjectLoaded {
-                    batch_id,
-                    page_idx: batch.page_idx,
-                    batch_len,
-                    scope: batch.scope,
-                    object: batch.objects,
-                })
-                .await?;
-        }
-
-        log::info!("page_idx: {}", batch.page_idx);
-
-        batch_id += 1;
-    }
-
     Ok(())
 }
 
@@ -410,7 +269,70 @@ pub fn write_batch(
     cluster_id: i64,
 ) -> anyhow::Result<()> {
     let tx = connection.transaction()?;
+    write_batch_inner(&tx, objects, cluster_id)?;
+    tx.commit()?;
+    Ok(())
+}
 
+// Apply an observed watch delta atomically with its historical revision.
+pub fn write_observed(
+    connection: &mut Connection,
+    objects: ObjectType,
+    cluster_id: i64,
+    source: &str,
+) -> anyhow::Result<()> {
+    let tx = connection.transaction()?;
+    write_batch_inner(&tx, objects.clone(), cluster_id)?;
+    crate::db::history::record_objects(
+        &tx,
+        cluster_id,
+        &objects,
+        source,
+        crate::db::history::now(),
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+pub fn delete_observed(
+    connection: &mut Connection,
+    cluster_id: i64,
+    uid: &str,
+) -> anyhow::Result<()> {
+    let tx = connection.transaction()?;
+    if crate::db::history::enabled(&tx, cluster_id)? {
+        crate::db::history::tombstone(&tx, cluster_id, uid, "deleted", crate::db::history::now())?;
+    }
+    tx.execute(
+        "DELETE FROM resources WHERE cluster_id=?1 AND uid=?2",
+        params![cluster_id, uid],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+// Replace a kind only after the complete LIST was received and decoded.
+pub fn replace_snapshot(
+    connection: &mut Connection,
+    objects: ObjectType,
+    cluster_id: i64,
+    kind: &crate::activity::ResourceKind,
+) -> anyhow::Result<()> {
+    let tx = connection.transaction()?;
+    tx.execute(
+        "DELETE FROM resources WHERE cluster_id = ?1 AND kind = ?2",
+        rusqlite::params![cluster_id, kind],
+    )?;
+
+    write_batch_inner(&tx, objects.clone(), cluster_id)?;
+    let at = crate::db::history::now();
+
+    crate::db::history::record_objects(&tx, cluster_id, &objects, "snapshot", at)?;
+    crate::db::history::reconcile_missing(&tx, cluster_id, kind, at)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn write_batch_inner(tx: &Connection, objects: ObjectType, cluster_id: i64) -> anyhow::Result<()> {
     let mut stmt = tx.prepare_cached(
         "INSERT INTO resources (
             cluster_id,
@@ -445,8 +367,44 @@ pub fn write_batch(
     )?;
 
     let now = chrono::Utc::now().timestamp();
+    let mut metadata = tx.prepare_cached("UPDATE resources SET object_created_at = ?1, pod_status = ?2 WHERE cluster_id = ?3 AND uid = ?4")?;
 
     match objects {
+        ObjectType::Extra(items) => {
+            for item in items.iter() {
+                let ar = crate::cluster::operations::descriptor(&item.kind)?;
+                stmt.execute(params![
+                    cluster_id,
+                    &item.uid,
+                    &ar.group,
+                    &ar.version,
+                    &item.resource_version,
+                    &item.kind,
+                    &item.namespace,
+                    &item.name,
+                    now,
+                    "{}",
+                    compress_object(item)?,
+                    format!(
+                        "{} {} {}",
+                        item.name,
+                        item.summary,
+                        item.details
+                            .iter()
+                            .map(|(_, v)| v.as_str())
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    )
+                ])?;
+                metadata.execute(params![
+                    item.creation_time.as_ref().map(|t| t.0.as_second()),
+                    None::<&str>,
+                    cluster_id,
+                    &item.uid
+                ])?;
+            }
+        }
+
         ObjectType::Pods(pods) => {
             let (group_name, version) = api_info!(k8s_openapi::api::core::v1::Pod);
 
@@ -467,6 +425,13 @@ pub fn write_batch(
                     &pod.labels,
                     compressed_obj,
                     search_data.terms.join(" "),
+                ])?;
+                let created = pod.creation_time.as_ref().map(|time| time.0.as_second());
+                metadata.execute(params![
+                    created,
+                    pod.status.as_deref(),
+                    cluster_id,
+                    &pod.uid
                 ])?;
             }
         }
@@ -492,6 +457,8 @@ pub fn write_batch(
                     compressed_obj,
                     search_data.terms.join(" "),
                 ])?;
+                let created = node.creation_time.as_ref().map(|time| time.0.as_second());
+                metadata.execute(params![created, None::<&str>, cluster_id, &node.uid])?;
             }
         }
 
@@ -516,6 +483,8 @@ pub fn write_batch(
                     compressed_obj,
                     search_data.terms.join(" "),
                 ])?;
+                let created = ns.creation_time.as_ref().map(|time| time.0.as_second());
+                metadata.execute(params![created, None::<&str>, cluster_id, &ns.uid])?;
             }
         }
 
@@ -541,6 +510,8 @@ pub fn write_batch(
                     compressed_obj,
                     search_data.terms.join(" "),
                 ])?;
+                let created = dp.creation_time.as_ref().map(|time| time.0.as_second());
+                metadata.execute(params![created, None::<&str>, cluster_id, &dp.uid])?;
             }
         }
 
@@ -566,6 +537,8 @@ pub fn write_batch(
                     compressed_obj,
                     search_data.terms.join(" "),
                 ])?;
+                let created = ds.creation_time.as_ref().map(|time| time.0.as_second());
+                metadata.execute(params![created, None::<&str>, cluster_id, &ds.uid])?;
             }
         }
 
@@ -591,6 +564,8 @@ pub fn write_batch(
                     compressed_obj,
                     search_data.terms.join(" "),
                 ])?;
+                let created = sf.creation_time.as_ref().map(|time| time.0.as_second());
+                metadata.execute(params![created, None::<&str>, cluster_id, &sf.uid])?;
             }
         }
 
@@ -616,14 +591,16 @@ pub fn write_batch(
                     compressed_obj,
                     search_data.terms.join(" "),
                 ])?;
+                let created = cj.creation_time.as_ref().map(|time| time.0.as_second());
+                metadata.execute(params![created, None::<&str>, cluster_id, &cj.uid])?;
             }
         }
 
         _ => {}
     }
 
+    drop(metadata);
     drop(stmt);
-    tx.commit()?;
 
     Ok(())
 }

@@ -1,7 +1,10 @@
 #![allow(unused)]
 use r2d2::PooledConnection;
 use r2d2_sqlite::SqliteConnectionManager;
-use rusqlite::{Connection, fallible_streaming_iterator::FallibleStreamingIterator};
+use rusqlite::{
+    Connection,
+    fallible_streaming_iterator::FallibleStreamingIterator
+};
 use std::path::Path;
 
 pub fn create_log_table(connection: &Connection) -> anyhow::Result<()> {
@@ -51,5 +54,12 @@ pub fn create_log_table(connection: &Connection) -> anyhow::Result<()> {
             ON live_logs(session_id, id);",
     )?;
 
+    let has_name: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('live_logs') WHERE name = 'pod_name')", [], |row| row.get(0),
+    )?;
+    if !has_name {
+        connection.execute_batch("ALTER TABLE live_logs ADD COLUMN pod_name TEXT")?;
+    }
+    connection.execute_batch("CREATE INDEX IF NOT EXISTS idx_live_logs_container ON live_logs(session_id, container_name, id)")?;
     Ok(())
 }

@@ -176,138 +176,143 @@ impl ConfigSourceApp {
     pub fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState, theme: &FluxionTheme) {
         egui::CentralPanel::default()
             .frame(
-                egui::Frame::NONE
-                    .fill(theme.bg)
-                    .inner_margin(egui::Margin::symmetric(60, 40)),
-            )
+            egui::Frame::NONE
+            .fill(theme.bg)
+            .inner_margin(egui::Margin::symmetric(60, 40)),
+        )
             .show(ctx, |ui| {
-                let content_width = 520.0_f32.min(ui.available_width());
-                ui.allocate_ui_with_layout(
-                    egui::vec2(content_width, 0.0),
-                    egui::Layout::top_down(egui::Align::LEFT),
+            let content_width = 520.0_f32.min(ui.available_width());
+            ui.allocate_ui_with_layout(
+                egui::vec2(content_width, 0.0),
+                egui::Layout::top_down(egui::Align::LEFT),
                     |ui| {
-                        ui.horizontal(|ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("FLUXION")
+                            .strong()
+                            .size(12.0)
+                            .color(theme.fg),
+                        );
+
+                        ui.add_space(10.0);
+
+                        ui.label(RichText::new("SETUP").size(10.0).color(theme.fg_dim));
+                    });
+
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(content_width, ui.available_height()),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                            ui.add_space(28.0);
+
                             ui.label(
-                                RichText::new("FLUXION")
-                                    .strong()
-                                    .size(12.0)
-                                    .color(theme.fg),
+                                RichText::new("Load configuration")
+                                .size(20.0)
+                                .strong()
+                                .color(theme.fg),
                             );
 
-                            ui.add_space(10.0);
+                            ui.add_space(5.0);
 
-                            ui.label(RichText::new("SETUP").size(10.0).color(theme.fg_dim));
-                        });
+                            ui.label(
+                                RichText::new(
+                                    "Choose where Fluxion should read your kubeconfig from.",
+                                )
+                                .size(12.0)
+                                .color(theme.fg_dim),
+                            );
 
-                        ui.allocate_ui_with_layout(
-                            egui::vec2(content_width, ui.available_height()),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                ui.add_space(28.0);
+                            ui.add_space(24.0);
 
+                            ui.label(
+                                RichText::new("SOURCE")
+                                .size(10.0)
+                                .strong()
+                                .color(theme.fg_faint),
+                            );
+
+                            ui.add_space(7.0);
+
+                            self.row(
+                                ui,
+                                theme,
+                                SelectedLogType::Local,
+                                "▣",
+                                "Local",
+                                "Default kubeconfig on this machine",
+                            );
+
+                            self.row(
+                                ui,
+                                theme,
+                                SelectedLogType::LoadFromEnv,
+                                "$",
+                                "Environment",
+                                "Read the path from $KUBECONFIG",
+                            );
+
+                            self.row(
+                                ui,
+                                theme,
+                                SelectedLogType::LoadFromFile,
+                                "▤",
+                                "File path",
+                                "Point to a specific kubeconfig file",
+                            );
+
+                            self.row(
+                                ui,
+                                theme,
+                                SelectedLogType::LoadFromYaml,
+                                "{ }",
+                                "Inline YAML",
+                                "Paste kubeconfig contents directly",
+                            );
+
+                            if !app_state.setup.error.is_empty() {
+                                ui.colored_label(theme.red, &app_state.setup.error);
+                            }
+                            ui.add_space(18.0);
+
+                            ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new("Load configuration")
-                                        .size(20.0)
-                                        .strong()
-                                        .color(theme.fg),
-                                );
-
-                                ui.add_space(5.0);
-
-                                ui.label(
-                                    RichText::new(
-                                        "Choose where Fluxion should read your kubeconfig from.",
-                                    )
-                                    .size(12.0)
+                                    RichText::new(self.status_text())
+                                    .monospace()
+                                    .size(11.0)
                                     .color(theme.fg_dim),
                                 );
 
-                                ui.add_space(24.0);
-
-                                ui.label(
-                                    RichText::new("SOURCE")
-                                        .size(10.0)
-                                        .strong()
-                                        .color(theme.fg_faint),
-                                );
-
-                                ui.add_space(7.0);
-
-                                self.row(
-                                    ui,
-                                    theme,
-                                    SelectedLogType::Local,
-                                    "▣",
-                                    "Local",
-                                    "Default kubeconfig on this machine",
-                                );
-
-                                self.row(
-                                    ui,
-                                    theme,
-                                    SelectedLogType::LoadFromEnv,
-                                    "$",
-                                    "Environment",
-                                    "Read the path from $KUBECONFIG",
-                                );
-
-                                self.row(
-                                    ui,
-                                    theme,
-                                    SelectedLogType::LoadFromFile,
-                                    "▤",
-                                    "File path",
-                                    "Point to a specific kubeconfig file",
-                                );
-
-                                self.row(
-                                    ui,
-                                    theme,
-                                    SelectedLogType::LoadFromYaml,
-                                    "{ }",
-                                    "Inline YAML",
-                                    "Paste kubeconfig contents directly",
-                                );
-
-                                ui.add_space(18.0);
-
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(self.status_text())
-                                            .monospace()
-                                            .size(11.0)
-                                            .color(theme.fg_dim),
-                                    );
-
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
-                                            let valid = self.is_valid();
+                                        let valid = self.is_valid();
 
-                                            if ui
-                                                .add_enabled(valid, Button::new("Continue"))
-                                                .clicked()
-                                            {
-                                                self.result = Some(self.build());
-                                                if let Ok(_) = app_state
-                                                    .backend_handle
-                                                    .as_ref()
-                                                    .unwrap()
-                                                    .commands
-                                                    .try_send(BackendCommand::LoadConfig((self.result.take().unwrap())))
-                                                {
-                                                    log::info!("sent config_type and changing context to ContextSelection");
-                                                };
-
-                                                app_state.setup_view = SetupView::ContextSelection;
+                                        if ui
+                                            .add_enabled(valid, Button::new("Continue"))
+                                            .clicked()
+                                        {
+                                            self.result = Some(self.build());
+                                            if let Some(backend) = &app_state.backend_handle {
+                                                match backend.commands.try_send(BackendCommand::LoadConfig(self.result.take().unwrap())) {
+                                                    Ok(()) => {
+                                                        app_state.setup.phase = crate::app::state::SetupPhase::ConfigLoading;
+                                                        app_state.setup.config = None;
+                                                        app_state.setup.error.clear();
+                                                        app_state.setup_view = SetupView::ContextSelection;
+                                                    }
+                                                    Err(error) => {
+                                                        app_state.setup.error = error.to_string();
+                                                    }
+                                                }
                                             }
-                                        },
-                                    );
-                                });
-                            },
-                        );
-                    },
-                );
-            });
+                                        }
+                                    },
+                                );
+                            });
+                        },
+                    );
+                },
+            );
+        });
     }
 }

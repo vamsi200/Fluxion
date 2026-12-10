@@ -34,18 +34,36 @@ pub use state::{BootStep, ConfigLoadType, SetupView};
 
 pub fn write_init_config(config: &Config) -> anyhow::Result<()> {
     let config_path = CONFIG_PATH.as_path();
-
     let value = toml::to_string(config)?;
-    let mut file = OpenOptions::new()
-        .create(true)
-        .read(true)
-        .write(true)
-        .truncate(true)
-        .open(config_path)?;
 
-    file.write_all(value.as_bytes())?;
+    // Same-directory rename makes a context change atomic on Linux. An interrupted
+    // write cannot truncate the previous config, and inline credentials stay private.
 
-    Ok(())
+    let temporary = config_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| -> anyhow::Result<()> {
+        let mut options = OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+
+        let mut file = options.open(&temporary)?;
+        file.write_all(value.as_bytes())?;
+        file.sync_all()?;
+
+        drop(file);
+
+        std::fs::rename(&temporary, config_path)?;
+
+        Ok(())
+    })();
+
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
 }
 
 pub fn get_init_config() -> anyhow::Result<Config> {
@@ -136,6 +154,24 @@ impl Config {
         }
 
         Ok(clusters)
+    }
+
+    pub async fn selected_cluster(&self) -> anyhow::Result<Cluster> {
+        let context = self
+            .config
+            .selected_context
+            .clone()
+            .context("No selected Kubernetes context")?;
+        let options = KubeConfigOptions {
+            context: Some(context.clone()),
+            ..Default::default()
+        };
+        let config =
+            kube::Config::from_custom_kubeconfig(self.load_kubeconfig()?, &options).await?;
+        Ok(Cluster {
+            context,
+            client: Client::try_from(config)?,
+        })
     }
 
     fn load_kubeconfig(&self) -> anyhow::Result<Kubeconfig> {

@@ -32,7 +32,10 @@ pub struct LocalSession {
 
 impl Drop for LocalSession {
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        if !self.exited {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
@@ -196,16 +199,19 @@ impl Term {
 
         let params = AttachParams::interactive_tty().container(container);
 
-        let mut process = pods.exec(pod, [shell], &params).await?;
+        let process = pods.exec(pod, [shell], &params).await?;
+        Self::from_pod_process(process)
+    }
 
+    pub fn from_pod_process(mut process: AttachedProcess) -> anyhow::Result<Self> {
         let Some(mut stdout) = process.stdout() else {
             process.abort();
-            anyhow::bail!("pod shell stdout unavailable");
+            return anyhow::bail!("pod shell stdout unavailable");
         };
 
         let Some(mut stdin) = process.stdin() else {
             process.abort();
-            anyhow::bail!("pod shell stdin unavailable");
+            return anyhow::bail!("pod shell stdin unavailable");
         };
 
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -297,7 +303,9 @@ impl Term {
                     }
                 }
             }
-            Session::Pod(_) => false,
+            Session::Pod(session) => {
+                session.exited || (session.output_task.is_finished() && self.reader.is_empty())
+            }
         }
     }
 
