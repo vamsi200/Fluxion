@@ -103,24 +103,8 @@ pub fn get_objects_in_batches(
                 ObjectType::Pods,
                 fetch_type
             ),
-            paginate!(
-                client,
-                sender,
-                tx,
-                fetch_namespaces,
-                [],
-                ObjectType::Namespaces,
-                fetch_type
-            ),
-            paginate!(
-                client,
-                sender,
-                tx,
-                fetch_nodes,
-                [],
-                ObjectType::Nodes,
-                fetch_type
-            ),
+            paginate!(client, sender, tx, fetch_namespaces, [], ObjectType::Namespaces, fetch_type),
+            paginate!(client, sender, tx, fetch_nodes, [], ObjectType::Nodes, fetch_type),
             paginate!(
                 client,
                 sender,
@@ -130,15 +114,7 @@ pub fn get_objects_in_batches(
                 ObjectType::Deployments,
                 fetch_type
             ),
-            paginate!(
-                client,
-                sender,
-                tx,
-                fetch_daemonsets,
-                [],
-                ObjectType::DaemonSets,
-                fetch_type
-            ),
+            paginate!(client, sender, tx, fetch_daemonsets, [], ObjectType::DaemonSets, fetch_type),
             paginate!(
                 client,
                 sender,
@@ -148,15 +124,7 @@ pub fn get_objects_in_batches(
                 ObjectType::StatefulSets,
                 fetch_type
             ),
-            paginate!(
-                client,
-                sender,
-                tx,
-                fetch_cronjobs,
-                [],
-                ObjectType::CronJobs,
-                fetch_type
-            )
+            paginate!(client, sender, tx, fetch_cronjobs, [], ObjectType::CronJobs, fetch_type)
         );
     });
 
@@ -164,10 +132,7 @@ pub fn get_objects_in_batches(
 }
 
 pub fn compress_object<T: serde::Serialize>(data: T) -> anyhow::Result<Vec<u8>> {
-    Ok(zstd::encode_all(
-        rmp_serde::to_vec_named(&data)?.as_slice(),
-        1,
-    )?)
+    Ok(zstd::encode_all(rmp_serde::to_vec_named(&data)?.as_slice(), 1)?)
 }
 
 pub fn decompress_object<T>(data: &[u8]) -> anyhow::Result<T>
@@ -196,10 +161,7 @@ pub async fn write_live_logs(
     gui: tokio::sync::mpsc::Sender<AppEvent>,
 ) -> anyhow::Result<()> {
     let targets = resolve_capture_targets(&client, target, cluster_id).await?;
-    anyhow::ensure!(
-        !targets.is_empty(),
-        "No eligible containers found for live logs"
-    );
+    anyhow::ensure!(!targets.is_empty(), "No eligible containers found for live logs");
     let (log_channel_tx, mut log_channel_rx) = tokio::sync::mpsc::channel::<CapturedLogBatch>(1024);
 
     let mut captures = tokio::task::JoinSet::new();
@@ -302,10 +264,7 @@ pub fn delete_observed(
     if crate::db::history::enabled(&tx, cluster_id)? {
         crate::db::history::tombstone(&tx, cluster_id, uid, "deleted", crate::db::history::now())?;
     }
-    tx.execute(
-        "DELETE FROM resources WHERE cluster_id=?1 AND uid=?2",
-        params![cluster_id, uid],
-    )?;
+    tx.execute("DELETE FROM resources WHERE cluster_id=?1 AND uid=?2", params![cluster_id, uid])?;
     tx.commit()?;
     Ok(())
 }
@@ -385,16 +344,7 @@ fn write_batch_inner(tx: &Connection, objects: ObjectType, cluster_id: i64) -> a
                     now,
                     "{}",
                     compress_object(item)?,
-                    format!(
-                        "{} {} {}",
-                        item.name,
-                        item.summary,
-                        item.details
-                            .iter()
-                            .map(|(_, v)| v.as_str())
-                            .collect::<Vec<_>>()
-                            .join(" ")
-                    )
+                    item.search_data().index_text()
                 ])?;
                 metadata.execute(params![
                     item.creation_time.as_ref().map(|t| t.0.as_second()),
@@ -403,7 +353,7 @@ fn write_batch_inner(tx: &Connection, objects: ObjectType, cluster_id: i64) -> a
                     &item.uid
                 ])?;
             }
-        }
+        },
 
         ObjectType::Pods(pods) => {
             let (group_name, version) = api_info!(k8s_openapi::api::core::v1::Pod);
@@ -424,17 +374,12 @@ fn write_batch_inner(tx: &Connection, objects: ObjectType, cluster_id: i64) -> a
                     now,
                     &pod.labels,
                     compressed_obj,
-                    search_data.terms.join(" "),
+                    search_data.index_text(),
                 ])?;
                 let created = pod.creation_time.as_ref().map(|time| time.0.as_second());
-                metadata.execute(params![
-                    created,
-                    pod.status.as_deref(),
-                    cluster_id,
-                    &pod.uid
-                ])?;
+                metadata.execute(params![created, pod.status.as_deref(), cluster_id, &pod.uid])?;
             }
-        }
+        },
 
         ObjectType::Nodes(nodes) => {
             let (group_name, version) = api_info!(k8s_openapi::api::core::v1::Node);
@@ -455,12 +400,12 @@ fn write_batch_inner(tx: &Connection, objects: ObjectType, cluster_id: i64) -> a
                     now,
                     &node.labels,
                     compressed_obj,
-                    search_data.terms.join(" "),
+                    search_data.index_text(),
                 ])?;
                 let created = node.creation_time.as_ref().map(|time| time.0.as_second());
                 metadata.execute(params![created, None::<&str>, cluster_id, &node.uid])?;
             }
-        }
+        },
 
         ObjectType::Namespaces(namespaces) => {
             let (group_name, version) = api_info!(k8s_openapi::api::core::v1::Namespace);
@@ -481,12 +426,12 @@ fn write_batch_inner(tx: &Connection, objects: ObjectType, cluster_id: i64) -> a
                     now,
                     &ns.labels,
                     compressed_obj,
-                    search_data.terms.join(" "),
+                    search_data.index_text(),
                 ])?;
                 let created = ns.creation_time.as_ref().map(|time| time.0.as_second());
                 metadata.execute(params![created, None::<&str>, cluster_id, &ns.uid])?;
             }
-        }
+        },
 
         ObjectType::Deployments(deployments) => {
             let (group_name, version) = api_info!(k8s_openapi::api::apps::v1::Deployment);
@@ -508,12 +453,12 @@ fn write_batch_inner(tx: &Connection, objects: ObjectType, cluster_id: i64) -> a
                     now,
                     &dp.labels,
                     compressed_obj,
-                    search_data.terms.join(" "),
+                    search_data.index_text(),
                 ])?;
                 let created = dp.creation_time.as_ref().map(|time| time.0.as_second());
                 metadata.execute(params![created, None::<&str>, cluster_id, &dp.uid])?;
             }
-        }
+        },
 
         ObjectType::DaemonSets(daemonsets) => {
             let (group_name, version) = api_info!(k8s_openapi::api::apps::v1::DaemonSet);
@@ -535,12 +480,12 @@ fn write_batch_inner(tx: &Connection, objects: ObjectType, cluster_id: i64) -> a
                     now,
                     &ds.labels,
                     compressed_obj,
-                    search_data.terms.join(" "),
+                    search_data.index_text(),
                 ])?;
                 let created = ds.creation_time.as_ref().map(|time| time.0.as_second());
                 metadata.execute(params![created, None::<&str>, cluster_id, &ds.uid])?;
             }
-        }
+        },
 
         ObjectType::StatefulSets(statefulsets) => {
             let (group_name, version) = api_info!(k8s_openapi::api::apps::v1::StatefulSet);
@@ -562,12 +507,12 @@ fn write_batch_inner(tx: &Connection, objects: ObjectType, cluster_id: i64) -> a
                     now,
                     &sf.labels,
                     compressed_obj,
-                    search_data.terms.join(" "),
+                    search_data.index_text(),
                 ])?;
                 let created = sf.creation_time.as_ref().map(|time| time.0.as_second());
                 metadata.execute(params![created, None::<&str>, cluster_id, &sf.uid])?;
             }
-        }
+        },
 
         ObjectType::CronJobs(cronjobs) => {
             let (group_name, version) = api_info!(k8s_openapi::api::batch::v1::CronJob);
@@ -589,14 +534,16 @@ fn write_batch_inner(tx: &Connection, objects: ObjectType, cluster_id: i64) -> a
                     now,
                     &cj.labels,
                     compressed_obj,
-                    search_data.terms.join(" "),
+                    search_data.index_text(),
                 ])?;
                 let created = cj.creation_time.as_ref().map(|time| time.0.as_second());
                 metadata.execute(params![created, None::<&str>, cluster_id, &cj.uid])?;
             }
-        }
+        },
 
-        _ => {}
+        _ => anyhow::bail!(
+            "Unsupported typed resource batch; expected ExtraResource for non-workload kinds"
+        ),
     }
 
     drop(metadata);

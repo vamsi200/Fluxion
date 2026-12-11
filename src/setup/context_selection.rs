@@ -1,22 +1,12 @@
-use std::time::{Duration, Instant};
-
 use egui::{RichText, Ui};
-use tokio::sync::mpsc::error::TryRecvError;
 
 use crate::{
-    CONFIG_PATH,
     app::{
         app::AppState,
-        state::{AppEvent, BackendCommand, SetupPhase, SetupState},
+        state::{BackendCommand, SetupPhase},
     },
-    setup::{
-        Config, ConfigLoadType, ConstructConfig,
-        ContextStatus::{self, Unreachable},
-        DiscoveredConfig, InitConfig, SetupView, construct_config, get_init_config,
-        state::SelectedLogType,
-        write_init_config,
-    },
-    ui::{Button, ViewState, colors, themes::FluxionTheme},
+    setup::{ConstructConfig, ContextStatus, SetupView, presentation as p},
+    ui::{OvTheme, components},
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -26,282 +16,240 @@ pub enum ContextSelectionResult {
 }
 
 pub struct ContextSelectionApp {
-    selected: usize,
-    result: Option<ContextSelectionResult>,
+    selected: Option<String>,
 }
 
 impl ContextSelectionApp {
     pub fn new() -> Self {
-        Self {
-            selected: 0,
-            result: None,
+        Self { selected: None }
+    }
+
+    pub fn update(&mut self, ui: &mut Ui, state: &mut AppState, t: &OvTheme) {
+        let loading = matches!(
+            state.setup.phase,
+            SetupPhase::ConfigLoading
+                | SetupPhase::ContextConnecting
+                | SetupPhase::ConfigWritten
+                | SetupPhase::ContextConnected
+                | SetupPhase::ResourcesLoading
+        );
+
+        let failed = matches!(
+            state.setup.phase,
+            SetupPhase::ConfigFailed
+                | SetupPhase::ConnectionFailed
+                | SetupPhase::ContextNotFound
+                | SetupPhase::ResourcesFailed
+        );
+
+        let config = state.setup.config.clone();
+        if let Some(config) = &config {
+            if !config
+                .init
+                .contexts
+                .iter()
+                .any(|c| Some(c.name.as_str()) == self.selected.as_deref())
+            {
+                self.selected = config
+                    .init
+                    .contexts
+                    .iter()
+                    .find(|c| matches!(&c.context_status, ContextStatus::Connected { .. }))
+                    .or_else(|| config.init.contexts.first())
+                    .map(|c| c.name.clone());
+            }
         }
-    }
 
-    fn machine_path(config: &DiscoveredConfig) -> String {
-        if config.init.config_paths.is_empty() {
-            "~/.kube/config".to_string()
-        } else {
-            config.init.config_paths.join(", ")
-        }
-    }
-
-    fn pill(
-        ui: &mut egui::Ui,
-        text: &str,
-        fg: egui::Color32,
-        bg: egui::Color32,
-        border: egui::Color32,
-    ) {
-        egui::Frame::NONE
-            .fill(bg)
-            .stroke(egui::Stroke::new(1.0, border))
-            .inner_margin(egui::Margin::symmetric(7, 1))
-            .show(ui, |ui| {
-                ui.label(
-                    egui::RichText::new(text)
-                        .monospace()
-                        .size(10.5)
-                        .strong()
-                        .color(fg),
-                );
-            });
-    }
-
-    fn context_row(
-        &mut self,
-        ui: &mut egui::Ui,
-        theme: &FluxionTheme,
-        name: String,
-        status_label: String,
-        index: usize,
-        connectable: bool,
-    ) {
-        let selected = connectable && self.selected == index;
-
-        egui::Frame::NONE
-            .fill(if selected { theme.bg_sunk } else { theme.bg })
-            .stroke(egui::Stroke::new(1.0, theme.line))
-            .inner_margin(egui::Margin::symmetric(14, 10))
-            .show(ui, |ui| {
-                let row_resp =
-                    ui.horizontal(|ui| {
-                        let (rect, _) =
-                            ui.allocate_exact_size(egui::vec2(2.0, 26.0), egui::Sense::hover());
-                        if selected {
-                            ui.painter().rect_filled(rect, 0.0, theme.yellow);
-                        }
-                        ui.add_space(12.0);
-
-                        ui.vertical(|ui| {
-                            ui.label(egui::RichText::new(name).monospace().color(
-                                if !connectable {
-                                    theme.fg_faint
-                                } else if selected {
-                                    theme.fg
-                                } else {
-                                    theme.fg_dim
+        p::page(
+            ui,
+            t,
+            p::Step::Context,
+            "Choose a context",
+            "Select the Kubernetes context to open in your workspace.",
+            |ui| {
+                if loading {
+                    p::card(ui, t, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(match state.setup.phase {
+                                SetupPhase::ConfigLoading => "Discovering contexts",
+                                SetupPhase::ContextConnected | SetupPhase::ResourcesLoading => {
+                                    "Synchronizing resources"
                                 },
-                            ));
-                            ui.label(
-                                egui::RichText::new(status_label)
-                                    .monospace()
-                                    .size(11.0)
-                                    .color(theme.fg_faint),
-                            );
+                                _ => "Connecting to selected context",
+                            });
                         });
-
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if !connectable {
-                                Self::pill(
-                                    ui,
-                                    "unreachable",
-                                    theme.fg_faint,
-                                    theme.bg_raised,
-                                    theme.line_dim,
-                                );
-                            } else if selected {
-                                Self::pill(
-                                    ui,
-                                    "selected",
-                                    theme.green,
-                                    theme.green_dim,
-                                    theme.line_dim,
-                                );
+                        if !matches!(state.setup.phase, SetupPhase::ConfigLoading) {
+                            if let Some(name) = &self.selected {
+                                ui.label(RichText::new(name).monospace().color(t.muted));
                             }
-                        });
+                        }
                     });
-
-                if connectable {
-                    if ui
-                        .interact(
-                            row_resp.response.rect,
-                            ui.id().with(("ctx-row", index)),
-                            egui::Sense::click(),
-                        )
-                        .clicked()
-                    {
-                        self.selected = index;
-                    }
-                }
-            });
-    }
-
-    pub fn update(&mut self, ctx: &mut Ui, app_state: &mut AppState, theme: &FluxionTheme) {
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(theme.bg).inner_margin(egui::Margin::symmetric(60, 40)))
-            .show(ctx, |ui| {
-
-            let discovered_config = match &app_state.setup.phase {
-                SetupPhase::ConfigFailed => {
-                    ui.add_space(6.0);
-                    if ui
-                        .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(theme.fg_dim)).sense(egui::Sense::click()))
-                        .clicked()
-                    {
-                        self.result = Some(ContextSelectionResult::Back);
-                        app_state.setup_view = SetupView::ConfigSource;
-                    }
-                    ui.label(egui::RichText::new(&app_state.setup.error).color(theme.red));
                     return;
-
                 }
-                SetupPhase::ConfigLoaded =>  {
-                    if let Some(config) = &app_state.setup.config {
-                        config.clone()
-                    } else {
-                        ui.add_space(6.0);
-                        ui.label(egui::RichText::new("Reading kubeconfig...").color(theme.fg_dim));
+
+                if failed {
+                    p::card(ui, t, |ui| {
+                        ui.label(
+                            RichText::new(if config.is_none() {
+                                "Unable to read configuration"
+                            } else {
+                                "Unable to open the workspace"
+                            })
+                            .strong()
+                            .color(t.err),
+                        );
+                        ui.label(RichText::new("Retry, select another context, or change the configuration source.").color(t.muted));
+                        p::error_details(ui, t, &state.setup.error);
+                    });
+                }
+
+                let mut refresh = false;
+                if let Some(config) = &config {
+                    p::card(ui, t, |ui| {
+                        let source = if config.init.config_paths.is_empty() {
+                            "Inline kubeconfig".to_owned()
+                        } else {
+                            config.init.config_paths.join("\n")
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(source).monospace().size(11.0).color(t.muted),
+                            )
+                            .wrap()
+                            .selectable(true),
+                        );
+                        ui.separator();
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} available contexts",
+                                    config.init.contexts.len()
+                                ))
+                                .strong(),
+                            );
+                            refresh = components::action(
+                                ui,
+                                "Refresh contexts",
+                                components::CONTROL_HEIGHT,
+                            )
+                            .clicked();
+                        });
+                        for context in &config.init.contexts {
+                            let selected = self.selected.as_deref() == Some(context.name.as_str());
+                            let (status, color) = match &context.context_status {
+                                ContextStatus::Connected { version } => {
+                                    (format!("Reachable · Kubernetes {version}"), t.ok)
+                                },
+                                ContextStatus::Unreachable => {
+                                    ("Unreachable during discovery".to_owned(), t.warn)
+                                },
+                            };
+                            let response =
+                                p::choice(ui, t, &context.name, &status, selected, color);
+                            if response.clicked() {
+                                self.selected = Some(context.name.clone());
+                            }
+                            components::copy_menu(&response, "Copy context name", &context.name);
+                        }
+                        if config.init.contexts.is_empty() {
+                            ui.label("No contexts were found in this kubeconfig.");
+                        }
+                    });
+                }
+
+                ui.horizontal_wrapped(|ui| {
+                    if components::action(ui, "Change source", components::CONTROL_HEIGHT).clicked()
+                    {
+                        state.setup.error.clear();
+                        state.setup_view = SetupView::ConfigSource;
+                        self.selected = None;
                         return;
                     }
-                }
-                SetupPhase::ConnectionFailed | SetupPhase::ResourcesFailed => {
-                    ui.label(egui::RichText::new(&app_state.setup.error).color(theme.red));
-                    if ui.button("Change source").clicked() {
-                        app_state.setup_view = SetupView::ConfigSource;
+
+                    if refresh
+                        || (config.is_none()
+                            && components::action(
+                                ui,
+                                "Refresh contexts",
+                                components::CONTROL_HEIGHT,
+                            )
+                            .clicked())
+                    {
+                        if let Some(source) = state.setup.config_source.clone() {
+                            match state
+                                .backend_handle
+                                .as_ref()
+                                .ok_or_else(|| "Backend unavailable".to_owned())
+                                .and_then(|b| {
+                                    b.commands
+                                        .try_send(BackendCommand::LoadConfig(source))
+                                        .map_err(|e| e.to_string())
+                                }) {
+                                Ok(()) => {
+                                    state.setup.phase = SetupPhase::ConfigLoading;
+                                    state.setup.error.clear();
+                                    state.setup.config = None;
+                                },
+                                Err(error) => {
+                                    state.setup.phase = SetupPhase::ConfigFailed;
+                                    state.setup.error = error;
+                                },
+                            }
+                        }
+                        return;
                     }
-                    return;
-                }
-                _ => {
-                    ui.label("Loading configuration or connecting…");
-                    return;
-                }
-            };
 
-            // brand
-            ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("◆").color(theme.yellow));
-                ui.label(egui::RichText::new("fluxion").strong().color(theme.fg));
-            });
-            ui.add_space(14.0);
-
-            // back link
-            if ui
-                .add(egui::Label::new(egui::RichText::new("←  change source").monospace().size(11.0).color(theme.fg_dim)).sense(egui::Sense::click()))
-                .clicked()
-            {
-                self.result = Some(ContextSelectionResult::Back);
-                app_state.setup_view = SetupView::ConfigSource;
-            }
-            ui.add_space(14.0);
-
-            // intro
-            ui.label(egui::RichText::new("Start exploring").size(20.0).strong().color(theme.fg));
-            ui.add_space(4.0);
-            ui.label(
-                egui::RichText::new(
-                    "Fluxion read the kubeconfig below. Nothing is registered or connected to a Fluxion server.",
-                )
-                .color(theme.fg_dim),
-            );
-            ui.add_space(20.0);
-
-            // machine card
-            egui::Frame::NONE
-                .fill(theme.bg_raised)
-                .stroke(egui::Stroke::new(1.0, theme.line))
-                .inner_margin(egui::Margin::symmetric(16, 12))
-                .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    egui::Frame::NONE
-                        .stroke(egui::Stroke::new(1.0, theme.line_dim))
-                        .inner_margin(egui::Margin::symmetric(6, 4))
-                        .show(ui, |ui| {
-                        ui.label(egui::RichText::new("▣").monospace().color(theme.fg_dim));
-                    });
-                    ui.add_space(12.0);
-
-                    ui.vertical(|ui| {
-                        ui.label(egui::RichText::new("This machine").color(theme.fg));
-                        ui.label(egui::RichText::new(Self::machine_path(&discovered_config)).monospace().size(11.0).color(theme.fg_faint));
+                    let valid = config.as_ref().is_some_and(|c| {
+                        c.init
+                            .contexts
+                            .iter()
+                            .any(|entry| Some(entry.name.as_str()) == self.selected.as_deref())
                     });
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        Self::pill(ui, "local", theme.fg_dim, theme.bg_raised, theme.line_dim);
-                    });
-                });
-            });
-
-            ui.add_space(20.0);
-
-            // contexts
-            ui.label(egui::RichText::new("CONTEXTS").size(10.0).color(theme.fg_faint));
-            ui.add_space(6.0);
-
-            for i in 0..discovered_config.init.contexts.len() {
-                let ctx = discovered_config.init.contexts.get(i).unwrap();
-                let name = ctx.name.clone();
-                match &ctx.context_status {
-                    ContextStatus::Connected {
-                        version
-                    } => {
-                        self.context_row(ui, theme, name, format!("Kubernetes {version}"), i, true);
-                    }
-                    ContextStatus::Unreachable => {
-                        self.context_row(ui, theme, name, "unreachable".to_string(), i, false);
-                    }
-                }
-            }
-
-            ui.add_space(20.0);
-
-            // footer
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(format!("{} contexts found", discovered_config.init.contexts.len()))
-                    .monospace()
-                    .size(11.0)
-                    .color(theme.fg_dim),
-                );
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add_enabled(discovered_config.init.contexts.get(self.selected).is_some_and(|c| matches!(&c.context_status,
-                        ContextStatus::Connected {
-                                ..
-                        })),
-                        Button::new("Continue")).clicked() {
-                        let config = ConstructConfig {
-                            discovered_config: discovered_config.clone(),
-                            selected_context: discovered_config.init.contexts
-                                .get(self.selected)
-                                .unwrap()
-                                .name
-                                .clone(),
-                        };
-
-                        if let Some(backend) = &app_state.backend_handle {
-                            if let Err(error) = backend.commands.try_send(
-                                BackendCommand::WriteConfig(config),
-                            ) {
-                                app_state.setup.error = error.to_string();
-                                app_state.setup.phase = SetupPhase::ConfigFailed;
-                            } else {
-                                app_state.setup.phase = SetupPhase::ContextConnecting;
+                    if p::primary(
+                        ui,
+                        t,
+                        if failed {
+                            "Retry connection"
+                        } else {
+                            "Connect"
+                        },
+                        valid,
+                    ) {
+                        if let (Some(config), Some(name)) =
+                            (config.as_ref(), self.selected.as_ref())
+                        {
+                            let request = ConstructConfig {
+                                discovered_config: config.clone(),
+                                selected_context: name.clone(),
+                            };
+                            match state
+                                .backend_handle
+                                .as_ref()
+                                .ok_or_else(|| "Backend unavailable".to_owned())
+                                .and_then(|b| {
+                                    b.commands
+                                        .try_send(BackendCommand::WriteConfig(request))
+                                        .map_err(|e| e.to_string())
+                                }) {
+                                Ok(()) => {
+                                    state.setup.phase = SetupPhase::ContextConnecting;
+                                    state.setup.error.clear();
+                                },
+                                Err(error) => {
+                                    state.setup.phase = SetupPhase::ConfigFailed;
+                                    state.setup.error = error;
+                                },
                             }
                         }
                     }
                 });
-            });
-        });
+            },
+        );
+
+        if loading {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        }
     }
 }

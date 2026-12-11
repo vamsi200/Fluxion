@@ -57,9 +57,7 @@ where
 {
     let object_search_data: Vec<SearchData> = object.iter().map(|x| x.search_data()).collect();
 
-    app_event_tx
-        .send(AppEvent::SearchDataAdded(object_search_data))
-        .await?;
+    app_event_tx.send(AppEvent::SearchDataAdded(object_search_data)).await?;
 
     Ok(())
 }
@@ -70,15 +68,9 @@ pub trait HasSpec {
     fn spec_mut(&mut self) -> Option<&mut Self::Spec>;
 }
 
-impl_has_spec!(
-    k8s_openapi::api::core::v1::Node,
-    k8s_openapi::api::core::v1::NodeSpec
-);
+impl_has_spec!(k8s_openapi::api::core::v1::Node, k8s_openapi::api::core::v1::NodeSpec);
 
-impl_has_spec!(
-    k8s_openapi::api::core::v1::Pod,
-    k8s_openapi::api::core::v1::PodSpec
-);
+impl_has_spec!(k8s_openapi::api::core::v1::Pod, k8s_openapi::api::core::v1::PodSpec);
 
 impl_has_spec!(
     k8s_openapi::api::apps::v1::Deployment,
@@ -90,20 +82,14 @@ impl_has_spec!(
     k8s_openapi::api::apps::v1::StatefulSetSpec
 );
 
-impl_has_spec!(
-    k8s_openapi::api::apps::v1::DaemonSet,
-    k8s_openapi::api::apps::v1::DaemonSetSpec
-);
+impl_has_spec!(k8s_openapi::api::apps::v1::DaemonSet, k8s_openapi::api::apps::v1::DaemonSetSpec);
 
 impl_has_spec!(
     required k8s_openapi::api::batch::v1::CronJob,
     k8s_openapi::api::batch::v1::CronJobSpec
 );
 
-impl_has_spec!(
-    k8s_openapi::api::core::v1::Service,
-    k8s_openapi::api::core::v1::ServiceSpec
-);
+impl_has_spec!(k8s_openapi::api::core::v1::Service, k8s_openapi::api::core::v1::ServiceSpec);
 
 impl_has_spec!(
     k8s_openapi::api::networking::v1::Ingress,
@@ -753,10 +739,7 @@ pub async fn fetch_pod_relationships(
     client: Client,
     source: ResourceRef,
 ) -> anyhow::Result<ResourceRelationships> {
-    let namespace = source
-        .namespace
-        .as_deref()
-        .context("Pod missing namespace")?;
+    let namespace = source.namespace.as_deref().context("Pod missing namespace")?;
 
     let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
 
@@ -790,10 +773,7 @@ pub async fn fetch_pod_relationships(
         });
     }
 
-    Ok(ResourceRelationships {
-        source_uid: source.uid,
-        relationships,
-    })
+    Ok(ResourceRelationships { source_uid: source.uid, relationships })
 }
 
 // Node
@@ -826,37 +806,34 @@ pub async fn fetch_namespace_relationships(
         ResourceKind::Pod => {
             let api = Api::<k8s_openapi::api::core::v1::Pod>::namespaced(client, namespace);
             collect_targets::<_, Pod>(api, params, RelationKind::Contains).await?
-        }
+        },
 
         ResourceKind::ReplicaSet => {
             let api = Api::<k8s_openapi::api::apps::v1::ReplicaSet>::namespaced(client, namespace);
             collect_targets::<_, ReplicaSet>(api, params, RelationKind::Contains).await?
-        }
+        },
 
         ResourceKind::Deployment => {
             let api = Api::<k8s_openapi::api::apps::v1::Deployment>::namespaced(client, namespace);
             collect_targets::<_, Deployment>(api, params, RelationKind::Contains).await?
-        }
+        },
 
         ResourceKind::DaemonSet => {
             let api = Api::<k8s_openapi::api::apps::v1::DaemonSet>::namespaced(client, namespace);
             collect_targets::<_, DaemonSet>(api, params, RelationKind::Contains).await?
-        }
+        },
 
         ResourceKind::StatefulSet => {
             let api = Api::<k8s_openapi::api::apps::v1::StatefulSet>::namespaced(client, namespace);
             collect_targets::<_, StatefulSet>(api, params, RelationKind::Contains).await?
-        }
+        },
 
         ResourceKind::CronJob => {
             let api = Api::<k8s_openapi::api::batch::v1::CronJob>::namespaced(client, namespace);
             collect_targets::<_, CronJob>(api, params, RelationKind::Contains).await?
-        }
+        },
 
-        _ => anyhow::bail!(
-            "Unsupported namespace relationship target: {:?}",
-            target_kind
-        ),
+        _ => anyhow::bail!("Unsupported namespace relationship target: {:?}", target_kind),
     };
 
     Ok(ResourceRelationships {
@@ -1046,10 +1023,7 @@ pub async fn collect_network_service_targets(
     for pod in pods.list(&ListParams::default()).await?.items {
         let labels = pod.metadata.labels.as_ref();
 
-        if selector
-            .iter()
-            .all(|(k, v)| labels.and_then(|l| l.get(k)) == Some(v))
-        {
+        if selector.iter().all(|(k, v)| labels.and_then(|l| l.get(k)) == Some(v)) {
             if let Some(uid) = pod.uid() {
                 targets.push(Relationship {
                     target_uid: uid,
@@ -1120,35 +1094,31 @@ pub async fn collect_ingress_targets(
     Ok(targets)
 }
 
-/// Kubernetes LabelSelector requirements are ANDed. NotIn also matches a
-/// missing key, while In requires a present key. An empty selector matches all.
+// Kubernetes LabelSelector requirements are ANDed. NotIn also matches a
+// missing key and `In` requires a present key. An empty selector matches all.
 pub fn label_selector_matches(
     selector: &k8s_openapi::apimachinery::pkg::apis::meta::v1::LabelSelector,
     labels: Option<&std::collections::BTreeMap<String, String>>,
 ) -> anyhow::Result<bool> {
     let lookup = |key: &str| labels.and_then(|labels| labels.get(key));
-    let mut matches = selector.match_labels.as_ref().is_none_or(|required| {
-        required
-            .iter()
-            .all(|(key, value)| lookup(key) == Some(value))
-    });
+    let mut matches = selector
+        .match_labels
+        .as_ref()
+        .is_none_or(|required| required.iter().all(|(key, value)| lookup(key) == Some(value)));
+
     for requirement in selector.match_expressions.as_deref().unwrap_or_default() {
         let values = requirement.values.as_deref().unwrap_or_default();
         let actual = lookup(&requirement.key);
         let accepted = match requirement.operator.as_str() {
             "In" | "NotIn" => {
-                anyhow::ensure!(
-                    !values.is_empty(),
-                    "{} requires values",
-                    requirement.operator
-                );
+                anyhow::ensure!(!values.is_empty(), "{} requires values", requirement.operator);
                 let contains = actual.is_some_and(|value| values.contains(value));
                 if requirement.operator == "In" {
                     contains
                 } else {
                     !contains
                 }
-            }
+            },
             "Exists" | "DoesNotExist" => {
                 anyhow::ensure!(
                     values.is_empty(),
@@ -1160,7 +1130,7 @@ pub fn label_selector_matches(
                 } else {
                     actual.is_none()
                 }
-            }
+            },
             operator => anyhow::bail!("Invalid LabelSelector operator: {operator}"),
         };
         matches &= accepted;
@@ -1256,17 +1226,14 @@ pub async fn collect_persistent_volume_claim_targets(
     namespace: &str,
 ) -> anyhow::Result<Vec<Relationship>> {
     collect_pod_reference_targets(client, namespace, |pod| {
-        pod.spec
-            .as_ref()
-            .and_then(|spec| spec.volumes.as_ref())
-            .is_some_and(|volumes| {
-                volumes.iter().any(|volume| {
-                    volume
-                        .persistent_volume_claim
-                        .as_ref()
-                        .is_some_and(|pvc| pvc.claim_name == name)
-                })
+        pod.spec.as_ref().and_then(|spec| spec.volumes.as_ref()).is_some_and(|volumes| {
+            volumes.iter().any(|volume| {
+                volume
+                    .persistent_volume_claim
+                    .as_ref()
+                    .is_some_and(|pvc| pvc.claim_name == name)
             })
+        })
     })
     .await
 }

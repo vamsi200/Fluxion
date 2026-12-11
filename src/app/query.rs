@@ -161,11 +161,11 @@ fn decompress_resource(kind: ResourceKind, blob: &[u8]) -> anyhow::Result<Resour
         ResourceKind::Namespace => ResourceObject::Namespace(decompress_object::<Namespace>(blob)?),
         ResourceKind::Deployment => {
             ResourceObject::Deployment(decompress_object::<Deployment>(blob)?)
-        }
+        },
         ResourceKind::DaemonSet => ResourceObject::DaemonSet(decompress_object::<DaemonSet>(blob)?),
         ResourceKind::StatefulSet => {
             ResourceObject::StatefulSet(decompress_object::<StatefulSet>(blob)?)
-        }
+        },
         ResourceKind::CronJob => ResourceObject::CronJob(decompress_object::<CronJob>(blob)?),
         ResourceKind::Job
         | ResourceKind::ReplicaSet
@@ -181,12 +181,12 @@ fn decompress_resource(kind: ResourceKind, blob: &[u8]) -> anyhow::Result<Resour
         | ResourceKind::Role
         | ResourceKind::RoleBinding
         | ResourceKind::ClusterRole
-        | ResourceKind::ClusterRoleBinding => ResourceObject::Extra(decompress_object::<
-            crate::model::extra::ExtraResource,
-        >(blob)?),
+        | ResourceKind::ClusterRoleBinding => {
+            ResourceObject::Extra(decompress_object::<crate::model::extra::ExtraResource>(blob)?)
+        },
         other => {
             return anyhow::bail!("Unsupported resource kind: {:?}", other); // return error properly.
-        }
+        },
     })
 }
 
@@ -273,12 +273,7 @@ impl ResourceStore for FluxionStorage {
                 let name: String = row.get(2)?;
                 let namespace: Option<String> = row.get(3)?;
 
-                search_items.push(SearchItem {
-                    type_: kind,
-                    uuid: uid,
-                    resource_name: name.clone(),
-                    object_name: namespace.unwrap_or(name),
-                });
+                search_items.push(SearchItem::new(kind, uid, name, namespace));
             }
 
             Ok(search_items)
@@ -329,12 +324,9 @@ impl ResourceStore for FluxionStorage {
             let mut rows = stmt.query(rusqlite::params_from_iter(built.params.iter()))?;
 
             let objects = match query.kind {
-                ResourceKind::Pod => collect_objects!(
-                    rows,
-                    ResourceKind::Pod,
-                    ResourceObject::Pod,
-                    ObjectType::Pods
-                ),
+                ResourceKind::Pod => {
+                    collect_objects!(rows, ResourceKind::Pod, ResourceObject::Pod, ObjectType::Pods)
+                },
 
                 ResourceKind::Node => collect_objects!(
                     rows,
@@ -392,10 +384,10 @@ impl ResourceStore for FluxionStorage {
                 | ResourceKind::ClusterRole
                 | ResourceKind::ClusterRoleBinding) => {
                     collect_objects!(rows, kind, ResourceObject::Extra, ObjectType::Extra)
-                }
+                },
                 _ => {
                     return anyhow::bail!("invalid resource kind: {:?}", query.kind);
-                }
+                },
             };
 
             Ok(objects)
@@ -421,9 +413,7 @@ impl ResourceStore for FluxionStorage {
                 let blob: Vec<u8> = row.get(1)?;
                 let obj = decompress_resource(kind, &blob)?;
 
-                if let Some(item) = obj.search_item() {
-                    search_items.push(item);
-                }
+                search_items.push(obj.search_item());
             }
 
             Ok(search_items)
@@ -442,15 +432,9 @@ impl ResourceStore for FluxionStorage {
             "Historical observations use the history query API"
         );
 
-        let key = ResourceKey {
-            cluster_id,
-            uid: uid.to_owned(),
-        };
+        let key = ResourceKey { cluster_id, uid: uid.to_owned() };
 
-        let PreparedResourceQuery {
-            sql: where_clause,
-            mut params,
-        } = build_where(&key, &query);
+        let PreparedResourceQuery { sql: where_clause, mut params } = build_where(&key, &query);
 
         let order = resource_order(&query.sort);
         let sql = format!(
@@ -463,9 +447,7 @@ impl ResourceStore for FluxionStorage {
             use rusqlite::OptionalExtension;
             let conn = pool.get()?;
             let position: Option<i64> = conn
-                .query_row(&sql, rusqlite::params_from_iter(params.iter()), |row| {
-                    row.get(0)
-                })
+                .query_row(&sql, rusqlite::params_from_iter(params.iter()), |row| row.get(0))
                 .optional()?;
             position
                 .map(|index| usize::try_from(index / ROWS_PER_PAGE).map_err(anyhow::Error::from))
@@ -503,12 +485,7 @@ fn build_where(key: &ResourceKey, query: &ResourceQuery) -> PreparedResourceQuer
         params.push(Value::Text(namespace.clone()));
     }
 
-    if let Some(search) = query
-        .search_term
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+    if let Some(search) = query.search_term.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         sql.push_str(
             " AND resources.rowid IN (
                 SELECT rowid
@@ -555,10 +532,10 @@ fn resource_order(sort: &ResourceSort) -> &'static str {
         ResourceSort::NameDesc => "ORDER BY resources.name DESC, resources.uid DESC",
         ResourceSort::AgeAsc => {
             "ORDER BY resources.object_created_at IS NULL, resources.object_created_at DESC, resources.uid ASC"
-        }
+        },
         ResourceSort::AgeDesc => {
             "ORDER BY resources.object_created_at IS NULL, resources.object_created_at ASC, resources.uid ASC"
-        }
+        },
         _ => "ORDER BY resources.name ASC, resources.uid ASC",
     }
 }
@@ -569,24 +546,15 @@ pub fn build_resource_query(
     page_idx: i64,
     page_size: i64,
 ) -> anyhow::Result<PreparedResourceQuery> {
-    anyhow::ensure!(
-        page_idx >= 0 && page_size > 0,
-        "Invalid pagination parameters"
-    );
+    anyhow::ensure!(page_idx >= 0 && page_size > 0, "Invalid pagination parameters");
 
-    anyhow::ensure!(
-        query.time_at.is_none(),
-        "Historical observations use the history query API"
-    );
+    anyhow::ensure!(query.time_at.is_none(), "Historical observations use the history query API");
 
     let offset = page_idx
         .checked_mul(page_size)
         .ok_or_else(|| anyhow::anyhow!("Page offset overflow"))?;
 
-    let PreparedResourceQuery {
-        sql: where_clause,
-        mut params,
-    } = build_where(key, query);
+    let PreparedResourceQuery { sql: where_clause, mut params } = build_where(key, query);
 
     let mut sql = format!("SELECT resources.data_blob FROM resources {where_clause}");
 
@@ -662,31 +630,22 @@ impl LiveLogSession {
                     LIMIT ?3",
         )?;
 
-        let rows = stmt.query_map(
-            params![self.id.to_string(), cursor, (limit + 1) as i64],
-            |row| {
+        let rows =
+            stmt.query_map(params![self.id.to_string(), cursor, (limit + 1) as i64], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, Vec<u8>>(1)?,
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                 ))
-            },
-        )?;
+            })?;
 
         let mut logs: Vec<(i64, LiveLogRow)> = Vec::new();
 
         for row in rows {
             let (id, data, pod_name, container) = row?;
             let log: RawLog = decompress_object(&data)?;
-            logs.push((
-                id,
-                LiveLogRow {
-                    log,
-                    pod_name,
-                    container,
-                },
-            ));
+            logs.push((id, LiveLogRow { log, pod_name, container }));
         }
 
         let has_more = logs.len() > limit;

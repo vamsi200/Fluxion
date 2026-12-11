@@ -170,7 +170,7 @@ impl WatchSupervisor {
                                                 Arc::new(vec![item.try_into()?]),
                                             )))
                                             .await?;
-                                        }
+                                        },
                                         WatchEvent::Modified(item) => {
                                             rv =
                                                 item.metadata.resource_version.clone().ok_or_else(
@@ -184,7 +184,7 @@ impl WatchSupervisor {
                                                 Arc::new(vec![item.try_into()?]),
                                             )))
                                             .await?;
-                                        }
+                                        },
                                         WatchEvent::Deleted(item) => {
                                             rv = item.metadata.resource_version.ok_or_else(
                                                 || {
@@ -197,13 +197,13 @@ impl WatchSupervisor {
                                                 anyhow::anyhow!("DELETE returned no UID")
                                             })?;
                                             send(WatchUpdate::Delete(uid)).await?;
-                                        }
+                                        },
                                         WatchEvent::Bookmark(bookmark) => {
                                             rv = bookmark.metadata.resource_version;
-                                        }
+                                        },
                                         WatchEvent::Error(error) => {
                                             anyhow::bail!("WATCH error: {:?}", error)
-                                        }
+                                        },
                                     }
                                 }
                                 let elapsed = started.elapsed();
@@ -220,10 +220,7 @@ impl WatchSupervisor {
                         .await;
 
                         if let Err(error) = result {
-                            if send(WatchUpdate::Unavailable(error.to_string()))
-                                .await
-                                .is_err()
-                            {
+                            if send(WatchUpdate::Unavailable(error.to_string())).await.is_err() {
                                 break;
                             }
                         }
@@ -237,63 +234,25 @@ impl WatchSupervisor {
         spawn!(k8s_openapi::api::core::v1::Pod, Pod, Pods);
         spawn!(k8s_openapi::api::core::v1::Node, Node, Nodes);
         spawn!(k8s_openapi::api::core::v1::Namespace, Namespace, Namespaces);
-        spawn!(
-            k8s_openapi::api::apps::v1::Deployment,
-            Deployment,
-            Deployments
-        );
+        spawn!(k8s_openapi::api::apps::v1::Deployment, Deployment, Deployments);
         spawn!(k8s_openapi::api::apps::v1::DaemonSet, DaemonSet, DaemonSets);
-        spawn!(
-            k8s_openapi::api::apps::v1::StatefulSet,
-            StatefulSet,
-            StatefulSets
-        );
+        spawn!(k8s_openapi::api::apps::v1::StatefulSet, StatefulSet, StatefulSets);
         spawn!(k8s_openapi::api::batch::v1::CronJob, CronJob, CronJobs);
         spawn!(k8s_openapi::api::apps::v1::ReplicaSet, ReplicaSet, Extra);
         spawn!(k8s_openapi::api::batch::v1::Job, Job, Extra);
         spawn!(k8s_openapi::api::core::v1::Service, Service, Extra);
         spawn!(k8s_openapi::api::networking::v1::Ingress, Ingress, Extra);
-        spawn!(
-            k8s_openapi::api::networking::v1::NetworkPolicy,
-            NetworkPolicy,
-            Extra
-        );
+        spawn!(k8s_openapi::api::networking::v1::NetworkPolicy, NetworkPolicy, Extra);
         spawn!(k8s_openapi::api::core::v1::ConfigMap, ConfigMap, Extra);
-        spawn!(
-            k8s_openapi::api::core::v1::Secret,
-            Secret,
-            Extra,
-            list_metadata,
-            watch_metadata
-        );
-        spawn!(
-            k8s_openapi::api::core::v1::PersistentVolumeClaim,
-            PersistentVolumeClaim,
-            Extra
-        );
-        spawn!(
-            k8s_openapi::api::core::v1::ServiceAccount,
-            ServiceAccount,
-            Extra
-        );
-        spawn!(
-            k8s_openapi::api::core::v1::PersistentVolume,
-            PersistentVolume,
-            Extra
-        );
-        spawn!(
-            k8s_openapi::api::storage::v1::StorageClass,
-            StorageClass,
-            Extra
-        );
+        spawn!(k8s_openapi::api::core::v1::Secret, Secret, Extra, list_metadata, watch_metadata);
+        spawn!(k8s_openapi::api::core::v1::PersistentVolumeClaim, PersistentVolumeClaim, Extra);
+        spawn!(k8s_openapi::api::core::v1::ServiceAccount, ServiceAccount, Extra);
+        spawn!(k8s_openapi::api::core::v1::PersistentVolume, PersistentVolume, Extra);
+        spawn!(k8s_openapi::api::storage::v1::StorageClass, StorageClass, Extra);
         spawn!(k8s_openapi::api::rbac::v1::Role, Role, Extra);
         spawn!(k8s_openapi::api::rbac::v1::RoleBinding, RoleBinding, Extra);
         spawn!(k8s_openapi::api::rbac::v1::ClusterRole, ClusterRole, Extra);
-        spawn!(
-            k8s_openapi::api::rbac::v1::ClusterRoleBinding,
-            ClusterRoleBinding,
-            Extra
-        );
+        spawn!(k8s_openapi::api::rbac::v1::ClusterRoleBinding, ClusterRoleBinding, Extra);
         Self { tasks }
     }
 }

@@ -42,11 +42,7 @@ fn eligible(pod: &Pod, cluster: i64) -> Vec<Target> {
         return vec![];
     }
 
-    let Some(statuses) = pod
-        .pod_status
-        .as_ref()
-        .and_then(|s| s.container_statuses.as_ref())
-    else {
+    let Some(statuses) = pod.pod_status.as_ref().and_then(|s| s.container_statuses.as_ref()) else {
         return vec![];
     };
 
@@ -128,27 +124,27 @@ pub fn workloads(snapshots: &HashMap<ResourceKind, ObjectType>) -> Vec<ResourceR
 
     for objects in snapshots.values() {
         match objects {
-            ObjectType::Deployments(v) => push!(
-                v,
-                ResourceKind::Deployment,
-                |o: &crate::model::resource::Deployment| Some(o.namespace.clone())
-            ),
-            ObjectType::StatefulSets(v) => push!(
-                v,
-                ResourceKind::StatefulSet,
-                |o: &crate::model::resource::StatefulSet| o.namespace.clone()
-            ),
-            ObjectType::DaemonSets(v) => push!(
-                v,
-                ResourceKind::DaemonSet,
-                |o: &crate::model::resource::DaemonSet| Some(o.namespace.clone())
-            ),
-            ObjectType::CronJobs(v) => push!(
-                v,
-                ResourceKind::CronJob,
-                |o: &crate::model::resource::CronJob| o.namespace.clone()
-            ),
-            _ => {}
+            ObjectType::Deployments(v) => {
+                push!(v, ResourceKind::Deployment, |o: &crate::model::resource::Deployment| Some(
+                    o.namespace.clone()
+                ))
+            },
+            ObjectType::StatefulSets(v) => {
+                push!(v, ResourceKind::StatefulSet, |o: &crate::model::resource::StatefulSet| o
+                    .namespace
+                    .clone())
+            },
+            ObjectType::DaemonSets(v) => {
+                push!(v, ResourceKind::DaemonSet, |o: &crate::model::resource::DaemonSet| Some(
+                    o.namespace.clone()
+                ))
+            },
+            ObjectType::CronJobs(v) => {
+                push!(v, ResourceKind::CronJob, |o: &crate::model::resource::CronJob| o
+                    .namespace
+                    .clone())
+            },
+            _ => {},
         }
     }
 
@@ -160,10 +156,7 @@ pub fn workloads(snapshots: &HashMap<ResourceKind, ObjectType>) -> Vec<ResourceR
 }
 
 fn controller(owners: Option<&[OwnerReference]>) -> Option<&OwnerReference> {
-    owners
-        .unwrap_or_default()
-        .iter()
-        .find(|o| o.controller == Some(true))
+    owners.unwrap_or_default().iter().find(|o| o.controller == Some(true))
 }
 
 fn rule_matches(r: &Rule, ns: &str, owner: &OwnerReference) -> bool {
@@ -184,24 +177,13 @@ async fn parent(
 ) -> anyhow::Result<Option<OwnerReference>> {
     let meta = match o.kind.as_str() {
         "ReplicaSet" => {
-            Api::<ReplicaSet>::namespaced(client.clone(), ns)
-                .get(&o.name)
-                .await?
-                .metadata
-        }
-        "Job" => {
-            Api::<Job>::namespaced(client.clone(), ns)
-                .get(&o.name)
-                .await?
-                .metadata
-        }
+            Api::<ReplicaSet>::namespaced(client.clone(), ns).get(&o.name).await?.metadata
+        },
+        "Job" => Api::<Job>::namespaced(client.clone(), ns).get(&o.name).await?.metadata,
         _ => return Ok(None),
     };
 
-    anyhow::ensure!(
-        meta.uid.as_deref() == Some(o.uid.as_str()),
-        "Owner UID changed"
-    );
+    anyhow::ensure!(meta.uid.as_deref() == Some(o.uid.as_str()), "Owner UID changed");
 
     Ok(controller(meta.owner_references.as_deref()).cloned())
 }
@@ -223,10 +205,7 @@ async fn discover(client: Client, cluster: i64, pods: Arc<Vec<Pod>>, config: Con
         let mut enabled_rule = false;
 
         if let Some(owner) = controller(pod.owner_references.as_deref()) {
-            let direct = config
-                .rules
-                .iter()
-                .filter(|r| rule_matches(r, &pod.namespace, owner));
+            let direct = config.rules.iter().filter(|r| rule_matches(r, &pod.namespace, owner));
 
             for r in direct {
                 out.matches.entry(r.id).or_default().push(pod.uid.clone());
@@ -240,10 +219,7 @@ async fn discover(client: Client, cluster: i64, pods: Arc<Vec<Pod>>, config: Con
             };
 
             if parent_kind.as_ref().is_some_and(|kind| {
-                config
-                    .rules
-                    .iter()
-                    .any(|r| &r.kind == kind && r.namespace == pod.namespace)
+                config.rules.iter().any(|r| &r.kind == kind && r.namespace == pod.namespace)
             }) {
                 let key = (pod.namespace.clone(), owner.kind.clone(), owner.uid.clone());
 
@@ -263,23 +239,19 @@ async fn discover(client: Client, cluster: i64, pods: Arc<Vec<Pod>>, config: Con
                                 pod.namespace, owner.name
                             );
                             None
-                        }
+                        },
                         Err(_) => {
                             out.error =
                                 "Owner lookup timed out; affected rules are not applied".into();
                             None
-                        }
+                        },
                     };
 
                     parents.insert(key.clone(), p);
                 }
 
                 if let Some(Some(p)) = parents.get(&key) {
-                    for r in config
-                        .rules
-                        .iter()
-                        .filter(|r| rule_matches(r, &pod.namespace, p))
-                    {
+                    for r in config.rules.iter().filter(|r| rule_matches(r, &pod.namespace, p)) {
                         out.matches.entry(r.id).or_default().push(pod.uid.clone());
                         enabled_rule |= r.enabled;
                     }
@@ -358,11 +330,7 @@ impl Supervisor {
                         .unwrap_or_else(|_| "Status unavailable".into()),
                 )
             })
-            .chain(
-                self.queued
-                    .iter()
-                    .map(|t| row(t, "Queued · stream limit".into())),
-            )
+            .chain(self.queued.iter().map(|t| row(t, "Queued · stream limit".into())))
             .collect();
 
         out.sort_by(|a, b| {
@@ -373,12 +341,7 @@ impl Supervisor {
     }
 
     async fn stop_where(&mut self, mut predicate: impl FnMut(&Target) -> bool) {
-        let keys: Vec<_> = self
-            .workers
-            .keys()
-            .filter(|t| predicate(t))
-            .cloned()
-            .collect();
+        let keys: Vec<_> = self.workers.keys().filter(|t| predicate(t)).cloned().collect();
 
         let mut old = vec![];
 
@@ -392,10 +355,7 @@ impl Supervisor {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
 
         for mut w in old {
-            if tokio::time::timeout_at(deadline, &mut w.task)
-                .await
-                .is_err()
-            {
+            if tokio::time::timeout_at(deadline, &mut w.task).await.is_err() {
                 w.task.abort();
                 let _ = (&mut w.task).await;
             }
@@ -419,10 +379,7 @@ impl Supervisor {
         self.queued.clear();
 
         match action {
-            Action::Manual {
-                targets,
-                start: false,
-            } => {
+            Action::Manual { targets, start: false } => {
                 let keys: HashSet<_> = targets.iter().cloned().collect();
 
                 self.stop_where(|t| {
@@ -432,20 +389,15 @@ impl Supervisor {
                     })
                 })
                 .await;
-            }
+            },
             Action::ToggleRule { id, enabled: false } | Action::DeleteRule(id) => {
-                let uids: HashSet<_> = self
-                    .matches
-                    .get(id)
-                    .cloned()
-                    .unwrap_or_default()
-                    .into_iter()
-                    .collect();
+                let uids: HashSet<_> =
+                    self.matches.get(id).cloned().unwrap_or_default().into_iter().collect();
 
                 self.stop_where(|t| uids.contains(&t.source.pod_uid)).await;
-            }
+            },
             Action::Policy(p) if !p.enabled => self.stop_where(|_| true).await,
-            _ => {}
+            _ => {},
         }
     }
 
@@ -464,11 +416,7 @@ impl Supervisor {
             return;
         }
 
-        if self
-            .last_pods
-            .as_ref()
-            .is_none_or(|old| !Arc::ptr_eq(old, &pods))
-        {
+        if self.last_pods.as_ref().is_none_or(|old| !Arc::ptr_eq(old, &pods)) {
             let live: HashSet<_> = pods.iter().flat_map(|p| eligible(p, cluster)).collect();
 
             self.stop_where(|t| !live.contains(t)).await;
@@ -498,9 +446,7 @@ impl Supervisor {
 
             match (&mut job.0).await {
                 Ok(mut result) => {
-                    result
-                        .desired
-                        .retain(|t| self.live.contains(t) && config.policy.enabled);
+                    result.desired.retain(|t| self.live.contains(t) && config.policy.enabled);
                     self.matches = result.matches;
                     self.error = result.error;
                     self.stop_where(|t| !result.desired.contains(t)).await;
@@ -537,13 +483,13 @@ impl Supervisor {
                         self.workers
                             .insert(t.clone(), spawn_worker(client.clone(), pool.clone(), t));
                     }
-                }
+                },
                 Err(e) => {
                     self.error = format!("Capture discovery cancelled: {e}");
                     self.stop_where(|_| true).await;
                     self.matches.clear();
                     self.queued.clear();
-                }
+                },
             }
         }
 
@@ -792,24 +738,14 @@ fn spawn_worker(client: Client, pool: DbPool, t: Target) -> Worker {
     let state_task = state.clone();
 
     let task = tokio::spawn(async move {
-        activity(
-            &pool,
-            &t,
-            "capture_start",
-            "Explicit capture stream scheduled",
-        );
+        activity(&pool, &t, "capture_start", "Explicit capture stream scheduled");
 
         while !*rx.borrow() {
             status(&state_task, "Connecting");
 
             if let Err(e) = stream_once(&client, &pool, &t, &mut rx, &state_task).await {
                 status(&state_task, format!("Retrying: {e}"));
-                activity(
-                    &pool,
-                    &t,
-                    "capture_gap",
-                    &format!("Capture interrupted: {e}"),
-                );
+                activity(&pool, &t, "capture_gap", &format!("Capture interrupted: {e}"));
             }
 
             if *rx.borrow() {

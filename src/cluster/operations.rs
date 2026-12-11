@@ -63,27 +63,18 @@ fn api(client: Client, r: &ResourceRef) -> Result<Api<DynamicObject>> {
 }
 
 fn verify_identity(object: &DynamicObject, r: &ResourceRef) -> Result<()> {
-    ensure!(
-        object.metadata.uid.as_deref() == Some(r.uid.as_str()),
-        "Resource was replaced"
-    );
+    ensure!(object.metadata.uid.as_deref() == Some(r.uid.as_str()), "Resource was replaced");
     ensure!(
         object.metadata.name.as_deref() == Some(r.name.as_str()),
         "Resource name changed"
     );
-    ensure!(
-        object.metadata.namespace == r.namespace,
-        "Resource namespace changed"
-    );
+    ensure!(object.metadata.namespace == r.namespace, "Resource namespace changed");
 
     Ok(())
 }
 
 pub async fn yaml(client: Client, r: &ResourceRef) -> Result<String> {
-    ensure!(
-        r.kind != ResourceKind::Secret,
-        "Secret values are not exposed by Fluxion"
-    );
+    ensure!(r.kind != ResourceKind::Secret, "Secret values are not exposed by Fluxion");
 
     let object = api(client, r)?.get(&r.name).await?;
     verify_identity(&object, r)?;
@@ -107,10 +98,7 @@ pub async fn replace_yaml(
     verify_identity(&candidate, r)?;
 
     let ar = descriptor(&r.kind)?;
-    let ty = candidate
-        .types
-        .as_ref()
-        .context("Missing apiVersion/kind")?;
+    let ty = candidate.types.as_ref().context("Missing apiVersion/kind")?;
 
     ensure!(
         ty.api_version == ar.api_version && ty.kind == ar.kind,
@@ -144,16 +132,11 @@ pub async fn replace_yaml(
         "Resource changed since fetch; refresh YAML before editing"
     );
 
-    let dry_run = PostParams {
-        dry_run: true,
-        ..Default::default()
-    };
+    let dry_run = PostParams { dry_run: true, ..Default::default() };
 
     api.replace(&r.name, &dry_run, &candidate).await?;
 
-    let updated = api
-        .replace(&r.name, &PostParams::default(), &candidate)
-        .await?;
+    let updated = api.replace(&r.name, &PostParams::default(), &candidate).await?;
 
     Ok(serde_yaml::to_string(&updated)?)
 }
@@ -247,10 +230,7 @@ pub async fn forward_listener(
 
     let pod = timeout(Duration::from_secs(10), api.get(&r.name)).await??;
 
-    ensure!(
-        pod.metadata.uid.as_deref() == Some(r.uid.as_str()),
-        "Pod was replaced"
-    );
+    ensure!(pod.metadata.uid.as_deref() == Some(r.uid.as_str()), "Pod was replaced");
 
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, local)).await?;
     let port = listener.local_addr()?.port();
@@ -374,10 +354,7 @@ pub async fn quick_action(client: Client, r: &ResourceRef, action: QuickAction) 
 
     verify_identity(&current, r)?;
 
-    let version = r
-        .resource_version
-        .as_ref()
-        .context("Missing observed resourceVersion")?;
+    let version = r.resource_version.as_ref().context("Missing observed resourceVersion")?;
 
     ensure!(
         current.metadata.resource_version.as_ref() == Some(version),
@@ -395,7 +372,7 @@ pub async fn quick_action(client: Client, r: &ResourceRef, action: QuickAction) 
             };
 
             api.delete(&r.name, &params).await?;
-        }
+        },
         QuickAction::Restart => {
             let patch = json!({
                 "metadata": {
@@ -413,16 +390,11 @@ pub async fn quick_action(client: Client, r: &ResourceRef, action: QuickAction) 
                 }
             });
 
-            api.patch(
-                &r.name,
-                &PatchParams::default().dry_run(),
-                &Patch::Merge(&patch),
-            )
-            .await?;
-
-            api.patch(&r.name, &PatchParams::default(), &Patch::Merge(&patch))
+            api.patch(&r.name, &PatchParams::default().dry_run(), &Patch::Merge(&patch))
                 .await?;
-        }
+
+            api.patch(&r.name, &PatchParams::default(), &Patch::Merge(&patch)).await?;
+        },
     }
 
     Ok(())

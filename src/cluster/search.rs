@@ -27,9 +27,7 @@ pub struct SearchIndex {
 
 impl Default for SearchIndex {
     fn default() -> Self {
-        Self {
-            data: HashMap::new(),
-        }
+        Self { data: HashMap::new() }
     }
 }
 
@@ -65,16 +63,34 @@ pub struct SearchData {
     pub terms: Vec<String>,
 }
 
+impl SearchData {
+    pub fn into_search_item(self) -> SearchItem {
+        let r = self.resource;
+        SearchItem::new(r.kind, r.uid, r.name, r.namespace)
+    }
+
+    pub fn search_item(&self) -> SearchItem {
+        let r = &self.resource;
+        SearchItem::new(r.kind.clone(), r.uid.clone(), r.name.clone(), r.namespace.clone())
+    }
+
+    pub fn index_text(&self) -> String {
+        let r = &self.resource;
+        let mut parts = vec![r.kind.as_str(), r.name.as_str(), r.uid.as_str()];
+        parts.extend(r.namespace.as_deref());
+        parts.extend(self.terms.iter().map(String::as_str));
+        parts.join(" ")
+    }
+}
+
 impl ToSql for SearchData {
     fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
-        let r = &self.resource;
-        let mut parts = vec![format!("{:?}", r.kind), r.name.clone(), r.uid.to_string()];
-
-        parts.extend(r.namespace.iter().cloned());
-        parts.extend(r.resource_version.iter().cloned());
-        parts.extend(self.terms.iter().cloned());
-
-        Ok(ToSqlOutput::Owned(Value::Text(parts.join(" "))))
+        let mut text = self.index_text();
+        if let Some(version) = &self.resource.resource_version {
+            text.push(' ');
+            text.push_str(version);
+        }
+        Ok(ToSqlOutput::Owned(Value::Text(text)))
     }
 }
 
@@ -87,80 +103,29 @@ pub struct OwnerRefData {
 }
 
 pub async fn search_box_data(
-    client: Client,
+    _client: Client,
     required_data: OwnerRefData,
 ) -> anyhow::Result<SearchItem> {
-    let owner_refs = fetch_resource_ownership(
-        client,
-        required_data.resource_kind.clone(),
-        required_data.namespace.as_ref(),
-        &required_data.resource_name,
-    )
-    .await?;
-
-    let object_name = owner_refs
-        .as_ref()
-        .and_then(|refs| refs.iter().find(|x| x.controller == Some(true)))
-        .map(|owner| owner.name.clone())
-        .unwrap_or_else(|| required_data.resource_name.clone());
-
-    Ok(SearchItem {
-        type_: required_data.resource_kind,
-        uuid: required_data.resource_uid,
-        resource_name: required_data.resource_name,
-        object_name,
-    })
+    // Identity and scope are already known. A per-resource API request is unnecessary.
+    Ok(SearchItem::new(
+        required_data.resource_kind,
+        required_data.resource_uid,
+        required_data.resource_name,
+        Some(required_data.namespace),
+    ))
 }
 
 pub async fn index_cmds(
-    client: Client,
+    _client: Client,
     tx: tokio::sync::mpsc::Sender<AppEvent>,
     mut index_cmds_rx: tokio::sync::mpsc::Receiver<AppEvent>,
 ) -> anyhow::Result<()> {
-    let mut search_items = Vec::new();
-    let mut search_data = Vec::new();
-
     while let Some(app_ev) = index_cmds_rx.recv().await {
-        match app_ev {
-            AppEvent::SearchDataAdded(obj) => {
-                for data in &*obj {
-                    let namespace = if data.resource.kind.is_cluster_scoped() {
-                        data.resource.name.clone()
-                    } else {
-                        data.resource.namespace.clone().unwrap_or_default()
-                    };
-
-                    match data.resource.kind {
-                        ResourceKind::Pod | ResourceKind::Namespace | ResourceKind::Node => {
-                            let item_data = build_search_item!(
-                                client,
-                                data.resource.kind.clone(),
-                                namespace,
-                                data.resource.name.clone(),
-                                data.resource.uid.clone()
-                            );
-
-                            search_items.push(item_data);
-                        }
-
-                        _ => {}
-                    }
-                }
-
-                search_data.extend(obj);
-            }
-
-            _ => {}
+        if let AppEvent::SearchDataAdded(data) = app_ev {
+            let items = data.iter().map(SearchData::search_item).collect();
+            tx.send(AppEvent::SearchItemsAdded(items)).await?;
+            tx.send(AppEvent::SearchDataAdded(data)).await?;
         }
-
-        tx.send(AppEvent::SearchItemsAdded(std::mem::take(
-            &mut search_items,
-        )))
-        .await?;
-
-        tx.send(AppEvent::SearchDataAdded(std::mem::take(&mut search_data)))
-            .await?;
     }
-
     Ok(())
 }

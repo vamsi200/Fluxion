@@ -190,11 +190,8 @@ pub struct KubectlCommand {
 
 impl KubectlCommand {
     pub fn render(&self) -> String {
-        let mut args = vec![
-            "kubectl".to_string(),
-            self.verb.to_string(),
-            self.resource.to_string(),
-        ];
+        let mut args =
+            vec!["kubectl".to_string(), self.verb.to_string(), self.resource.to_string()];
 
         if let Some(name) = &self.name {
             args.push(name.clone());

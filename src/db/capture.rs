@@ -231,12 +231,7 @@ pub fn config(db: &Connection, cluster: i64) -> anyhow::Result<Config> {
         db.prepare("SELECT pod_uid,container_name FROM capture_manual WHERE cluster_id=?1")?;
 
     c.manual = stmt
-        .query_map([cluster], |r| {
-            Ok(Manual {
-                uid: r.get(0)?,
-                container: r.get(1)?,
-            })
-        })?
+        .query_map([cluster], |r| Ok(Manual { uid: r.get(0)?, container: r.get(1)? }))?
         .collect::<rusqlite::Result<_>>()?;
 
     let mut stmt = db.prepare("SELECT id,kind,owner_uid,namespace,name,enabled FROM capture_rules WHERE cluster_id=?1 ORDER BY id")?;
@@ -485,11 +480,8 @@ pub(crate) fn write(
     }
 
     loop {
-        let bytes: i64 = tx.query_row(
-            "SELECT bytes FROM capture_totals WHERE singleton=1",
-            [],
-            |r| r.get(0),
-        )?;
+        let bytes: i64 =
+            tx.query_row("SELECT bytes FROM capture_totals WHERE singleton=1", [], |r| r.get(0))?;
 
         if bytes <= p.total_mib * MIB {
             break;
@@ -510,10 +502,7 @@ pub(crate) fn write(
 }
 
 pub fn query(db: &Connection, cluster: i64, q: &LogQuery) -> anyhow::Result<Page> {
-    anyhow::ensure!(
-        history::enabled(db, cluster)?,
-        "Cluster identity is unverified"
-    );
+    anyhow::ensure!(history::enabled(db, cluster)?, "Cluster identity is unverified");
 
     anyhow::ensure!(
         !matches!((q.from, q.until), (Some(a), Some(b)) if a > b),
@@ -525,15 +514,13 @@ pub fn query(db: &Connection, cluster: i64, q: &LogQuery) -> anyhow::Result<Page
     let anchor = match q.before {
         Some(id) => id,
         None => {
-            let last: i64 = db.query_row(
-                "SELECT last_id FROM capture_sequence WHERE singleton=1",
-                [],
-                |r| r.get(0),
-            )?;
+            let last: i64 =
+                db.query_row("SELECT last_id FROM capture_sequence WHERE singleton=1", [], |r| {
+                    r.get(0)
+                })?;
 
-            last.checked_add(1)
-                .ok_or_else(|| anyhow::anyhow!("Capture ID overflow"))?
-        }
+            last.checked_add(1).ok_or_else(|| anyhow::anyhow!("Capture ID overflow"))?
+        },
     };
 
     let mut rows = stmt.query(params![
@@ -548,10 +535,7 @@ pub fn query(db: &Connection, cluster: i64, q: &LogQuery) -> anyhow::Result<Page
         (BATCH_PAGE + 1) as i64
     ])?;
 
-    let mut page = Page {
-        anchor,
-        ..Default::default()
-    };
+    let mut page = Page { anchor, ..Default::default() };
 
     while let Some(r) = rows.next()? {
         if page.batches.len() == BATCH_PAGE {

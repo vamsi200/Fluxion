@@ -43,11 +43,9 @@ pub fn register(db: &mut Connection, context: &str, namespace_uid: &str) -> anyh
     let tx = db.transaction()?;
 
     let existing: Option<i64> = tx
-        .query_row(
-            "SELECT cluster_id FROM history_clusters WHERE identity=?1",
-            [&identity],
-            |r| r.get(0),
-        )
+        .query_row("SELECT cluster_id FROM history_clusters WHERE identity=?1", [&identity], |r| {
+            r.get(0)
+        })
         .optional()?;
 
     let id = match existing {
@@ -61,7 +59,7 @@ pub fn register(db: &mut Connection, context: &str, namespace_uid: &str) -> anyh
                 params![id, identity, context],
             )?;
             id
-        }
+        },
     };
 
     tx.commit()?;
@@ -177,29 +175,41 @@ pub fn record_objects(
     match objects {
         ObjectType::Extra(v) => {
             record!(v);
-        }
+        },
         ObjectType::Pods(v) => {
             record!(v);
-        }
+        },
         ObjectType::Nodes(v) => {
             record!(v);
-        }
+        },
         ObjectType::Namespaces(v) => {
             record!(v);
-        }
+        },
         ObjectType::Deployments(v) => {
             record!(v);
-        }
+        },
         ObjectType::StatefulSets(v) => {
             record!(v);
-        }
+        },
         ObjectType::DaemonSets(v) => {
             record!(v);
-        }
+        },
         ObjectType::CronJobs(v) => {
             record!(v);
-        }
-        _ => {}
+        },
+        ObjectType::Ingresses(v) => record!(v),
+        ObjectType::NetworkPolicies(v) => record!(v),
+        ObjectType::ConfigMaps(v) => record!(v),
+        ObjectType::Secrets(v) => record!(v),
+        ObjectType::ServiceAccounts(v) => record!(v),
+        ObjectType::NetworkServices(v) => record!(v),
+        ObjectType::PersistentVolumes(v) => record!(v),
+        ObjectType::StorageClasses(v) => record!(v),
+        ObjectType::Roles(v) => record!(v),
+        ObjectType::RoleBindings(v) => record!(v),
+        ObjectType::ClusterRoles(v) => record!(v),
+        ObjectType::ClusterRoleBindings(v) => record!(v),
+        ObjectType::ReplicaSets(v) => record!(v),
     }
     Ok(())
 }
@@ -239,10 +249,7 @@ pub struct Policy {
 
 impl Default for Policy {
     fn default() -> Self {
-        Self {
-            resource_days: 30,
-            activity_days: 90,
-        }
+        Self { resource_days: 30, activity_days: 90 }
     }
 }
 
@@ -413,10 +420,7 @@ pub fn query(db: &Connection, q: &Request) -> anyhow::Result<Page> {
     let offset = q.page.clamp(0, 1_000_000) * PAGE_SIZE;
     let cutoff = floor(db, q.mode)?;
 
-    anyhow::ensure!(
-        q.at >= cutoff,
-        "Requested time is outside the retained history window"
-    );
+    anyhow::ensure!(q.at >= cutoff, "Requested time is outside the retained history window");
 
     anyhow::ensure!(q.at <= now(), "Requested time is in the future");
 
@@ -506,10 +510,7 @@ pub fn query(db: &Connection, q: &Request) -> anyhow::Result<Page> {
 }
 
 pub fn detail(db: &Connection, cluster: i64, id: i64) -> anyhow::Result<String> {
-    anyhow::ensure!(
-        enabled(db, cluster)?,
-        "History unavailable for this context"
-    );
+    anyhow::ensure!(enabled(db, cluster)?, "History unavailable for this context");
 
     let blob: Vec<u8> = db.query_row(
         "SELECT data_blob FROM resource_history WHERE cluster_id=?1 AND event_id=?2",

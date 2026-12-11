@@ -25,6 +25,7 @@ use crate::{
 mod boot;
 mod config_source;
 mod context_selection;
+mod presentation;
 pub mod state;
 
 pub use boot::BootApp;
@@ -126,10 +127,15 @@ pub struct Config {
 
 impl Config {
     pub fn cluster_name(&self) -> anyhow::Result<Vec<String>> {
-        let mut names = Vec::new();
-        for name in &self.config.contexts {
-            names.push(name.clone());
-        }
+        // Read the configured source again: the saved list is only a discovery snapshot.
+        let mut names: Vec<String> = self
+            .load_kubeconfig()?
+            .contexts
+            .into_iter()
+            .map(|context| context.name)
+            .collect();
+        names.sort();
+        names.dedup();
         Ok(names)
     }
 
@@ -147,21 +153,15 @@ impl Config {
 
             let client = Client::try_from(config)?;
 
-            clusters.push(Cluster {
-                context: context_name.clone(),
-                client,
-            });
+            clusters.push(Cluster { context: context_name.clone(), client });
         }
 
         Ok(clusters)
     }
 
     pub async fn selected_cluster(&self) -> anyhow::Result<Cluster> {
-        let context = self
-            .config
-            .selected_context
-            .clone()
-            .context("No selected Kubernetes context")?;
+        let context =
+            self.config.selected_context.clone().context("No selected Kubernetes context")?;
         let options = KubeConfigOptions {
             context: Some(context.clone()),
             ..Default::default()
@@ -208,9 +208,7 @@ impl From<ConfigLoadType> for ConfigSource {
 
             ConfigLoadType::LoadFromEnv => ConfigSource::Env,
 
-            ConfigLoadType::LoadFromFile(path) => ConfigSource::File {
-                path: PathBuf::from(path),
-            },
+            ConfigLoadType::LoadFromFile(path) => ConfigSource::File { path: PathBuf::from(path) },
 
             ConfigLoadType::LoadFromYaml(kubeconfig) => ConfigSource::Inline { kubeconfig },
         }
@@ -245,16 +243,17 @@ async fn build_context_info(config: &Kubeconfig) -> anyhow::Result<Vec<ContextIn
             ..Default::default()
         };
 
-        let kube_config = kube::Config::from_custom_kubeconfig(config.clone(), &options).await?;
-
-        let client = Client::try_from(kube_config)?;
-
-        let context_status = match client.apiserver_version().await {
-            Ok(info) => ContextStatus::Connected {
-                version: info.git_version,
-            },
-            Err(_) => ContextStatus::Unreachable,
+        let probe = async {
+            let kube_config =
+                kube::Config::from_custom_kubeconfig(config.clone(), &options).await?;
+            let client = Client::try_from(kube_config)?;
+            Ok::<_, anyhow::Error>(client.apiserver_version().await?.git_version)
         };
+        let context_status =
+            match tokio::time::timeout(std::time::Duration::from_secs(5), probe).await {
+                Ok(Ok(version)) => ContextStatus::Connected { version },
+                _ => ContextStatus::Unreachable,
+            };
 
         contexts.push(ContextInfo {
             name: context.name.clone(),
@@ -279,7 +278,7 @@ pub async fn get_kube_contexts(
             let path = home.join(".kube").join("config");
 
             (config, vec![path.to_string_lossy().into_owned()])
-        }
+        },
 
         ConfigLoadType::LoadFromEnv => {
             let config = Kubeconfig::from_env()?
@@ -293,29 +292,26 @@ pub async fn get_kube_contexts(
                 .collect();
 
             (config, paths)
-        }
+        },
 
         ConfigLoadType::LoadFromFile(path) => {
             let config = Kubeconfig::read_from(&path)?;
 
             (config, vec![path])
-        }
+        },
 
         ConfigLoadType::LoadFromYaml(text) => {
             let config = Kubeconfig::from_yaml(&text)?;
 
             (config, Vec::new())
-        }
+        },
     };
 
     let contexts = build_context_info(&config).await?;
 
     Ok(DiscoveredConfig {
         source,
-        init: InitConfig {
-            config_paths,
-            contexts,
-        },
+        init: InitConfig { config_paths, contexts },
     })
 }
 
@@ -332,9 +328,5 @@ pub fn get_or_create_cluster_id(connection: &Connection, context: &str) -> rusql
         [context],
     )?;
 
-    connection.query_row(
-        "SELECT id FROM clusters WHERE context = ?1",
-        [context],
-        |row| row.get(0),
-    )
+    connection.query_row("SELECT id FROM clusters WHERE context = ?1", [context], |row| row.get(0))
 }

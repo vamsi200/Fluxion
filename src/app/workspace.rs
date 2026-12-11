@@ -73,12 +73,7 @@ impl Workspace {
 
     pub fn open_tab(&mut self, id: TabId, cluster_id: i64, title: String, view: TabView) {
         if !self.tabs.iter().any(|x| x.id == id) {
-            self.tabs.push(WorkspaceTab {
-                id,
-                cluster_id,
-                title,
-                view,
-            });
+            self.tabs.push(WorkspaceTab { id, cluster_id, title, view });
         }
         self.active = Some(id);
     }
@@ -86,10 +81,7 @@ impl Workspace {
     pub fn tab_ui(&mut self, ui: &mut Ui, t: &OvTheme) {
         ui.vertical(|ui| {
             for tab in &self.tabs {
-                if ui
-                    .selectable_label(self.active == Some(tab.id), &tab.title)
-                    .clicked()
-                {
+                if ui.selectable_label(self.active == Some(tab.id), &tab.title).clicked() {
                     self.active = Some(tab.id);
                 }
             }
@@ -97,7 +89,7 @@ impl Workspace {
             match self.active {
                 None => {
                     self.overview.overview_ui(ui, &t);
-                }
+                },
                 Some(active) => {
                     let Some(tab) = &self.tabs.iter().find(|x| x.id == active) else {
                         return;
@@ -105,10 +97,10 @@ impl Workspace {
                     match &tab.view {
                         TabView::Overview { namespace } => {
                             self.overview.overview_ui(ui, &t);
-                        }
-                        _ => {}
+                        },
+                        _ => {},
                     }
-                }
+                },
             }
         });
     }
@@ -218,10 +210,7 @@ impl DockPane {
             DockTab::Operations => unreachable!(),
         };
 
-        let index = self
-            .sessions
-            .iter()
-            .position(|session| &session.id == closing_id)?;
+        let index = self.sessions.iter().position(|session| &session.id == closing_id)?;
 
         self.sessions.retain(|s| {
             &s.id
@@ -232,10 +221,8 @@ impl DockPane {
         });
 
         if self.active.as_ref() == Some(tab) {
-            self.active = self
-                .sessions
-                .get(index.min(self.sessions.len().saturating_sub(1)))
-                .map(|s| {
+            self.active =
+                self.sessions.get(index.min(self.sessions.len().saturating_sub(1))).map(|s| {
                     if s.kind == "shell" {
                         DockTab::Terminal(s.id.clone())
                     } else {
@@ -262,11 +249,8 @@ pub fn dock_tabs(ui: &mut Ui, t: &OvTheme, dock: &mut DockPane) -> Option<DockAc
     // Reserve the complete header. Scrolling tabs can never push out the controls.
     let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width().max(1.0), 40.0));
     ui.painter().rect_filled(rect, 0.0, t.card_bg);
-    ui.painter().hline(
-        rect.x_range(),
-        rect.bottom(),
-        Stroke::new(1.0, t.card_border),
-    );
+    ui.painter()
+        .hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, t.card_border));
 
     let controls_width = 184.0_f32.min(rect.width());
     let split = rect.right() - controls_width;
@@ -392,9 +376,7 @@ pub fn panel(
     }
 
     let screen = ctx.available_rect_before_wrap();
-    let frame = egui::Frame::NONE
-        .fill(t.terminal_bg)
-        .stroke(Stroke::new(1.0, t.card_border));
+    let frame = egui::Frame::NONE.fill(t.terminal_bg).stroke(Stroke::new(1.0, t.card_border));
 
     let mut action = None;
     let layout = dock.layout;
@@ -486,11 +468,9 @@ pub fn panel(
             if response.hovered() || response.dragged() {
                 ui.painter().rect_filled(grip, 0.0, t.accent);
             } else if bottom {
-                ui.painter()
-                    .hline(grip.x_range(), grip.top(), Stroke::new(1.0, t.card_border));
+                ui.painter().hline(grip.x_range(), grip.top(), Stroke::new(1.0, t.card_border));
             } else {
-                ui.painter()
-                    .vline(grip.left(), grip.y_range(), Stroke::new(1.0, t.card_border));
+                ui.painter().vline(grip.left(), grip.y_range(), Stroke::new(1.0, t.card_border));
             }
         }
         let (_, mut rect) =
@@ -518,16 +498,18 @@ pub fn panel(
             egui::Panel::bottom("dock_bottom")
                 .exact_size(height)
                 .resizable(false)
-                .frame(frame)
+                // The dock fills the central column edge to edge. The adjacent
+                // panels supply their own dividers; the grip supplies the top rule.
+                .frame(egui::Frame::NONE.fill(t.terminal_bg))
                 .show(ctx, render);
-        }
+        },
         DockLayout::Right => {
             egui::Panel::right("dock_right")
                 .exact_size(width)
                 .resizable(false)
                 .frame(frame)
                 .show(ctx, render);
-        }
+        },
         DockLayout::Floating => {
             egui::Window::new("Logs and sessions")
                 .id(egui::Id::new("dock_floating"))
@@ -540,7 +522,7 @@ pub fn panel(
                 .max_size(viewport.size() * 0.95)
                 .frame(frame)
                 .show(ctx.ctx(), render);
-        }
+        },
         DockLayout::Maximized => {
             egui::Window::new("dock_maximized")
                 .title_bar(false)
@@ -555,7 +537,7 @@ pub fn panel(
                 ))
                 .frame(frame)
                 .show(ctx.ctx(), render);
-        }
+        },
     }
     action
 }

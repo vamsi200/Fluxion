@@ -1,4 +1,9 @@
-use crate::activity::ResourceKind;
+use crate::{
+    activity::{ResourceKind, ResourceRef},
+    cluster::search::{SearchData, Searchable},
+    impl_search_item,
+    ui::cmd_palette::SearchItem,
+};
 use k8s_openapi::{
     apimachinery::pkg::apis::meta::v1::{OwnerReference, Time},
     serde_json::{self, Value},
@@ -19,7 +24,27 @@ pub struct ExtraResource {
     pub details: Vec<(String, String)>,
 }
 
+impl Searchable for ExtraResource {
+    fn search_data(&self) -> SearchData {
+        let mut terms = vec![self.name.clone(), self.summary.clone()];
+        terms.extend(self.owners.iter().map(|owner| owner.name.clone()));
+        terms.extend(self.details.iter().map(|(_, value)| value.clone()));
+        SearchData {
+            resource: ResourceRef {
+                kind: self.kind.clone(),
+                namespace: self.namespace.clone(),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms,
+        }
+    }
+}
+
 impl ExtraResource {
+    impl_search_item!();
+
     fn from_value(kind: ResourceKind, value: Value) -> anyhow::Result<Self> {
         let m = &value["metadata"];
         let required = |key: &str| {
@@ -32,18 +57,13 @@ impl ExtraResource {
         let uid = required("uid")?;
         let name = required("name")?;
         let namespace = m["namespace"].as_str().map(str::to_owned);
-        anyhow::ensure!(
-            namespace.is_some() || kind.is_cluster_scoped(),
-            "Missing namespace"
-        );
+        anyhow::ensure!(namespace.is_some() || kind.is_cluster_scoped(), "Missing namespace");
         let mut details = Vec::new();
         let mut field = |label: &str, pointer: &str| {
             if let Some(v) = value.pointer(pointer).filter(|v| !v.is_null()) {
                 details.push((
                     label.to_owned(),
-                    v.as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| v.to_string()),
+                    v.as_str().map(str::to_owned).unwrap_or_else(|| v.to_string()),
                 ));
             }
         };
@@ -53,15 +73,13 @@ impl ExtraResource {
                 field("Replicas", "/status/replicas");
                 field("Ready", "/status/readyReplicas");
                 field("Desired", "/spec/replicas");
-            }
+            },
             Job => {
                 field("Active", "/status/active");
                 field("Succeeded", "/status/succeeded");
                 field("Failed", "/status/failed");
                 field("Completions", "/spec/completions");
-                let conditions = value
-                    .pointer("/status/conditions")
-                    .and_then(Value::as_array);
+                let conditions = value.pointer("/status/conditions").and_then(Value::as_array);
                 let state = ["Failed", "Complete", "Suspended"]
                     .into_iter()
                     .find(|kind| {
@@ -73,11 +91,7 @@ impl ExtraResource {
                         })
                     })
                     .unwrap_or_else(|| {
-                        if value
-                            .pointer("/status/active")
-                            .and_then(Value::as_i64)
-                            .unwrap_or(0)
-                            > 0
+                        if value.pointer("/status/active").and_then(Value::as_i64).unwrap_or(0) > 0
                         {
                             "Active"
                         } else {
@@ -85,13 +99,13 @@ impl ExtraResource {
                         }
                     });
                 details.insert(0, ("State".into(), state.into()));
-            }
+            },
             Service => {
                 field("Type", "/spec/type");
                 field("Cluster IP", "/spec/clusterIP");
                 field("Ports", "/spec/ports");
                 field("Selector", "/spec/selector");
-            }
+            },
             Ingress => {
                 field("Class", "/spec/ingressClassName");
                 field("Rules", "/spec/rules");
@@ -104,9 +118,8 @@ impl ExtraResource {
                         }
                         if let Some(paths) = rule.pointer("/http/paths").and_then(Value::as_array) {
                             for path in paths {
-                                if let Some(name) = path
-                                    .pointer("/backend/service/name")
-                                    .and_then(Value::as_str)
+                                if let Some(name) =
+                                    path.pointer("/backend/service/name").and_then(Value::as_str)
                                 {
                                     services.push(name);
                                 }
@@ -114,9 +127,8 @@ impl ExtraResource {
                         }
                     }
                 }
-                if let Some(name) = value
-                    .pointer("/spec/defaultBackend/service/name")
-                    .and_then(Value::as_str)
+                if let Some(name) =
+                    value.pointer("/spec/defaultBackend/service/name").and_then(Value::as_str)
                 {
                     services.push(name);
                 }
@@ -124,18 +136,18 @@ impl ExtraResource {
                 services.dedup();
                 details.push(("Hosts".into(), hosts.join(", ")));
                 details.push(("Backend services".into(), serde_json::to_string(&services)?));
-            }
+            },
             NetworkPolicy => {
                 field("Policy types", "/spec/policyTypes");
                 field("Pod selector", "/spec/podSelector");
-            }
+            },
             PersistentVolumeClaim => {
                 field("Phase", "/status/phase");
                 field("Storage class", "/spec/storageClassName");
                 field("Requested storage", "/spec/resources/requests/storage");
                 field("Capacity", "/status/capacity/storage");
                 field("Volume", "/spec/volumeName");
-            }
+            },
             ConfigMap => {
                 field("Type", "/type");
                 let count = ["data", "binaryData"]
@@ -143,18 +155,15 @@ impl ExtraResource {
                     .map(|k| value[*k].as_object().map_or(0, |m| m.len()))
                     .sum::<usize>();
                 details.push(("Key count".into(), count.to_string()));
-            }
+            },
             Secret => {
                 details.push(("Visibility".into(), "Metadata only".into()));
-            }
+            },
             ServiceAccount => {
-                field(
-                    "Automount service account token",
-                    "/automountServiceAccountToken",
-                );
+                field("Automount service account token", "/automountServiceAccountToken");
                 let count = value["imagePullSecrets"].as_array().map_or(0, Vec::len);
                 details.push(("Image pull secret references".into(), count.to_string()));
-            }
+            },
             PersistentVolume => {
                 field("Phase", "/status/phase");
                 field("Capacity", "/spec/capacity/storage");
@@ -164,25 +173,25 @@ impl ExtraResource {
                 field("Claim namespace", "/spec/claimRef/namespace");
                 field("Claim name", "/spec/claimRef/name");
                 field("Claim UID", "/spec/claimRef/uid");
-            }
+            },
             StorageClass => {
                 field("Provisioner", "/provisioner");
                 field("Reclaim policy", "/reclaimPolicy");
                 field("Binding mode", "/volumeBindingMode");
                 field("Allow expansion", "/allowVolumeExpansion");
-            }
+            },
             Role | ClusterRole => {
                 field("Rules", "/rules");
                 let count = value["rules"].as_array().map_or(0, Vec::len);
                 details.insert(0, ("Rule count".into(), count.to_string()));
-            }
+            },
             RoleBinding | ClusterRoleBinding => {
                 field("Role kind", "/roleRef/kind");
                 field("Role name", "/roleRef/name");
                 field("Subjects", "/subjects");
                 let count = value["subjects"].as_array().map_or(0, Vec::len);
                 details.push(("Subject count".into(), count.to_string()));
-            }
+            },
             _ => anyhow::bail!("Unsupported summary kind"),
         }
         let summary = details
@@ -229,10 +238,7 @@ convert!(k8s_openapi::api::apps::v1::ReplicaSet, ReplicaSet);
 convert!(k8s_openapi::api::batch::v1::Job, Job);
 convert!(k8s_openapi::api::core::v1::Service, Service);
 convert!(k8s_openapi::api::networking::v1::Ingress, Ingress);
-convert!(
-    k8s_openapi::api::networking::v1::NetworkPolicy,
-    NetworkPolicy
-);
+convert!(k8s_openapi::api::networking::v1::NetworkPolicy, NetworkPolicy);
 convert!(k8s_openapi::api::core::v1::ConfigMap, ConfigMap);
 
 impl TryFrom<kube::api::PartialObjectMeta<k8s_openapi::api::core::v1::Secret>> for ExtraResource {
@@ -249,20 +255,11 @@ impl TryFrom<kube::api::PartialObjectMeta<k8s_openapi::api::core::v1::Secret>> f
     }
 }
 
-convert!(
-    k8s_openapi::api::core::v1::PersistentVolumeClaim,
-    PersistentVolumeClaim
-);
+convert!(k8s_openapi::api::core::v1::PersistentVolumeClaim, PersistentVolumeClaim);
 convert!(k8s_openapi::api::core::v1::ServiceAccount, ServiceAccount);
-convert!(
-    k8s_openapi::api::core::v1::PersistentVolume,
-    PersistentVolume
-);
+convert!(k8s_openapi::api::core::v1::PersistentVolume, PersistentVolume);
 convert!(k8s_openapi::api::storage::v1::StorageClass, StorageClass);
 convert!(k8s_openapi::api::rbac::v1::Role, Role);
 convert!(k8s_openapi::api::rbac::v1::RoleBinding, RoleBinding);
 convert!(k8s_openapi::api::rbac::v1::ClusterRole, ClusterRole);
-convert!(
-    k8s_openapi::api::rbac::v1::ClusterRoleBinding,
-    ClusterRoleBinding
-);
+convert!(k8s_openapi::api::rbac::v1::ClusterRoleBinding, ClusterRoleBinding);

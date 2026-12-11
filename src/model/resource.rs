@@ -88,10 +88,7 @@ impl Searchable for Node {
         terms.extend(self.roles.as_ref().into_iter().cloned().flatten());
         terms.push(self.name.clone());
 
-        SearchData {
-            resource: resource_ref,
-            terms,
-        }
+        SearchData { resource: resource_ref, terms }
     }
 }
 
@@ -109,10 +106,7 @@ impl NodeCapacity {
 
         Self {
             cpu: Cpu {
-                cap: capacity
-                    .and_then(|c| c.get("cpu"))
-                    .map(|q| q.0.clone())
-                    .unwrap_or_default(),
+                cap: capacity.and_then(|c| c.get("cpu")).map(|q| q.0.clone()).unwrap_or_default(),
 
                 alloc: allocatable
                     .and_then(|a| a.get("cpu"))
@@ -133,10 +127,7 @@ impl NodeCapacity {
             },
 
             pods: Pods_ {
-                cap: capacity
-                    .and_then(|c| c.get("pods"))
-                    .map(|q| q.0.clone())
-                    .unwrap_or_default(),
+                cap: capacity.and_then(|c| c.get("pods")).map(|q| q.0.clone()).unwrap_or_default(),
 
                 alloc: allocatable
                     .and_then(|a| a.get("pods"))
@@ -167,11 +158,7 @@ pub struct Pods_ {
 
 impl Node {
     fn get_ready_status(conditions: &[NodeCondition]) -> NodeStatus {
-        match conditions
-            .iter()
-            .find(|c| c.type_ == "Ready")
-            .map(|c| c.status.as_str())
-        {
+        match conditions.iter().find(|c| c.type_ == "Ready").map(|c| c.status.as_str()) {
             Some("True") => NodeStatus::Ready,
             Some("False") => NodeStatus::NotReady,
             _ => NodeStatus::Unknown,
@@ -198,12 +185,7 @@ impl Node {
         });
 
         if let Some(filtered_addresses) = filtered {
-            Some(
-                filtered_addresses
-                    .iter()
-                    .map(|x| x.address.to_owned())
-                    .collect::<Vec<_>>(),
-            )
+            Some(filtered_addresses.iter().map(|x| x.address.to_owned()).collect::<Vec<_>>())
         } else {
             None
         }
@@ -268,21 +250,12 @@ impl TryFrom<k8s_openapi::api::core::v1::Node> for Node {
 
         Ok(Self {
             owner_references,
-            uid: value
-                .metadata
-                .uid
-                .ok_or(ConvertError::MissingField("[Node] metadata.uid"))?,
-            name: value
-                .metadata
-                .name
-                .ok_or(ConvertError::MissingField("[Node] metadata.name"))?,
+            uid: value.metadata.uid.ok_or(ConvertError::MissingField("[Node] metadata.uid"))?,
+            name: value.metadata.name.ok_or(ConvertError::MissingField("[Node] metadata.name"))?,
             status: node_status,
             roles: Self::get_roles(&labels_map),
             kubelet_version: value.status.as_ref().and_then(|status| {
-                status
-                    .node_info
-                    .as_ref()
-                    .and_then(|ni| Some(ni.kubelet_version.clone()))
+                status.node_info.as_ref().and_then(|ni| Some(ni.kubelet_version.clone()))
             }),
             creation_time: value.metadata.creation_timestamp,
             resource_version: value.metadata.resource_version,
@@ -365,10 +338,7 @@ impl Searchable for Namespace {
 
         terms.push(self.name.clone());
 
-        SearchData {
-            resource: resource_ref,
-            terms,
-        }
+        SearchData { resource: resource_ref, terms }
     }
 }
 
@@ -457,11 +427,13 @@ impl Searchable for Pod {
         let mut terms: Vec<String> = Vec::new();
 
         terms.push(self.name.clone());
+        terms.extend(self.node.iter().cloned());
+        terms.extend(self.status.iter().cloned());
+        terms.extend(self.service_account.iter().cloned());
+        terms.extend(self.containers.iter().flatten().filter_map(|c| c.image.clone()));
+        terms.extend(self.owner_references.iter().flatten().map(|o| o.name.clone()));
 
-        SearchData {
-            resource: resource_ref,
-            terms,
-        }
+        SearchData { resource: resource_ref, terms }
     }
 }
 
@@ -540,19 +512,14 @@ fn pod_security(spec: &k8s_openapi::api::core::v1::PodSpec) -> Vec<(String, Stri
     let mut push = |key: &str, value: Option<bool>| {
         details.push((
             key.to_owned(),
-            value
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "Not specified".into()),
+            value.map(|v| v.to_string()).unwrap_or_else(|| "Not specified".into()),
         ));
     };
 
     push("Host network", Some(spec.host_network.unwrap_or(false)));
     push("Host PID", Some(spec.host_pid.unwrap_or(false)));
     push("Host IPC", Some(spec.host_ipc.unwrap_or(false)));
-    push(
-        "Automount service account token",
-        spec.automount_service_account_token,
-    );
+    push("Automount service account token", spec.automount_service_account_token);
 
     let pod_context = spec.security_context.as_ref();
     let pod_non_root = pod_context.and_then(|c| c.run_as_non_root);
@@ -574,11 +541,7 @@ fn pod_security(spec: &k8s_openapi::api::core::v1::PodSpec) -> Vec<(String, Stri
         );
         push(
             &format!("{} / Read-only root filesystem", container.name),
-            Some(
-                context
-                    .and_then(|c| c.read_only_root_filesystem)
-                    .unwrap_or(false),
-            ),
+            Some(context.and_then(|c| c.read_only_root_filesystem).unwrap_or(false)),
         );
         push(
             &format!("{} / Run as non-root", container.name),
@@ -607,23 +570,16 @@ fn pod_security(spec: &k8s_openapi::api::core::v1::PodSpec) -> Vec<(String, Stri
             .or_else(|| pod_context.and_then(|c| c.seccomp_profile.as_ref()));
         details.push((
             format!("{} / Seccomp profile", container.name),
-            profile
-                .map(|p| p.type_.clone())
-                .unwrap_or_else(|| "Not specified".into()),
+            profile.map(|p| p.type_.clone()).unwrap_or_else(|| "Not specified".into()),
         ));
 
         if let Some(capabilities) = context.and_then(|c| c.capabilities.as_ref()) {
             if let Some(add) = &capabilities.add {
-                details.push((
-                    format!("{} / Added capabilities", container.name),
-                    add.join(", "),
-                ));
+                details.push((format!("{} / Added capabilities", container.name), add.join(", ")));
             }
             if let Some(drop) = &capabilities.drop {
-                details.push((
-                    format!("{} / Dropped capabilities", container.name),
-                    drop.join(", "),
-                ));
+                details
+                    .push((format!("{} / Dropped capabilities", container.name), drop.join(", ")));
             }
         }
     }
@@ -647,11 +603,10 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
         let owner_ref = value.metadata.owner_references;
         let containers = get_containers!(value);
         let security = value.spec.as_ref().map(pod_security);
-        let service_account = value.spec.as_ref().map(|spec| {
-            spec.service_account_name
-                .clone()
-                .unwrap_or_else(|| "default".into())
-        });
+        let service_account = value
+            .spec
+            .as_ref()
+            .map(|spec| spec.service_account_name.clone().unwrap_or_else(|| "default".into()));
 
         Ok(Self {
             security,
@@ -659,18 +614,12 @@ impl TryFrom<k8s_openapi::api::core::v1::Pod> for Pod {
             containers,
             conditions,
             labels,
-            uid: value
-                .metadata
-                .uid
-                .ok_or(ConvertError::MissingField("[Pod] metadata.uid"))?,
+            uid: value.metadata.uid.ok_or(ConvertError::MissingField("[Pod] metadata.uid"))?,
             namespace: value
                 .metadata
                 .namespace
                 .ok_or(ConvertError::MissingField("[Pod] metadata.namespace"))?,
-            name: value
-                .metadata
-                .name
-                .ok_or(ConvertError::MissingField("[Pod] metadata.name"))?,
+            name: value.metadata.name.ok_or(ConvertError::MissingField("[Pod] metadata.name"))?,
             owner_references: owner_ref,
             status: value.status.as_ref().and_then(|s| s.phase.clone()),
             node: value.spec.as_ref().and_then(|spec| spec.node_name.clone()),
@@ -753,11 +702,10 @@ impl Searchable for Deployment {
         let mut terms: Vec<String> = Vec::new();
 
         terms.push(self.name.clone());
+        terms.extend(self.images.iter().cloned());
+        terms.extend(self.owner_references.iter().flatten().map(|o| o.name.clone()));
 
-        SearchData {
-            resource: resource_ref,
-            terms,
-        }
+        SearchData { resource: resource_ref, terms }
     }
 }
 
@@ -787,11 +735,7 @@ impl Deployment {
             .as_ref()
             .and_then(|x| x.selector.match_labels.as_ref())
             .map(|labels| {
-                labels
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join(",")
+                labels.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",")
             })
             .unwrap_or_else(|| "<none>".into())
     }
@@ -821,11 +765,7 @@ impl Deployment {
     }
 
     fn replica_status(deployment: &k8s_openapi::api::apps::v1::Deployment) -> ReplicaStatus {
-        let desired = deployment
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.replicas)
-            .unwrap_or(1);
+        let desired = deployment.spec.as_ref().and_then(|spec| spec.replicas).unwrap_or(1);
 
         let status = deployment.status.as_ref();
 
@@ -833,17 +773,11 @@ impl Deployment {
 
         let ready = status.and_then(|status| status.ready_replicas).unwrap_or(0);
 
-        let updated = status
-            .and_then(|status| status.updated_replicas)
-            .unwrap_or(0);
+        let updated = status.and_then(|status| status.updated_replicas).unwrap_or(0);
 
-        let available = status
-            .and_then(|status| status.available_replicas)
-            .unwrap_or(0);
+        let available = status.and_then(|status| status.available_replicas).unwrap_or(0);
 
-        let unavailable = status
-            .and_then(|status| status.unavailable_replicas)
-            .unwrap_or(0);
+        let unavailable = status.and_then(|status| status.unavailable_replicas).unwrap_or(0);
 
         ReplicaStatus {
             desired,
@@ -894,11 +828,7 @@ impl Deployment {
             return DeploymentHealth::Unknown;
         };
 
-        let desired = deployment
-            .spec
-            .as_ref()
-            .and_then(|spec| spec.replicas)
-            .unwrap_or(1);
+        let desired = deployment.spec.as_ref().and_then(|spec| spec.replicas).unwrap_or(1);
 
         let ready = status.ready_replicas.unwrap_or(0);
 
@@ -945,9 +875,10 @@ impl TryFrom<k8s_openapi::api::apps::v1::Deployment> for Deployment {
                 .metadata
                 .name
                 .ok_or(ConvertError::MissingField("[Deployment] metadata.name"))?,
-            namespace: value.metadata.namespace.ok_or(ConvertError::MissingField(
-                "[Deployment] metadata.namespace",
-            ))?,
+            namespace: value
+                .metadata
+                .namespace
+                .ok_or(ConvertError::MissingField("[Deployment] metadata.namespace"))?,
             creation_time: value.metadata.creation_timestamp,
             rollout,
             replica_status,
@@ -1009,6 +940,7 @@ impl Searchable for StatefulSet {
 }
 
 impl StatefulSet {
+    impl_search_item!();
     get_image_generic!(get_image, k8s_openapi::api::apps::v1::StatefulSet);
     object_condition!(k8s_openapi::api::apps::v1::StatefulSet);
     impl_age!();
@@ -1019,11 +951,7 @@ impl TryFrom<k8s_openapi::api::apps::v1::StatefulSet> for StatefulSet {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::apps::v1::StatefulSet) -> Result<Self, Self::Error> {
         let replica_status = value.status.as_ref().map(|status| StatefulReplicaStatus {
-            desired: value
-                .spec
-                .as_ref()
-                .and_then(|spec| spec.replicas)
-                .unwrap_or(1),
+            desired: value.spec.as_ref().and_then(|spec| spec.replicas).unwrap_or(1),
             current: status.replicas,
             ready: status.ready_replicas.unwrap_or_default(),
             updated: status.updated_replicas.unwrap_or_default(),
@@ -1033,9 +961,11 @@ impl TryFrom<k8s_openapi::api::apps::v1::StatefulSet> for StatefulSet {
             replica_status,
             owner_references: value.metadata.owner_references.clone(),
             labels: Self::convert_labels(&value.labels()),
-            namespace: Some(value.namespace().ok_or(ConvertError::MissingField(
-                "[StatefulSet] metadata.namespace",
-            ))?),
+            namespace: Some(
+                value
+                    .namespace()
+                    .ok_or(ConvertError::MissingField("[StatefulSet] metadata.namespace"))?,
+            ),
             resource_version: value.resource_version(),
             image: Self::get_image(&value),
             uid: value
@@ -1105,6 +1035,7 @@ impl Searchable for DaemonSet {
 }
 
 impl DaemonSet {
+    impl_search_item!();
     get_image_generic!(get_image, k8s_openapi::api::apps::v1::DaemonSet);
 
     fn get_status(status: &k8s_openapi::api::apps::v1::DaemonSetStatus) -> DaemonStatus {
@@ -1201,6 +1132,7 @@ impl Searchable for CronJob {
 }
 
 impl CronJob {
+    impl_search_item!();
     convert_labels!();
     impl_age!();
 }
@@ -1225,20 +1157,14 @@ impl TryFrom<k8s_openapi::api::batch::v1::CronJob> for CronJob {
                     .namespace()
                     .ok_or(ConvertError::MissingField("[CronJob] metadata.namespace"))?,
             ),
-            uid: value
-                .metadata
-                .uid
-                .ok_or(ConvertError::MissingField("[CronJob] metadata.uid"))?,
+            uid: value.metadata.uid.ok_or(ConvertError::MissingField("[CronJob] metadata.uid"))?,
             name: value
                 .metadata
                 .name
                 .ok_or(ConvertError::MissingField("[CronJob] metadata.name"))?,
             schedule: value.spec.schedule,
             suspend: value.spec.suspend.unwrap_or(false),
-            active: status
-                .and_then(|s| s.active.as_ref())
-                .map(|a| a.len() as u32)
-                .unwrap_or(0),
+            active: status.and_then(|s| s.active.as_ref()).map(|a| a.len() as u32).unwrap_or(0),
             creation_time: value.metadata.creation_timestamp,
             last_schedule,
         })
@@ -1253,9 +1179,32 @@ pub struct NetworkService {
     pub cluster_ip: String,
     pub ports: String,
     pub creation_time: Option<Time>,
+    pub namespace: String,
+    pub resource_version: Option<String>,
+}
+
+impl Searchable for NetworkService {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::Service,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![
+                self.name.clone(),
+                self._type.clone(),
+                self.cluster_ip.clone(),
+                self.ports.clone(),
+            ],
+        }
+    }
 }
 
 impl NetworkService {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1278,6 +1227,11 @@ impl TryFrom<k8s_openapi::api::core::v1::Service> for NetworkService {
             .unwrap_or_default();
 
         Ok(Self {
+            namespace: value
+                .metadata
+                .namespace
+                .ok_or(ConvertError::MissingField("[NetworkService] metadata.namespace"))?,
+            resource_version: value.metadata.resource_version,
             uid: value
                 .metadata
                 .uid
@@ -1286,9 +1240,7 @@ impl TryFrom<k8s_openapi::api::core::v1::Service> for NetworkService {
                 .metadata
                 .name
                 .ok_or(ConvertError::MissingField("[Service] metadata.name"))?,
-            _type: spec
-                .and_then(|s| s.type_.clone())
-                .unwrap_or_else(|| "ClusterIP".into()),
+            _type: spec.and_then(|s| s.type_.clone()).unwrap_or_else(|| "ClusterIP".into()),
             cluster_ip: spec.and_then(|s| s.cluster_ip.clone()).unwrap_or_default(),
             ports,
             creation_time: value.metadata.creation_timestamp,
@@ -1304,9 +1256,32 @@ pub struct Ingress {
     pub host: String,
     pub service: String,
     pub creation_time: Option<Time>,
+    pub namespace: String,
+    pub resource_version: Option<String>,
+}
+
+impl Searchable for Ingress {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::Ingress,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![
+                self.name.clone(),
+                self.class.clone(),
+                self.host.clone(),
+                self.service.clone(),
+            ],
+        }
+    }
 }
 
 impl Ingress {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1334,9 +1309,7 @@ impl TryFrom<k8s_openapi::api::networking::v1::Ingress> for Ingress {
                             .port
                             .as_ref()
                             .and_then(|p| {
-                                p.number
-                                    .map(|number| number.to_string())
-                                    .or_else(|| p.name.clone())
+                                p.number.map(|number| number.to_string()).or_else(|| p.name.clone())
                             })
                             .unwrap_or_else(|| "-".into());
                         format!("{}:{}", s.name, port)
@@ -1347,10 +1320,12 @@ impl TryFrom<k8s_openapi::api::networking::v1::Ingress> for Ingress {
             .unwrap_or_else(|| ("*".into(), "<none>".into()));
 
         Ok(Self {
-            uid: value
+            namespace: value
                 .metadata
-                .uid
-                .ok_or(ConvertError::MissingField("[Ingress] metadata.uid"))?,
+                .namespace
+                .ok_or(ConvertError::MissingField("[Ingress] metadata.namespace"))?,
+            resource_version: value.metadata.resource_version,
+            uid: value.metadata.uid.ok_or(ConvertError::MissingField("[Ingress] metadata.uid"))?,
             name: value
                 .metadata
                 .name
@@ -1370,9 +1345,27 @@ pub struct NetworkPolicy {
     pub pod_selector: String,
     pub policy_type: String,
     pub creation_time: Option<Time>,
+    pub namespace: String,
+    pub resource_version: Option<String>,
+}
+
+impl Searchable for NetworkPolicy {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::NetworkPolicy,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![self.name.clone(), self.pod_selector.clone(), self.policy_type.clone()],
+        }
+    }
 }
 
 impl NetworkPolicy {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1387,11 +1380,7 @@ impl TryFrom<k8s_openapi::api::networking::v1::NetworkPolicy> for NetworkPolicy 
             .and_then(|s| s.pod_selector.as_ref())
             .and_then(|ls| ls.match_labels.as_ref())
             .map(|labels| {
-                labels
-                    .iter()
-                    .map(|(k, v)| format!("{k}={v}"))
-                    .collect::<Vec<_>>()
-                    .join(",")
+                labels.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(",")
             })
             .unwrap_or_else(|| "<none>".into());
 
@@ -1401,6 +1390,11 @@ impl TryFrom<k8s_openapi::api::networking::v1::NetworkPolicy> for NetworkPolicy 
             .unwrap_or_else(|| "<none>".into());
 
         Ok(Self {
+            namespace: value
+                .metadata
+                .namespace
+                .ok_or(ConvertError::MissingField("[NetworkPolicy] metadata.namespace"))?,
+            resource_version: value.metadata.resource_version,
             uid: value
                 .metadata
                 .uid
@@ -1423,30 +1417,26 @@ pub struct ConfigMap {
     pub keys: String,
     pub creation_time: Option<Time>,
     pub resource_version: Option<String>,
+    pub namespace: String,
 }
 
 impl Searchable for ConfigMap {
     fn search_data(&self) -> SearchData {
-        let resource_ref = ResourceRef {
-            kind: ResourceKind::ConfigMap,
-            namespace: None,
-            name: self.name.clone(),
-            resource_version: self.resource_version.clone(),
-            uid: self.uid.clone(),
-        };
-
-        let mut terms: Vec<String> = Vec::new();
-
-        terms.push(self.name.clone());
-
         SearchData {
-            resource: resource_ref,
-            terms,
+            resource: ResourceRef {
+                kind: ResourceKind::ConfigMap,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![self.name.clone(), self.keys.clone()],
         }
     }
 }
 
 impl ConfigMap {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1460,6 +1450,10 @@ impl TryFrom<k8s_openapi::api::core::v1::ConfigMap> for ConfigMap {
             .unwrap_or_default();
 
         Ok(Self {
+            namespace: value
+                .metadata
+                .namespace
+                .ok_or(ConvertError::MissingField("[ConfigMap] metadata.namespace"))?,
             uid: value
                 .metadata
                 .uid
@@ -1483,30 +1477,26 @@ pub struct Secret {
     pub keys: u32,
     pub creation_time: Option<Time>,
     pub resource_version: Option<String>,
+    pub namespace: String,
 }
 
 impl Searchable for Secret {
     fn search_data(&self) -> SearchData {
-        let resource_ref = ResourceRef {
-            kind: ResourceKind::Secret,
-            namespace: None,
-            name: self.name.clone(),
-            resource_version: self.resource_version.clone(),
-            uid: self.uid.clone(),
-        };
-
-        let mut terms: Vec<String> = Vec::new();
-
-        terms.push(self.name.clone());
-
         SearchData {
-            resource: resource_ref,
-            terms,
+            resource: ResourceRef {
+                kind: ResourceKind::Secret,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![self.name.clone(), self._type.clone()],
         }
     }
 }
 
 impl Secret {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1514,17 +1504,14 @@ impl TryFrom<k8s_openapi::api::core::v1::Secret> for Secret {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::Secret) -> Result<Self, Self::Error> {
         let keys = value.data.as_ref().map(|d| d.len() as u32).unwrap_or(0)
-            + value
-                .string_data
-                .as_ref()
-                .map(|d| d.len() as u32)
-                .unwrap_or(0);
+            + value.string_data.as_ref().map(|d| d.len() as u32).unwrap_or(0);
 
         Ok(Self {
-            uid: value
+            namespace: value
                 .metadata
-                .uid
-                .ok_or(ConvertError::MissingField("[Secret] metadata.uid"))?,
+                .namespace
+                .ok_or(ConvertError::MissingField("[Secret] metadata.namespace"))?,
+            uid: value.metadata.uid.ok_or(ConvertError::MissingField("[Secret] metadata.uid"))?,
             name: value
                 .metadata
                 .name
@@ -1543,30 +1530,26 @@ pub struct ServiceAccount {
     pub name: String,
     pub creation_time: Option<Time>,
     pub resource_version: Option<String>,
+    pub namespace: String,
 }
 
 impl Searchable for ServiceAccount {
     fn search_data(&self) -> SearchData {
-        let resource_ref = ResourceRef {
-            kind: ResourceKind::ServiceAccount,
-            namespace: None,
-            name: self.name.clone(),
-            resource_version: self.resource_version.clone(),
-            uid: self.uid.clone(),
-        };
-
-        let mut terms: Vec<String> = Vec::new();
-
-        terms.push(self.name.clone());
-
         SearchData {
-            resource: resource_ref,
-            terms,
+            resource: ResourceRef {
+                kind: ResourceKind::ServiceAccount,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![self.name.clone()],
         }
     }
 }
 
 impl ServiceAccount {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1574,6 +1557,10 @@ impl TryFrom<k8s_openapi::api::core::v1::ServiceAccount> for ServiceAccount {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::core::v1::ServiceAccount) -> Result<Self, Self::Error> {
         Ok(Self {
+            namespace: value
+                .metadata
+                .namespace
+                .ok_or(ConvertError::MissingField("[ServiceAccount] metadata.namespace"))?,
             uid: value
                 .metadata
                 .uid
@@ -1597,9 +1584,32 @@ pub struct PersistentVolume {
     pub storage_class: String,
     pub claim: String,
     pub creation_time: Option<Time>,
+    pub resource_version: Option<String>,
+}
+
+impl Searchable for PersistentVolume {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::PersistentVolume,
+                namespace: None,
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![
+                self.name.clone(),
+                format!("{:?}", self.status),
+                self.storage_class.clone(),
+                self.capacity.clone(),
+                self.claim.clone(),
+            ],
+        }
+    }
 }
 
 impl PersistentVolume {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1618,9 +1628,7 @@ impl TryFrom<k8s_openapi::api::core::v1::PersistentVolume> for PersistentVolume 
             .map(|q| q.0.clone())
             .unwrap_or_else(|| "<none>".into());
 
-        let storage_class = spec
-            .and_then(|s| s.storage_class_name.clone())
-            .unwrap_or_default();
+        let storage_class = spec.and_then(|s| s.storage_class_name.clone()).unwrap_or_default();
 
         let claim = spec
             .and_then(|s| s.claim_ref.as_ref())
@@ -1634,13 +1642,12 @@ impl TryFrom<k8s_openapi::api::core::v1::PersistentVolume> for PersistentVolume 
             .unwrap_or_default();
 
         Ok(Self {
-            uid: value.metadata.uid.ok_or(ConvertError::MissingField(
-                "[PersistentVolume] metadata.uid",
-            ))?,
-            name: value
+            resource_version: value.metadata.resource_version,
+            uid: value
                 .metadata
-                .name
-                .ok_or(ConvertError::MissingField("[PV] metadata.name"))?,
+                .uid
+                .ok_or(ConvertError::MissingField("[PersistentVolume] metadata.uid"))?,
+            name: value.metadata.name.ok_or(ConvertError::MissingField("[PV] metadata.name"))?,
             status,
             capacity,
             storage_class,
@@ -1684,9 +1691,33 @@ pub struct PersistentVolumeClaim {
     pub storage_class: String,
     pub volume: String,
     pub creation_time: Option<Time>,
+    pub namespace: String,
+    pub resource_version: Option<String>,
+}
+
+impl Searchable for PersistentVolumeClaim {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::PersistentVolumeClaim,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![
+                self.name.clone(),
+                format!("{:?}", self.status),
+                self.storage_class.clone(),
+                self.capacity.clone(),
+                self.volume.clone(),
+            ],
+        }
+    }
 }
 
 impl PersistentVolumeClaim {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1709,20 +1740,21 @@ impl TryFrom<k8s_openapi::api::core::v1::PersistentVolumeClaim> for PersistentVo
             .map(|q| q.0.clone())
             .unwrap_or_else(|| "<none>".into());
 
-        let storage_class = spec
-            .and_then(|s| s.storage_class_name.clone())
-            .unwrap_or_default();
+        let storage_class = spec.and_then(|s| s.storage_class_name.clone()).unwrap_or_default();
 
         let volume = spec.and_then(|s| s.volume_name.clone()).unwrap_or_default();
 
         Ok(Self {
-            uid: value.metadata.uid.ok_or(ConvertError::MissingField(
-                "[PersistentVolumeClaim] metadata.uid",
-            ))?,
-            name: value
+            namespace: value
                 .metadata
-                .name
-                .ok_or(ConvertError::MissingField("[PVC] metadata.name"))?,
+                .namespace
+                .ok_or(ConvertError::MissingField("[PersistentVolumeClaim] metadata.namespace"))?,
+            resource_version: value.metadata.resource_version,
+            uid: value
+                .metadata
+                .uid
+                .ok_or(ConvertError::MissingField("[PersistentVolumeClaim] metadata.uid"))?,
+            name: value.metadata.name.ok_or(ConvertError::MissingField("[PVC] metadata.name"))?,
             status,
             capacity,
             storage_class,
@@ -1740,9 +1772,31 @@ pub struct StorageClass {
     pub reclaim: String,
     pub binding: String,
     pub creation_time: Option<Time>,
+    pub resource_version: Option<String>,
+}
+
+impl Searchable for StorageClass {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::StorageClass,
+                namespace: None,
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![
+                self.name.clone(),
+                self.provisioner.clone(),
+                self.reclaim.clone(),
+                self.binding.clone(),
+            ],
+        }
+    }
 }
 
 impl StorageClass {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1750,6 +1804,7 @@ impl TryFrom<k8s_openapi::api::storage::v1::StorageClass> for StorageClass {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::storage::v1::StorageClass) -> Result<Self, Self::Error> {
         Ok(Self {
+            resource_version: value.metadata.resource_version,
             uid: value
                 .metadata
                 .uid
@@ -1760,9 +1815,7 @@ impl TryFrom<k8s_openapi::api::storage::v1::StorageClass> for StorageClass {
                 .ok_or(ConvertError::MissingField("[StorageClass] metadata.name"))?,
             provisioner: value.provisioner,
             reclaim: value.reclaim_policy.unwrap_or_else(|| "Delete".into()),
-            binding: value
-                .volume_binding_mode
-                .unwrap_or_else(|| "Immediate".into()),
+            binding: value.volume_binding_mode.unwrap_or_else(|| "Immediate".into()),
             creation_time: value.metadata.creation_timestamp,
         })
     }
@@ -1774,9 +1827,27 @@ pub struct Role {
     pub name: String,
     pub rules: u32,
     pub creation_time: Option<Time>,
+    pub namespace: String,
+    pub resource_version: Option<String>,
+}
+
+impl Searchable for Role {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::Role,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![self.name.clone()],
+        }
+    }
 }
 
 impl Role {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1784,14 +1855,13 @@ impl TryFrom<k8s_openapi::api::rbac::v1::Role> for Role {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::rbac::v1::Role) -> Result<Self, Self::Error> {
         Ok(Self {
-            uid: value
+            namespace: value
                 .metadata
-                .uid
-                .ok_or(ConvertError::MissingField("[Role] metadata.uid"))?,
-            name: value
-                .metadata
-                .name
-                .ok_or(ConvertError::MissingField("[Role] metadata.name"))?,
+                .namespace
+                .ok_or(ConvertError::MissingField("[Role] metadata.namespace"))?,
+            resource_version: value.metadata.resource_version,
+            uid: value.metadata.uid.ok_or(ConvertError::MissingField("[Role] metadata.uid"))?,
+            name: value.metadata.name.ok_or(ConvertError::MissingField("[Role] metadata.name"))?,
             rules: value.rules.as_ref().map_or(0, |rules| rules.len() as u32),
             creation_time: value.metadata.creation_timestamp,
         })
@@ -1805,9 +1875,27 @@ pub struct RoleBinding {
     pub role: String,
     pub subjects: String,
     pub creation_time: Option<Time>,
+    pub namespace: String,
+    pub resource_version: Option<String>,
+}
+
+impl Searchable for RoleBinding {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::RoleBinding,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![self.name.clone(), self.role.clone(), self.subjects.clone()],
+        }
+    }
 }
 
 impl RoleBinding {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1831,6 +1919,11 @@ impl TryFrom<k8s_openapi::api::rbac::v1::RoleBinding> for RoleBinding {
             .unwrap_or_default();
 
         Ok(Self {
+            namespace: value
+                .metadata
+                .namespace
+                .ok_or(ConvertError::MissingField("[RoleBinding] metadata.namespace"))?,
+            resource_version: value.metadata.resource_version,
             uid: value
                 .metadata
                 .uid
@@ -1852,9 +1945,26 @@ pub struct ClusterRole {
     pub name: String,
     pub rules: u32,
     pub creation_time: Option<Time>,
+    pub resource_version: Option<String>,
+}
+
+impl Searchable for ClusterRole {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::ClusterRole,
+                namespace: None,
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![self.name.clone()],
+        }
+    }
 }
 
 impl ClusterRole {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1862,6 +1972,7 @@ impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRole> for ClusterRole {
     type Error = ConvertError;
     fn try_from(value: k8s_openapi::api::rbac::v1::ClusterRole) -> Result<Self, Self::Error> {
         Ok(Self {
+            resource_version: value.metadata.resource_version,
             uid: value
                 .metadata
                 .uid
@@ -1883,9 +1994,26 @@ pub struct ClusterRoleBinding {
     pub role: String,
     pub subjects: String,
     pub creation_time: Option<Time>,
+    pub resource_version: Option<String>,
+}
+
+impl Searchable for ClusterRoleBinding {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::ClusterRoleBinding,
+                namespace: None,
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![self.name.clone(), self.role.clone(), self.subjects.clone()],
+        }
+    }
 }
 
 impl ClusterRoleBinding {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1911,12 +2039,15 @@ impl TryFrom<k8s_openapi::api::rbac::v1::ClusterRoleBinding> for ClusterRoleBind
             .unwrap_or_default();
 
         Ok(Self {
-            uid: value.metadata.uid.ok_or(ConvertError::MissingField(
-                "[ClusterRoleBinding] metadata.uid",
-            ))?,
-            name: value.metadata.name.ok_or(ConvertError::MissingField(
-                "[ClusterRoleBinding] metadata.name",
-            ))?,
+            resource_version: value.metadata.resource_version,
+            uid: value
+                .metadata
+                .uid
+                .ok_or(ConvertError::MissingField("[ClusterRoleBinding] metadata.uid"))?,
+            name: value
+                .metadata
+                .name
+                .ok_or(ConvertError::MissingField("[ClusterRoleBinding] metadata.name"))?,
             role,
             subjects,
             creation_time: value.metadata.creation_timestamp,
@@ -1934,7 +2065,23 @@ pub struct ReplicaSet {
     pub resource_version: Option<String>,
 }
 
+impl Searchable for ReplicaSet {
+    fn search_data(&self) -> SearchData {
+        SearchData {
+            resource: ResourceRef {
+                kind: ResourceKind::ReplicaSet,
+                namespace: Some(self.namespace.clone()),
+                name: self.name.clone(),
+                uid: self.uid.clone(),
+                resource_version: self.resource_version.clone(),
+            },
+            terms: vec![self.name.clone()],
+        }
+    }
+}
+
 impl ReplicaSet {
+    impl_search_item!();
     impl_age!();
 }
 
@@ -1971,24 +2118,19 @@ impl TryFrom<k8s_openapi::api::apps::v1::ReplicaSet> for ReplicaSet {
     type Error = ConvertError;
 
     fn try_from(value: k8s_openapi::api::apps::v1::ReplicaSet) -> Result<Self, Self::Error> {
-        let status = value
-            .status
-            .as_ref()
-            .map(Self::get_status)
-            .unwrap_or(ReplicateSetsStatus {
-                desired: 0,
-                available: 0,
-                ready: 0,
-            });
+        let status = value.status.as_ref().map(Self::get_status).unwrap_or(ReplicateSetsStatus {
+            desired: 0,
+            available: 0,
+            ready: 0,
+        });
 
         Ok(Self {
             resource_version: value.resource_version(),
-            uid: value
-                .uid()
-                .ok_or(ConvertError::MissingField("[ReplicaSet] metadata.uid"))?,
-            namespace: value.metadata.namespace.ok_or(ConvertError::MissingField(
-                "[ReplicaSet] metadata.namespace",
-            ))?,
+            uid: value.uid().ok_or(ConvertError::MissingField("[ReplicaSet] metadata.uid"))?,
+            namespace: value
+                .metadata
+                .namespace
+                .ok_or(ConvertError::MissingField("[ReplicaSet] metadata.namespace"))?,
             name: value
                 .metadata
                 .name

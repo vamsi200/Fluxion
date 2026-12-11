@@ -81,10 +81,7 @@ pub struct Config {
 
 impl Config {
     fn new() -> Arc<Self> {
-        Arc::new(Self {
-            bg: Color32::BLACK,
-            fg: Color32::GREEN,
-        })
+        Arc::new(Self { bg: Color32::BLACK, fg: Color32::GREEN })
     }
 }
 
@@ -118,10 +115,7 @@ impl Write for TerminalWriter {
 
 impl Term {
     fn next_id() -> egui::Id {
-        egui::Id::new((
-            "fluxion-terminal",
-            NEXT_TERMINAL_ID.fetch_add(1, Ordering::Relaxed),
-        ))
+        egui::Id::new(("fluxion-terminal", NEXT_TERMINAL_ID.fetch_add(1, Ordering::Relaxed)))
     }
 
     pub fn local(command: &str) -> anyhow::Result<Self> {
@@ -134,19 +128,10 @@ impl Term {
         let writer = pair.master.take_writer()?;
         let child = pair.slave.spawn_command(command)?;
 
-        let session = LocalSession {
-            pair,
-            child,
-            exited: false,
-        };
+        let session = LocalSession { pair, child, exited: false };
 
-        let terminal = Terminal::new(
-            TerminalSize::default(),
-            Config::new(),
-            "Fluxion",
-            "1.0",
-            writer,
-        );
+        let terminal =
+            Terminal::new(TerminalSize::default(), Config::new(), "Fluxion", "1.0", writer);
 
         let (sender, receiver) = mpsc::channel::<Vec<Action>>(1024);
 
@@ -163,7 +148,7 @@ impl Term {
                         Ok(len) => len,
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => {
                             continue;
-                        }
+                        },
                         Err(_) => break,
                     };
 
@@ -206,12 +191,12 @@ impl Term {
     pub fn from_pod_process(mut process: AttachedProcess) -> anyhow::Result<Self> {
         let Some(mut stdout) = process.stdout() else {
             process.abort();
-            return anyhow::bail!("pod shell stdout unavailable");
+            anyhow::bail!("pod shell stdout unavailable");
         };
 
         let Some(mut stdin) = process.stdin() else {
             process.abort();
-            return anyhow::bail!("pod shell stdin unavailable");
+            anyhow::bail!("pod shell stdin unavailable");
         };
 
         let (tx, mut rx) = mpsc::unbounded_channel::<Vec<u8>>();
@@ -227,10 +212,7 @@ impl Term {
 
         let input_task = tokio::spawn(async move {
             while let Some(bytes) = rx.recv().await {
-                stdin
-                    .write_all(&bytes)
-                    .await
-                    .context("writing to pod shell")?;
+                stdin.write_all(&bytes).await.context("writing to pod shell")?;
 
                 stdin.flush().await.context("flushing pod shell input")?;
             }
@@ -243,10 +225,7 @@ impl Term {
             let mut buf = [0; 4096];
 
             loop {
-                let len = stdout
-                    .read(&mut buf)
-                    .await
-                    .context("reading pod shell output")?;
+                let len = stdout.read(&mut buf).await.context("reading pod shell output")?;
 
                 if len == 0 {
                     break;
@@ -295,17 +274,17 @@ impl Term {
                     Ok(Some(_)) => {
                         session.exited = true;
                         true
-                    }
+                    },
                     Ok(None) => false,
                     Err(error) => {
                         log::error!("failed to check terminal process: {error}");
                         false
-                    }
+                    },
                 }
-            }
+            },
             Session::Pod(session) => {
                 session.exited || (session.output_task.is_finished() && self.reader.is_empty())
-            }
+            },
         }
     }
 
@@ -319,12 +298,12 @@ impl Term {
                         log::error!("failed to stop local terminal: {error}");
                     }
                 }
-            }
+            },
             Session::Pod(session) => {
                 session.input_task.abort();
                 session.output_task.abort();
                 session.process.abort();
-            }
+            },
         }
     }
 }

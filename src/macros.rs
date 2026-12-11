@@ -29,10 +29,7 @@ macro_rules! fetch_batch {
             .map(TryInto::try_into)
             .collect::<Result<Vec<$out>, _>>()?;
 
-        Ok::<_, anyhow::Error>(ObjectBatch {
-            objects,
-            continue_token,
-        })
+        Ok::<_, anyhow::Error>(ObjectBatch { objects, continue_token })
     }};
 }
 
@@ -68,10 +65,7 @@ macro_rules! fetch_all_namespaced {
             .map(TryInto::try_into)
             .collect::<Result<Vec<$out>, _>>()?;
 
-        Ok::<_, anyhow::Error>(ObjectBatch {
-            objects,
-            continue_token,
-        })
+        Ok::<_, anyhow::Error>(ObjectBatch { objects, continue_token })
     }};
 }
 
@@ -125,22 +119,12 @@ macro_rules! impl_has_spec {
 
 #[macro_export]
 macro_rules! cluster_owner {
-    ($client:expr, $ns:expr, $type:ty) => {{
-        fetch_cluster_obj::<$type>($client, $ns)
-            .await?
-            .metadata
-            .owner_references
-    }};
+    ($client:expr, $ns:expr, $type:ty) => {{ fetch_cluster_obj::<$type>($client, $ns).await?.metadata.owner_references }};
 }
 
 #[macro_export]
 macro_rules! namespaced_owner {
-    ($client:expr, $ns:expr, $name:expr, $type:ty) => {{
-        fetch_ns_obj::<$type>($client, $ns, $name)
-            .await?
-            .metadata
-            .owner_references
-    }};
+    ($client:expr, $ns:expr, $name:expr, $type:ty) => {{ fetch_ns_obj::<$type>($client, $ns, $name).await?.metadata.owner_references }};
 }
 
 #[macro_export]
@@ -201,10 +185,7 @@ macro_rules! get_image_generic {
 #[macro_export]
 macro_rules! get_containers {
     ($value:expr) => {
-        $value
-            .spec
-            .as_ref()
-            .and_then(|s| Some(s.containers.clone()))
+        $value.spec.as_ref().and_then(|s| Some(s.containers.clone()))
     };
 }
 
@@ -269,20 +250,15 @@ macro_rules! impl_watch_template {
 macro_rules! object_condition {
     ($object:ty) => {
         pub fn get_object_condition(object: &$object) -> Option<Vec<Condition>> {
-            object
-                .status
-                .as_ref()?
-                .conditions
-                .as_ref()
-                .map(|conditions| {
-                    conditions
-                        .iter()
-                        .map(|x| Condition {
-                            type_: x.type_.clone(),
-                            status: x.status.clone(),
-                        })
-                        .collect()
-                })
+            object.status.as_ref()?.conditions.as_ref().map(|conditions| {
+                conditions
+                    .iter()
+                    .map(|x| Condition {
+                        type_: x.type_.clone(),
+                        status: x.status.clone(),
+                    })
+                    .collect()
+            })
         }
     };
 }
@@ -424,20 +400,7 @@ macro_rules! api_info {
 macro_rules! impl_search_item {
     () => {
         pub fn search_item(&self) -> SearchItem {
-            let data = self.search_data();
-            let object_name = self
-                .owner_references
-                .as_ref()
-                .and_then(|refs| refs.iter().find(|owner| owner.controller == Some(true)))
-                .map(|owner| owner.name.clone())
-                .unwrap_or_else(|| self.name.clone());
-
-            SearchItem {
-                type_: data.resource.kind,
-                uuid: data.resource.uid,
-                resource_name: data.resource.name,
-                object_name,
-            }
+            self.search_data().into_search_item()
         }
     };
 }

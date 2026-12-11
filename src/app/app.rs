@@ -44,12 +44,11 @@ use crate::{
         pods::pods_view,
         search::{ResourceFilters, ResourceSearch},
         terminal::{TerminalSession, TerminalType, terminal_view},
-        themes::FluxionTheme,
         *,
     },
 };
 use anyhow::Context;
-use egui::{Margin, Stroke, ThemePreference, panel};
+use egui::{Margin, ThemePreference, panel};
 use log::info;
 use rayon::iter::IntoParallelRefIterator;
 use std::{
@@ -121,19 +120,29 @@ pub enum ResourceObject {
 }
 
 impl ResourceObject {
-    pub fn search_item(&self) -> Option<SearchItem> {
+    pub fn search_item(&self) -> SearchItem {
         match self {
-            Self::Extra(r) => Some(SearchItem {
-                type_: r.kind.clone(),
-                uuid: r.uid.clone(),
-                resource_name: r.name.clone(),
-                object_name: r.namespace.clone().unwrap_or_else(|| "Cluster".into()),
-            }),
-            Self::Pod(pod) => Some(pod.search_item()),
-            Self::Node(node) => Some(node.search_item()),
-            Self::Namespace(ns) => Some(ns.search_item()),
-            Self::Deployment(dp) => Some(dp.search_item()),
-            _ => None,
+            Self::Extra(r) => r.search_item(),
+            Self::Pod(r) => r.search_item(),
+            Self::Node(r) => r.search_item(),
+            Self::Namespace(r) => r.search_item(),
+            Self::Deployment(r) => r.search_item(),
+            Self::DaemonSet(r) => r.search_item(),
+            Self::StatefulSet(r) => r.search_item(),
+            Self::CronJob(r) => r.search_item(),
+            Self::Service(r) => r.search_item(),
+            Self::Ingress(r) => r.search_item(),
+            Self::NetworkPolicy(r) => r.search_item(),
+            Self::ConfigMap(r) => r.search_item(),
+            Self::Secret(r) => r.search_item(),
+            Self::ServiceAccount(r) => r.search_item(),
+            Self::PersistentVolume(r) => r.search_item(),
+            Self::PersistentVolumeClaim(r) => r.search_item(),
+            Self::StorageClass(r) => r.search_item(),
+            Self::Role(r) => r.search_item(),
+            Self::RoleBinding(r) => r.search_item(),
+            Self::ClusterRole(r) => r.search_item(),
+            Self::ClusterRoleBinding(r) => r.search_item(),
         }
     }
 }
@@ -208,10 +217,7 @@ pub struct AppState {
     pub manifest_result: Option<(String, Result<String, String>)>,
     pub operations: Vec<OpEntry>,
     pub yaml_cache: Option<(String, String)>,
-    pub events_cache: Option<(
-        String,
-        Result<Vec<crate::cluster::operations::EventRow>, String>,
-    )>,
+    pub events_cache: Option<(String, Result<Vec<crate::cluster::operations::EventRow>, String>)>,
     pub watchpoints: std::collections::BTreeMap<String, Watchpoint>,
     pub watchpoint_jump: Option<String>,
     pub forward_endpoint: Option<String>,
@@ -258,12 +264,8 @@ impl App {
         }
 
         if let Some(object) = self.inspector_object.as_mut() {
-            let yaml = self
-                .state
-                .yaml_cache
-                .as_ref()
-                .filter(|(id, _)| id == uid)
-                .map(|(_, yaml)| yaml);
+            let yaml =
+                self.state.yaml_cache.as_ref().filter(|(id, _)| id == uid).map(|(_, yaml)| yaml);
             if object.yaml.as_ref() != yaml {
                 object.yaml = yaml.cloned();
             }
@@ -288,12 +290,7 @@ impl App {
     }
 
     pub fn pods_len(&self) -> usize {
-        self.state
-            .data
-            .pod_data
-            .values()
-            .map(|batch| batch.len())
-            .sum()
+        self.state.data.pod_data.values().map(|batch| batch.len()).sum()
     }
 
     fn reset_live_view(&mut self) {
@@ -367,7 +364,7 @@ impl App {
                 {
                     self.state.view_state.selected_node = None;
                 }
-            }
+            },
             ObjectType::Namespaces(items) => {
                 self.state.data.namespace_data.clear();
                 self.state.data.namespace_data.insert(0, items.clone());
@@ -381,32 +378,29 @@ impl App {
                     self.state.view_state.selected_namespace = None;
                     self.state.view_state.view = View::Overview;
                 }
-            }
+            },
             ObjectType::Pods(items) => {
                 self.state.data.pod_data.clear();
                 self.state.data.pod_data.insert(0, items.clone());
-            }
-            _ => {}
+            },
+            _ => {},
         }
 
         let preview = &mut self.state.live_preview;
         match &object {
             ObjectType::Pods(items) => {
                 preview.pods.insert(0, items.clone());
-            }
+            },
             ObjectType::Deployments(items) => {
                 preview.deployments.insert(0, items.clone());
-            }
-            _ => {}
+            },
+            _ => {},
         }
 
-        self.search_items
-            .replace_kind(&kind, self.catalog.search_items(&kind));
+        self.search_items.replace_kind(&kind, self.catalog.search_items(&kind));
 
-        let scope_changed = matches!(
-            &kind,
-            ResourceKind::Pod | ResourceKind::Deployment | ResourceKind::Namespace
-        );
+        let scope_changed =
+            matches!(&kind, ResourceKind::Pod | ResourceKind::Deployment | ResourceKind::Namespace);
 
         self.state.live_objects.insert(kind, object);
 
@@ -455,10 +449,7 @@ impl App {
         scoped.pods.insert(0, Arc::new(pods));
         scoped.deployments.insert(0, Arc::new(deployments));
 
-        self.state
-            .data
-            .namespace_resources
-            .insert(namespace, scoped);
+        self.state.data.namespace_resources.insert(namespace, scoped);
     }
 
     pub fn handle_event(&mut self, event: AppEvent) -> anyhow::Result<()> {
@@ -485,104 +476,88 @@ impl App {
                 self.state.pending_context_change = None;
                 self.reset_live_view();
                 self.state.connection_status = "Synchronizing".into();
-            }
-            AppEvent::LiveSnapshot {
-                generation,
-                kind,
-                object,
-            } => {
+            },
+            AppEvent::LiveSnapshot { generation, kind, object } => {
                 if generation == self.state.live_generation {
                     self.apply_live_snapshot(kind, object);
                 }
-            }
+            },
             AppEvent::ConnectionStatus { generation, status } => {
                 if generation == self.state.live_generation {
                     self.state.connection_status = status;
                 }
-            }
+            },
             AppEvent::ConfigLoaded(config) => {
                 self.state.setup.config = Some(config);
+                self.state.setup.error.clear();
                 self.state.setup.phase = SetupPhase::ConfigLoaded;
-            }
+            },
             AppEvent::ConfigFailed(err) => {
                 self.state.setup.error = err;
                 self.state.setup.phase = super::state::SetupPhase::ConfigFailed;
-            }
+            },
             AppEvent::ContextConnectionFailed(err) => {
                 self.state.setup.phase = super::state::SetupPhase::ConnectionFailed;
                 self.state.setup.error = err;
-            }
+            },
             AppEvent::ContextSelected(context) => match context {
                 ContextSelectionResult::Continue { context_index } => {
                     self.state.setup.selected_context = Some(context_index);
-                }
-                _ => {}
+                },
+                _ => {},
             },
             AppEvent::ContextConnected => {
                 self.state.setup.phase = super::state::SetupPhase::ContextConnected
-            }
+            },
             AppEvent::ContextNotFound => {
                 self.state.setup.phase = super::state::SetupPhase::ContextNotFound
-            }
+            },
             AppEvent::ResourcesLoaded => {
                 self.state.setup.phase = SetupPhase::ResourcesLoaded;
                 self.state.setup_view = SetupView::Main;
-            }
+            },
             AppEvent::SearchDataAdded(data) => {
                 for sd in data {
                     self.search_index.insert(sd);
                 }
-            }
+            },
             AppEvent::SearchItemsAdded(item) => self.search_items.extend(item),
+            AppEvent::SearchResults { generation, term, items } => {
+                if generation == self.state.live_generation {
+                    self.search_items.set_query_results(term, items);
+                }
+            },
             AppEvent::ResourcesFailed(err) => {
                 self.state.setup.phase = SetupPhase::ResourcesFailed;
                 self.state.setup.error = err.clone();
                 self.state.data.error = Some(err);
-            }
+            },
             AppEvent::BackendError(err) => self.state.data.error = Some(err),
-            AppEvent::ResourceYaml {
-                uid,
-                generation,
-                yaml,
-            } => {
+            AppEvent::ResourceYaml { uid, generation, yaml } => {
                 if generation == self.state.live_generation {
                     self.state.yaml_cache = Some((uid, yaml));
                 }
-            }
-            AppEvent::ManifestResult {
-                uid,
-                generation,
-                result,
-            } => {
+            },
+            AppEvent::ManifestResult { uid, generation, result } => {
                 if generation == self.state.live_generation {
                     self.state.manifest_result = Some((uid, result));
                 }
-            }
-            AppEvent::OperationNotice {
-                generation,
-                message,
-            } => {
+            },
+            AppEvent::OperationNotice { generation, message } => {
                 if generation == self.state.live_generation {
                     self.state.operation_notice = Some(message);
                 }
-            }
-            AppEvent::ForwardStatus {
-                generation,
-                endpoint,
-            } => {
+            },
+            AppEvent::ForwardStatus { generation, endpoint } => {
                 if generation == self.state.live_generation {
                     self.state.forward_endpoint = endpoint;
                 }
-            }
-            AppEvent::ResourceEvents {
-                uid,
-                generation,
-                result,
-            } => {
+            },
+            AppEvent::ResourceEvents { uid, generation, result } => {
                 if generation == self.state.live_generation {
                     self.state.events_cache = Some((uid, result));
                 }
-            }
+            },
             AppEvent::CommandRecorded { time, command } => {
                 self.state.operations.push(OpEntry {
                     time,
@@ -593,7 +568,7 @@ impl App {
                 if self.state.operations.len() > 1000 {
                     self.state.operations.remove(0);
                 }
-            }
+            },
             AppEvent::ObjectLoaded {
                 batch_id,
                 scope,
@@ -607,124 +582,75 @@ impl App {
                     ResourceScope::Cluster => match object {
                         ObjectType::Nodes(nodes) => {
                             self.state.data.node_data.insert(page_idx, nodes);
-                        }
+                        },
                         ObjectType::Namespaces(namespaces) => {
                             self.state.data.namespace_data.insert(page_idx, namespaces);
-                        }
+                        },
                         ObjectType::Pods(pods) => {
                             self.state.data.pod_data.insert(page_idx, pods);
-                        }
+                        },
 
-                        _ => {}
+                        _ => {},
                     },
 
                     ResourceScope::Namespace(namespace) => {
-                        let resources = self
-                            .state
-                            .data
-                            .namespace_resources
-                            .entry(namespace)
-                            .or_default();
+                        let resources =
+                            self.state.data.namespace_resources.entry(namespace).or_default();
 
                         match object {
                             ObjectType::Pods(pods) => {
                                 resources.pods.insert(page_idx, pods);
-                            }
+                            },
                             ObjectType::Deployments(deployments) => {
                                 resources.deployments.insert(page_idx, deployments);
-                            }
+                            },
                             ObjectType::NetworkServices(ns) => {
                                 resources.network_services.insert(page_idx, ns);
-                            }
+                            },
                             ObjectType::ConfigMaps(cm) => {
                                 resources.configmaps.insert(page_idx, cm);
-                            }
+                            },
                             ObjectType::Secrets(secrets) => {
                                 resources.secrets.insert(page_idx, secrets);
-                            }
-                            _ => {}
+                            },
+                            _ => {},
                         }
-                    }
+                    },
                 }
 
                 self.state.data.loading = false;
-            }
+            },
             AppEvent::ObjectFailed(err) => {
                 self.state.data.error = Some(err);
                 self.state.data.loading = false;
-            }
+            },
             AppEvent::ConfigWritten => {
                 self.state.setup.phase = SetupPhase::ConfigWritten;
                 log::info!("ConfigWritten");
 
                 if let Some(backend) = &self.state.backend_handle {
                     if let Err(error) = backend.commands.try_send(BackendCommand::ReloadConfig) {
-                        log::error!("Failed to send ReloadConfig: {error}");
+                        self.state.setup.error = error.to_string();
+                        self.state.setup.phase = SetupPhase::ConnectionFailed;
                     }
                 }
-            }
+            },
             AppEvent::ContextInfo(context) => {
                 self.selected_context = context.selected_context;
                 self.contexts = context.context_names;
                 self.context_id = context.context_id;
-            }
-
-            AppEvent::NavigateToResource(res) => match res.as_ref() {
-                ResourceObject::Extra(r) => {
-                    if self.catalog.get(&r.uid).is_some() {
-                        self.state.view_state.view = collection::kind_view(&r.kind);
-                        self.state.view_state.selected_namespace = r.namespace.clone();
-                        self.selected_resource = Some(r.uid.clone());
-                        self.refresh_namespace_view();
-                    }
-                }
-                ResourceObject::Pod(pod) => {
-                    self.state.view_state.view = View::Pods;
-                    self.state.view_state.selected_namespace = None;
-                    if !self
-                        .state
-                        .data
-                        .pod_data
-                        .values()
-                        .any(|batch| batch.iter().any(|item| item.uid == pod.uid))
-                    {
-                        self.state
-                            .data
-                            .pod_data
-                            .entry(-1)
-                            .or_insert_with(|| Arc::new(Vec::new()));
-                        if let Some(batch) = self.state.data.pod_data.get_mut(&-1) {
-                            Arc::make_mut(batch).push(pod.clone());
-                        }
-                    }
-                    self.selected_resource = Some(pod.uid.clone());
-                }
-                ResourceObject::Namespace(namespace) => {
-                    self.state.view_state.view = View::Namespaces;
-                    self.state.view_state.selected_namespace = Some(namespace.name.clone());
-                    self.selected_resource = None;
-                    self.refresh_namespace_view();
-                }
-                ResourceObject::Node(node) => {
-                    self.state.view_state.view = View::Nodes;
-                    self.state.view_state.selected_node = Some(node.name.clone());
-                    self.selected_resource = None;
-                }
-
-                _ => {}
             },
-            AppEvent::LogLine {
-                uid,
-                lines,
-                next_cursor,
-            } => {
+
+            AppEvent::NavigateToResource(res) => {
+                let item = res.search_item();
+                if !self.navigate_to_catalog_resource(&item.uuid) {
+                    self.state.data.error =
+                        Some("Resource is no longer present in the live catalog".into());
+                }
+            },
+            AppEvent::LogLine { uid, lines, next_cursor } => {
                 if self.state.log_page == 0
-                    && self
-                        .state
-                        .dock_pane
-                        .sessions
-                        .iter()
-                        .any(|s| s.kind == "logs" && s.id == uid)
+                    && self.state.dock_pane.sessions.iter().any(|s| s.kind == "logs" && s.id == uid)
                 {
                     if self.state.log_pane.following {
                         self.state.pending_live_page = None;
@@ -734,20 +660,9 @@ impl App {
                         self.state.pending_live_page = Some((lines, next_cursor));
                     }
                 }
-            }
-            AppEvent::LogPage {
-                uid,
-                index,
-                lines,
-                next_cursor,
-            } => {
-                if self
-                    .state
-                    .dock_pane
-                    .sessions
-                    .iter()
-                    .any(|s| s.kind == "logs" && s.id == uid)
-                {
+            },
+            AppEvent::LogPage { uid, index, lines, next_cursor } => {
+                if self.state.dock_pane.sessions.iter().any(|s| s.kind == "logs" && s.id == uid) {
                     self.state.log_page = index;
                     self.state.pending_live_page = None;
                     self.state.log_pane.following = index == 0;
@@ -756,15 +671,15 @@ impl App {
                     self.state.log_line = lines;
                     self.state.log_next_cursor = next_cursor;
                 }
-            }
+            },
             AppEvent::LoadState(st) => match st {
                 LoadState::Loaded(ref kind) => {
                     self.state.overview_state.insert(kind.clone(), st);
-                }
-                _ => {}
+                },
+                _ => {},
             },
             AppEvent::OverviewInfo(overview) => self.overview = overview,
-            _ => {}
+            _ => {},
         }
 
         Ok(())
@@ -788,10 +703,7 @@ impl App {
         resources: &'a NamespaceResources,
     ) -> anyhow::Result<OverviewData<'a>> {
         let nd = make_namespace_data(resources)?;
-        Ok(OverviewData {
-            metadata: nd.0,
-            preview: nd.1,
-        })
+        Ok(OverviewData { metadata: nd.0, preview: nd.1 })
     }
 
     pub fn pods_view<'a>(
@@ -806,7 +718,7 @@ impl App {
                 } else {
                     Box::new(std::iter::empty())
                 }
-            }
+            },
 
             TableMode::Full => self.pods(namespace),
         }
@@ -850,14 +762,7 @@ impl App {
     fn handle_backend_events(&mut self, workspace: &mut Workspace) {
         let started = std::time::Instant::now();
         for _ in 0..128 {
-            let Ok(message) = self
-                .state
-                .backend_handle
-                .as_mut()
-                .unwrap()
-                .events
-                .try_recv()
-            else {
+            let Ok(message) = self.state.backend_handle.as_mut().unwrap().events.try_recv() else {
                 break;
             };
             if let Err(error) = self.handle_event(message) {
@@ -870,35 +775,35 @@ impl App {
         }
     }
 
+    fn navigate_to_catalog_resource(&mut self, uid: &str) -> bool {
+        let Some(row) = self.catalog.get(uid) else {
+            return false;
+        };
+        self.state.view_state.view = collection::kind_view(&row.resource.kind);
+        self.state.view_state.selected_namespace = row.resource.namespace.clone();
+        self.selected_resource = Some(uid.to_owned());
+        self.refresh_namespace_view();
+        true
+    }
+
     fn handle_palette_action(&mut self, action: PaletteAction) {
         if let PaletteAction::Selected(uid) = &action {
-            if let Some(row) = self.catalog.get(uid) {
-                self.state.view_state.view = collection::kind_view(&row.resource.kind);
-                self.state.view_state.selected_namespace = row.resource.namespace.clone();
-                self.selected_resource = Some(uid.clone());
-                self.refresh_namespace_view();
+            if self.navigate_to_catalog_resource(uid) {
                 return;
             }
         }
         let command = match action {
             PaletteAction::Command(_) => return,
-            PaletteAction::Search(term) => BackendCommand::Search(SearchTerm {
-                cluster_id: self.context_id,
-                term,
-            }),
+            PaletteAction::Search(term) => {
+                BackendCommand::Search(SearchTerm { cluster_id: self.context_id, term })
+            },
             PaletteAction::Selected(uid) => BackendCommand::SearchDaThing(ResourceKey {
                 cluster_id: self.context_id,
                 uid: uid.to_string(),
             }),
         };
 
-        let _ = self
-            .state
-            .backend_handle
-            .as_ref()
-            .unwrap()
-            .commands
-            .try_send(command);
+        let _ = self.state.backend_handle.as_ref().unwrap().commands.try_send(command);
     }
 
     fn selected_live_resource(&self) -> Option<ResourceRef> {
@@ -912,13 +817,10 @@ impl App {
         if let (Some(resource), Some(backend)) =
             (self.selected_live_resource(), &self.state.backend_handle)
         {
-            if let Err(error) = backend
-                .commands
-                .try_send(BackendCommand::FetchResourceYaml {
-                    resource,
-                    generation: self.state.live_generation,
-                })
-            {
+            if let Err(error) = backend.commands.try_send(BackendCommand::FetchResourceYaml {
+                resource,
+                generation: self.state.live_generation,
+            }) {
                 self.state.data.error = Some(error.to_string());
             }
         }
@@ -944,19 +846,14 @@ impl App {
             .iter()
             .any(|session| session.kind == "logs" && session.id == resource.uid)
         {
-            self.state
-                .dock_pane
-                .open_logs(resource.uid.clone(), resource.name.clone());
+            self.state.dock_pane.open_logs(resource.uid.clone(), resource.name.clone());
             return;
         }
         let Some(backend) = &self.state.backend_handle else {
             self.state.data.error = Some("No active backend connection".into());
             return;
         };
-        if let Err(error) = backend
-            .commands
-            .try_send(BackendCommand::FetchLogs(resource.clone()))
-        {
+        if let Err(error) = backend.commands.try_send(BackendCommand::FetchLogs(resource.clone())) {
             self.state.data.error = Some(error.to_string());
             return;
         }
@@ -972,13 +869,8 @@ impl App {
         self.state.log_pane.query.clear();
         self.state.log_pane.log_type = crate::ui::logs::LogType::All;
         // The backend supports exactly one live log session.
-        self.state
-            .dock_pane
-            .sessions
-            .retain(|session| session.kind != "logs");
-        self.state
-            .dock_pane
-            .open_logs(resource.uid.clone(), resource.name.clone());
+        self.state.dock_pane.sessions.retain(|session| session.kind != "logs");
+        self.state.dock_pane.open_logs(resource.uid.clone(), resource.name.clone());
     }
 
     fn close_logs_if_needed(&mut self, was_open: bool) {
@@ -1006,21 +898,16 @@ impl App {
         } else if width < 1100.0 {
             180.0
         } else {
-            206.0
+            228.0
         };
+        let max_width = (width * 0.34).clamp(125.0, 320.0);
+        let min_width = 180.0_f32.min(max_width).min(sidebar_width);
         egui::Panel::left("nav")
-            .exact_size(sidebar_width)
-            .resizable(false)
-            .frame(
-                egui::Frame::NONE
-                    .fill(theme.card_bg)
-                    .inner_margin(Margin::symmetric(0, 8)),
-            )
+            .default_size(sidebar_width.min(max_width))
+            .size_range(min_width..=max_width)
+            .resizable(true)
+            .frame(egui::Frame::NONE.fill(theme.card_bg).inner_margin(Margin::symmetric(7, 8)))
             .show(ui, |ui| {
-                let r = ui.max_rect();
-                ui.painter()
-                    .vline(r.right(), r.y_range(), Stroke::new(1.0, theme.card_border));
-
                 sidebar(ui, theme, &mut self.state, &mut self.open, &self.catalog);
             });
     }
@@ -1042,15 +929,9 @@ impl App {
                         &mut self.state.view_state.selected_node,
                     );
                 }
-            }
+            },
             None => {
-                let len = self
-                    .state
-                    .data
-                    .node_data
-                    .values()
-                    .map(|batch| batch.len())
-                    .sum();
+                let len = self.state.data.node_data.values().map(|batch| batch.len()).sum();
 
                 nodes_collection(
                     ui,
@@ -1058,7 +939,7 @@ impl App {
                     self.state.data.node_data.values().flat_map(|x| x.iter()),
                     len,
                 );
-            }
+            },
         }
     }
 
@@ -1077,12 +958,7 @@ impl App {
             return;
         };
 
-        if !self
-            .state
-            .data
-            .namespace_resources
-            .contains_key(namespace_name)
-        {
+        if !self.state.data.namespace_resources.contains_key(namespace_name) {
             self.refresh_namespace_view();
         }
         if let Some(resources) = self
@@ -1095,11 +971,7 @@ impl App {
             if let Ok((meta, nsp)) = make_namespace_data(resources) {
                 resource_tables_ui(
                     ui,
-                    self.state
-                        .view_state
-                        .selected_namespace
-                        .as_deref()
-                        .unwrap_or_default(),
+                    self.state.view_state.selected_namespace.as_deref().unwrap_or_default(),
                     &self.selected_context,
                     &meta,
                     &nsp,
@@ -1120,7 +992,8 @@ impl App {
         let mut context_selection_app = ContextSelectionApp::new();
         let mut boot_app = BootApp::new(None);
         let mut cmd_pallete = CommandPalette::default();
-        let theme = FluxionTheme::default();
+        let mut copy_picker: Option<crate::ui::copy_picker::CopyPicker> = None;
+        let mut copy_notice: Option<(String, f64)> = None;
         let mut ov_theme = OvTheme::default();
         let mut gruvbox = false;
         let mut ns_filter = NamespaceFilter::default();
@@ -1149,7 +1022,7 @@ impl App {
         let mut collection_queries = HashMap::<(View, Option<String>), collection::Query>::new();
         let mut query_location: Option<(View, Option<String>)> = None;
         let mut reveal_selection = false;
-        let mut original_style: Option<Arc<egui::Style>> = None;
+        let mut workspace_style_installed = false;
         let mut workspace_style = Arc::new(crate::ui::themes::workspace_style(&ov_theme));
         let mut workspace_count = 0usize;
         let mut navigation: Vec<(View, Option<String>)> = Vec::new();
@@ -1197,16 +1070,16 @@ impl App {
                                 term,
                             ));
                             self.state.dock_pane.open_terminal(id, title);
-                        }
+                        },
                         Err(error) => self.state.data.error = Some(error.to_string()),
                     },
                     Ok(Err(error)) => self.state.data.error = Some(error),
                     Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
                         pending_shell = Some((id, title, reply))
-                    }
+                    },
                     Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
                         self.state.data.error = Some("Pod shell request was cancelled".into())
-                    }
+                    },
                 }
             }
 
@@ -1215,6 +1088,8 @@ impl App {
 
             self.handle_backend_events(&mut workspace);
             if previous_generation != self.state.live_generation {
+                copy_picker = None;
+                copy_notice = None;
                 if edit_manifest.is_some() {
                     manifest_error = Some("The connection changed. Copy your draft before closing; reopen the manifest to make further changes.".into());
                 }
@@ -1261,10 +1136,7 @@ impl App {
             }
 
             if let Some((uid, result)) = self.state.manifest_result.take() {
-                if edit_manifest
-                    .as_ref()
-                    .is_some_and(|(resource, _, _)| resource.uid == uid)
-                {
+                if edit_manifest.as_ref().is_some_and(|(resource, _, _)| resource.uid == uid) {
                     manifest_pending = false;
                     match result {
                         Ok(yaml) => {
@@ -1273,7 +1145,7 @@ impl App {
                                 Some("Manifest replacement accepted by the API server".into());
                             edit_manifest = None;
                             manifest_error = None;
-                        }
+                        },
                         Err(error) => manifest_error = Some(error),
                     }
                 }
@@ -1289,31 +1161,41 @@ impl App {
                 }
             }
 
-            if matches!(self.state.setup_view, SetupView::Main) {
-                if original_style.is_none() {
-                    original_style = Some(Arc::clone(ui.style()));
-                    ui.ctx().set_global_style(Arc::clone(&workspace_style));
-                }
-                ui.set_style(Arc::clone(&workspace_style));
-            } else if let Some(style) = original_style.take() {
-                ui.ctx().set_global_style(Arc::clone(&style));
-                ui.set_style(style);
+            if !workspace_style_installed {
+                ui.ctx().set_global_style(Arc::clone(&workspace_style));
+                workspace_style_installed = true;
+            }
+            ui.set_style(Arc::clone(&workspace_style));
+
+            if self.state.setup_view != SetupView::Main
+                && self.state.backend_handle.as_ref().is_none_or(|b| b.commands.is_closed())
+                && matches!(
+                    self.state.setup.phase,
+                    SetupPhase::ConfigLoading
+                        | SetupPhase::ConfigWritten
+                        | SetupPhase::ContextConnecting
+                        | SetupPhase::ContextConnected
+                        | SetupPhase::ResourcesLoading
+                )
+            {
+                self.state.setup.error =
+                    "The backend is no longer available. Restart Fluxion to reconnect.".into();
+                self.state.setup.phase = SetupPhase::ConnectionFailed;
             }
 
             match self.state.setup_view {
-                SetupView::Boot => boot_app.update(ui, &mut self.state, &theme),
-                SetupView::ConfigSource => config_source_app.update(ui, &mut self.state, &theme),
+                SetupView::Boot => boot_app.update(ui, &mut self.state, &ov_theme),
+                SetupView::ConfigSource => config_source_app.update(ui, &mut self.state, &ov_theme),
                 SetupView::ContextSelection => {
-                    context_selection_app.update(ui, &mut self.state, &theme)
-                }
+                    context_selection_app.update(ui, &mut self.state, &ov_theme)
+                },
                 SetupView::Main => {
                     if self.state.pending_context_change.is_some() {
                         egui::CentralPanel::default().show(ui, |ui| {
                             ui.spinner();
                             ui.label("Switching Kubernetes context…");
                         });
-                        ui.ctx()
-                            .request_repaint_after(std::time::Duration::from_millis(50));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
                         return;
                     }
                     self.active_view = self.state.view_state.view;
@@ -1322,15 +1204,28 @@ impl App {
                         self.state.overview_state.clear();
                     }
 
+                    let previous_namespace = self.state.view_state.selected_namespace.clone();
+                    let previous_view = self.state.view_state.view;
                     let previous_context = self.selected_context.clone();
                     let mut actions = top_bar(
                         ui,
                         &ov_theme,
                         &mut self.selected_context,
                         &self.contexts,
+                        &mut self.state.view_state,
+                        self.catalog.namespaces(),
                         history_dialogue.open,
                     );
 
+                    if actions.refresh_contexts {
+                        if let Some(backend) = &self.state.backend_handle {
+                            if let Err(error) =
+                                backend.commands.try_send(BackendCommand::RefreshContexts)
+                            {
+                                self.state.data.error = Some(error.to_string());
+                            }
+                        }
+                    }
                     if actions.toggle_theme {
                         gruvbox = !gruvbox;
                         ov_theme = if gruvbox {
@@ -1357,6 +1252,8 @@ impl App {
                         );
                     }
                     if actions.context_changed {
+                        copy_picker = None;
+                        copy_notice = None;
                         let target =
                             std::mem::replace(&mut self.selected_context, previous_context);
                         if let Some(backend) = &self.state.backend_handle {
@@ -1377,7 +1274,7 @@ impl App {
                                     expanded_inspector = false;
                                     open_inspect = false;
                                     return;
-                                }
+                                },
                                 Err(error) => self.state.data.error = Some(error.to_string()),
                             }
                         }
@@ -1386,14 +1283,15 @@ impl App {
                     //NOTE: Escape dismisses the foremost workspace dialog, rather than changing the
                     // selected resource or collapsing an inspector behind it.
                     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                    let had_overlay = cmd_pallete.is_open()
+                    let had_overlay = copy_picker.is_some()
+                        || cmd_pallete.is_open()
                         || history_dialogue.open
                         || capture_dialogue.open
                         || quick_choice.is_some()
                         || forward_choice.is_some()
                         || edit_manifest.is_some()
                         || shell_choice.is_some();
-                    if escape && !cmd_pallete.is_open() {
+                    if escape && !cmd_pallete.is_open() && copy_picker.is_none() {
                         if quick_choice.is_some() {
                             quick_choice = None;
                         } else if forward_choice.is_some() {
@@ -1409,7 +1307,7 @@ impl App {
                         }
                     }
 
-                    if had_overlay && !cmd_pallete.is_open() {
+                    if copy_picker.is_some() || (had_overlay && !cmd_pallete.is_open()) {
                         actions.palette = false;
                     }
 
@@ -1469,6 +1367,7 @@ impl App {
 
                     if escape
                         && !had_overlay
+                        && !actions.namespace_picker_active
                         && !terminal_active
                         && !ui.ctx().egui_wants_keyboard_input()
                     {
@@ -1477,12 +1376,13 @@ impl App {
                     }
 
                     if actions.change_source {
+                        copy_picker = None;
+                        copy_notice = None;
                         let request = Uuid::new_v4();
                         if let Some(backend) = &self.state.backend_handle {
-                            if let Err(error) =
-                                backend.commands.try_send(BackendCommand::Disconnect {
-                                    request: request.clone(),
-                                })
+                            if let Err(error) = backend
+                                .commands
+                                .try_send(BackendCommand::Disconnect { request: request.clone() })
                             {
                                 self.state.data.error = Some(error.to_string());
                                 return;
@@ -1544,17 +1444,30 @@ impl App {
                                     )
                                     .truncate(),
                                 );
-                                ui.colored_label(
-                                    if status == "Connected" {
-                                        ov_theme.ok
-                                    } else if status.starts_with("Failed") {
-                                        ov_theme.err
-                                    } else {
-                                        ov_theme.warn
-                                    },
-                                    crate::ui::layout::short_label(short, 24),
-                                )
-                                .on_hover_text(status);
+
+                                let (icon, color) = if status == "Connected" {
+                                    (crate::ui::icons::Icon::Check, ov_theme.ok)
+                                } else if status.starts_with("Failed") || status.starts_with("Disconnected") {
+                                    (crate::ui::icons::Icon::Unplug, ov_theme.err)
+                                } else {
+                                    (crate::ui::icons::Icon::Clock, ov_theme.warn)
+                                };
+
+                                let (rect, response) = ui.allocate_exact_size(egui::vec2(14.0, 16.0), egui::Sense::hover());
+                                crate::ui::icons::paint(ui.painter(), icon, rect.center(), 12.0, color);
+                                response.on_hover_text(status);
+
+                                ui.colored_label(color, crate::ui::layout::short_label(short, 24))
+                                    .on_hover_text(status);
+
+                                if let Some((message, until)) = &copy_notice {
+                                    let now = ui.input(|input| input.time);
+                                    if now < *until {
+                                        ui.label(egui::RichText::new(message).size(11.0).color(ov_theme.ok));
+                                        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(*until - now));
+                                    }
+                                }
+
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
@@ -1601,7 +1514,7 @@ impl App {
                                         if width >= 960.0 {
                                             ui.label(
                                                 egui::RichText::new(
-                                                    "j/k navigate · Enter inspect · / filter",
+                                                    "j/k navigate · Enter inspect · y copy · / filter",
                                                 )
                                                 .size(10.0)
                                                 .color(ov_theme.muted),
@@ -1612,8 +1525,6 @@ impl App {
                             });
                         });
 
-                    let previous_namespace = self.state.view_state.selected_namespace.clone();
-                    let previous_view = self.state.view_state.view;
                     self.sidebar_ui(ui, &ov_theme);
 
                     if previous_namespace != self.state.view_state.selected_namespace
@@ -1621,6 +1532,7 @@ impl App {
                     {
                         expanded_inspector = false;
                         self.selected_resource = None;
+                        self.inspector_object = None;
                         open_inspect = false;
                         self.refresh_namespace_view();
                     }
@@ -1643,92 +1555,108 @@ impl App {
                         .is_some_and(|session| session.term.has_exited())
                     {
                         let session = terminal_session.take().expect("checked session");
-                        self.state
-                            .dock_pane
-                            .close_tab(&DockTab::Terminal(session.id))
+                        self.state.dock_pane.close_tab(&DockTab::Terminal(session.id))
                     } else {
                         None
                     };
 
-                    let dock_action = panel(
-                        ui,
-                        &ov_theme,
-                        &mut self.state.dock_pane,
-                        |ui, dock| match dock.active.clone() {
-                            Some(DockTab::Logs(id)) => {
-                                if let Some(session) = dock.sessions.iter().find(|s| s.id == id) {
-                                    if self.state.log_pane.following && self.state.log_page == 0 {
-                                        if let Some((lines, next_cursor)) =
-                                            self.state.pending_live_page.take()
+                    let bottom_dock = self.state.dock_pane.open
+                        && self.state.dock_pane.layout == DockLayout::Bottom;
+                    let mut panel_open = open_inspect && !expanded_inspector;
+                    let mut inspector_actions = crate::ui::inspection::InspectorActions::default();
+                    if bottom_dock {
+                        if open_inspect {
+                            self.update_inspector();
+                        }
+                        inspector_actions = inspector_panel(
+                            ui,
+                            &ov_theme,
+                            &mut panel_open,
+                            &mut inspector_tab,
+                            self.inspector_object.as_ref(),
+                            false,
+                        );
+                    }
+
+                    let dock_action =
+                        panel(ui, &ov_theme, &mut self.state.dock_pane, |ui, dock| {
+                            match dock.active.clone() {
+                                Some(DockTab::Logs(id)) => {
+                                    if let Some(session) = dock.sessions.iter().find(|s| s.id == id)
+                                    {
+                                        if self.state.log_pane.following && self.state.log_page == 0
                                         {
-                                            self.state.log_line = lines;
-                                            self.state.log_next_cursor = next_cursor;
-                                        }
-                                    }
-
-                                    let page_action = logs_content(
-                                        ui,
-                                        &ov_theme,
-                                        &mut self.state.log_pane,
-                                        &self.state.log_line,
-                                        &self
-                                            .state
-                                            .log_line
-                                            .iter()
-                                            .map(|line| line.container.clone())
-                                            .collect::<std::collections::BTreeSet<_>>()
-                                            .into_iter()
-                                            .collect::<Vec<_>>(),
-                                        &mut self.state.log_page,
-                                        self.state.log_next_cursor,
-                                    );
-
-                                    if let Some(action) = page_action {
-                                        match self.state.backend_handle.as_ref() {
-                                            Some(backend) => {
-                                                if let Err(error) = backend
-                                                    .commands
-                                                    .try_send(BackendCommand::LoadPage(action))
-                                                {
-                                                    self.state.data.error = Some(format!(
-                                                        "Unable to load log page: {error}"
-                                                    ));
-                                                }
-                                            }
-                                            None => {
-                                                self.state.data.error =
-                                                    Some("No active backend connection".into());
+                                            if let Some((lines, next_cursor)) =
+                                                self.state.pending_live_page.take()
+                                            {
+                                                self.state.log_line = lines;
+                                                self.state.log_next_cursor = next_cursor;
                                             }
                                         }
+
+                                        let page_action = logs_content(
+                                            ui,
+                                            &ov_theme,
+                                            &mut self.state.log_pane,
+                                            &self.state.log_line,
+                                            &self
+                                                .state
+                                                .log_line
+                                                .iter()
+                                                .map(|line| line.container.clone())
+                                                .collect::<std::collections::BTreeSet<_>>()
+                                                .into_iter()
+                                                .collect::<Vec<_>>(),
+                                            &mut self.state.log_page,
+                                            self.state.log_next_cursor,
+                                        );
+
+                                        if let Some(action) = page_action {
+                                            match self.state.backend_handle.as_ref() {
+                                                Some(backend) => {
+                                                    if let Err(error) = backend
+                                                        .commands
+                                                        .try_send(BackendCommand::LoadPage(action))
+                                                    {
+                                                        self.state.data.error = Some(format!(
+                                                            "Unable to load log page: {error}"
+                                                        ));
+                                                    }
+                                                },
+                                                None => {
+                                                    self.state.data.error =
+                                                        Some("No active backend connection".into());
+                                                },
+                                            }
+                                        }
                                     }
-                                }
-                            }
-                            Some(DockTab::Terminal(id)) => {
-                                if let Some(session) =
-                                    terminal_session.as_mut().filter(|session| session.id == id)
-                                {
-                                    crate::ui::terminal::terminal_view_with_input(
+                                },
+                                Some(DockTab::Terminal(id)) => {
+                                    if let Some(session) =
+                                        terminal_session.as_mut().filter(|session| session.id == id)
+                                    {
+                                        crate::ui::terminal::terminal_view_with_input(
+                                            ui,
+                                            &ov_theme,
+                                            session,
+                                            !had_overlay
+                                                && !actions.palette
+                                                && !history_dialogue.open
+                                                && !capture_dialogue.open,
+                                        );
+                                    }
+                                },
+                                Some(DockTab::Operations) => {
+                                    operations_content(
                                         ui,
                                         &ov_theme,
-                                        session,
-                                        !had_overlay
-                                            && !actions.palette
-                                            && !history_dialogue.open
-                                            && !capture_dialogue.open,
+                                        &self.state.operations,
+                                        &mut operations_log,
                                     );
-                                }
+                                },
+                                None => {},
                             }
-                            Some(DockTab::Operations) => {
-                                operations_content(
-                                    ui,
-                                    &ov_theme,
-                                    &self.state.operations,
-                                    &mut operations_log,
-                                );
-                            }
-                            None => {}
-                        },
-                    );
+                        });
 
                     for action in [exit_action, dock_action].into_iter().flatten() {
                         match action {
@@ -1741,39 +1669,38 @@ impl App {
                                             Some(format!("Unable to close log stream: {error}"));
                                     }
                                 }
-                            }
+                            },
 
                             DockAction::CloseTerminal(id) => {
-                                if terminal_session
-                                    .as_ref()
-                                    .is_some_and(|session| session.id == id)
+                                if terminal_session.as_ref().is_some_and(|session| session.id == id)
                                 {
                                     terminal_session = None;
                                 }
-                            }
+                            },
                         }
                     }
 
-                    if open_inspect {
-                        self.update_inspector();
+                    if !bottom_dock {
+                        if open_inspect {
+                            self.update_inspector();
+                        }
+                        inspector_actions = inspector_panel(
+                            ui,
+                            &ov_theme,
+                            &mut panel_open,
+                            &mut inspector_tab,
+                            self.inspector_object.as_ref(),
+                            false,
+                        );
                     }
 
-                    let mut panel_open = open_inspect && !expanded_inspector;
-                    let mut inspector_actions = inspector_panel(
-                        ui,
-                        &ov_theme,
-                        &mut panel_open,
-                        &mut inspector_tab,
-                        self.inspector_object.as_ref(),
-                        false,
-                    );
-
+                    let mut close_resource_tab = None;
                     if let Some((uid, actions)) = expanded_actions.take() {
                         if self.selected_resource.as_deref() == Some(uid.as_str()) {
                             inspector_actions = actions;
-                            if inspector_actions.close {
-                                expanded_inspector = false;
-                                open_inspect = false;
+                            if inspector_actions.close && expanded_inspector {
+                                close_resource_tab = Some(uid);
+                                inspector_actions.close = false;
                             }
                         }
                     }
@@ -1807,12 +1734,10 @@ impl App {
                             (self.selected_live_resource(), &self.state.backend_handle)
                         {
                             if let Err(e) =
-                                backend
-                                    .commands
-                                    .try_send(BackendCommand::FetchResourceEvents {
-                                        resource,
-                                        generation: self.state.live_generation,
-                                    })
+                                backend.commands.try_send(BackendCommand::FetchResourceEvents {
+                                    resource,
+                                    generation: self.state.live_generation,
+                                })
                             {
                                 self.state.data.error = Some(e.to_string());
                             }
@@ -1855,7 +1780,8 @@ impl App {
                         }
                     }
 
-                    let shortcuts = !had_overlay
+                    let mut shortcuts = !had_overlay
+                        && !actions.namespace_picker_active
                         && !cmd_pallete.is_open()
                         && !actions.palette
                         && !ui.ctx().egui_wants_keyboard_input()
@@ -1904,10 +1830,57 @@ impl App {
                         }
                     }
 
+                    if shortcuts {
+                        if let Some(resource) = self.selected_live_resource() {
+                            let (copy_name, open_picker) = ui.ctx().input_mut(|input| {
+                                let copy_event = input
+                                    .events
+                                    .iter()
+                                    .any(|event| matches!(event, egui::Event::Copy));
+                                let copy_key =
+                                    input.consume_shortcut(&egui::KeyboardShortcut::new(
+                                        egui::Modifiers::COMMAND,
+                                        egui::Key::C,
+                                    ));
+                                if copy_event {
+                                    input
+                                        .events
+                                        .retain(|event| !matches!(event, egui::Event::Copy));
+                                }
+                                (
+                                    copy_event || copy_key,
+                                    !input.modifiers.any()
+                                        && input.consume_key(egui::Modifiers::NONE, egui::Key::Y),
+                                )
+                            });
+
+                            if copy_name {
+                                ui.ctx().copy_text(resource.name.clone());
+                                copy_notice = Some((
+                                    "Copied resource name".into(),
+                                    ui.input(|i| i.time) + 1.5,
+                                ));
+                                ui.ctx().request_repaint();
+                                shortcuts = false;
+                            } else if open_picker {
+                                if let Some(object) = self.catalog.inspector(&resource.uid) {
+                                    copy_picker = Some(crate::ui::copy_picker::CopyPicker::new(
+                                        &resource, object,
+                                    ));
+                                    shortcuts = false;
+                                }
+                            }
+                        }
+                    }
+
                     if shortcuts
                         && open_inspect
-                        && ui.input(|input| {
-                            !input.modifiers.any() && input.key_pressed(egui::Key::Y)
+                        && ui.ctx().input_mut(|input| {
+                            input.modifiers.shift
+                                && !input.modifiers.ctrl
+                                && !input.modifiers.alt
+                                && !input.modifiers.mac_cmd
+                                && input.consume_key(egui::Modifiers::SHIFT, egui::Key::Y)
                         })
                     {
                         inspector_tab = InspectorTab::Yaml;
@@ -2096,7 +2069,7 @@ impl App {
                                     Ok(()) => {
                                         manifest_pending = true;
                                         manifest_error = None;
-                                    }
+                                    },
                                     Err(error) => manifest_error = Some(error.to_string()),
                                 }
                             } else {
@@ -2193,7 +2166,7 @@ impl App {
                                     Err(error) => {
                                         action_error = Some(error.to_string());
                                         confirm = false;
-                                    }
+                                    },
                                 }
                             } else {
                                 confirm = false;
@@ -2208,19 +2181,12 @@ impl App {
                     let was_open = self.state.log_pane.open;
                     self.close_logs_if_needed(was_open);
 
-                    if let Some(action) = cmd_pallete.show(
-                        ui.ctx(),
-                        &ov_theme,
-                        self.search_items.as_slice(),
-                        self.search_items.revision(),
-                        actions.palette,
-                    ) {
+                    if let Some(action) =
+                        cmd_pallete.show(ui.ctx(), &ov_theme, &self.search_items, actions.palette)
+                    {
                         match action {
                             PaletteAction::Command(command) => match command.as_str() {
-                                "overview" => {
-                                    self.state.view_state.view = View::Overview;
-                                    self.state.view_state.selected_namespace = None;
-                                }
+                                "overview" => self.state.view_state.view = View::Overview,
                                 "pods" => self.state.view_state.view = View::Pods,
                                 "deployments" => self.state.view_state.view = View::Deployments,
                                 "statefulsets" => self.state.view_state.view = View::StatefulSets,
@@ -2234,10 +2200,27 @@ impl App {
                                 "ingresses" => self.state.view_state.view = View::Ingresses,
                                 "networkpolicies" => {
                                     self.state.view_state.view = View::NetworkPolicies
-                                }
+                                },
                                 "configmaps" => self.state.view_state.view = View::ConfigMaps,
                                 "secrets" => self.state.view_state.view = View::Secrets,
-                                "pvcs" => self.state.view_state.view = View::PersistentVolumeClaims,
+                                "pvcs" | "persistentvolumeclaims" => {
+                                    self.state.view_state.view = View::PersistentVolumeClaims
+                                },
+                                "persistentvolumes" => {
+                                    self.state.view_state.view = View::PersistentVolumes
+                                },
+                                "storageclasses" => {
+                                    self.state.view_state.view = View::StorageClasses
+                                },
+                                "serviceaccounts" => {
+                                    self.state.view_state.view = View::ServiceAccounts
+                                },
+                                "roles" => self.state.view_state.view = View::Roles,
+                                "rolebindings" => self.state.view_state.view = View::RoleBindings,
+                                "clusterroles" => self.state.view_state.view = View::ClusterRoles,
+                                "clusterrolebindings" => {
+                                    self.state.view_state.view = View::ClusterRoleBindings
+                                },
                                 "events" => {
                                     open_inspect = true;
                                     inspector_tab = InspectorTab::Events;
@@ -2251,11 +2234,11 @@ impl App {
                                             },
                                         );
                                     }
-                                }
+                                },
                                 "relationships" => {
                                     open_inspect = true;
                                     inspector_tab = InspectorTab::Relationships;
-                                }
+                                },
                                 "timeline" => {
                                     if let (Some(uid), Some(backend)) =
                                         (self.selected_resource.clone(), &self.state.backend_handle)
@@ -2266,7 +2249,7 @@ impl App {
                                             &backend.commands,
                                         );
                                     }
-                                }
+                                },
                                 "expand" => {
                                     if let Some(uid) = self.selected_resource.clone() {
                                         if !resource_tabs.contains(&uid) {
@@ -2275,16 +2258,16 @@ impl App {
                                         expanded_inspector = true;
                                         open_inspect = true;
                                     }
-                                }
+                                },
                                 "close" => {
                                     if expanded_inspector {
-                                        if let Some(uid) = self.selected_resource.as_ref() {
-                                            resource_tabs.retain(|x| x != uid);
-                                        }
+                                        close_resource_tab = self.selected_resource.clone();
                                     }
-                                    expanded_inspector = false;
-                                    open_inspect = false;
-                                }
+                                    if close_resource_tab.is_none() {
+                                        expanded_inspector = false;
+                                        open_inspect = false;
+                                    }
+                                },
                                 "restart" | "delete" => {
                                     let action = if command == "restart" {
                                         crate::cluster::operations::QuickAction::Restart
@@ -2301,12 +2284,12 @@ impl App {
                                             );
                                         }
                                     }
-                                }
+                                },
                                 "port-forward" => {
                                     if let Some(r) = self.selected_pod_resource() {
                                         forward_choice = Some((r, 0, 8080));
                                     }
-                                }
+                                },
                                 "pin" => {
                                     if let Some(r) = self.selected_live_resource() {
                                         if self.state.watchpoints.remove(&r.uid).is_none() {
@@ -2315,27 +2298,27 @@ impl App {
                                                 .insert(r.uid.clone(), Watchpoint::new(&r));
                                         }
                                     }
-                                }
+                                },
                                 "operations" => self.state.dock_pane.open_operations(),
                                 "history" => {
                                     capture_dialogue.open = false;
                                     history_dialogue.open = true;
-                                }
+                                },
                                 "capture" => {
                                     history_dialogue.open = false;
                                     capture_dialogue.open_targets();
-                                }
+                                },
                                 "historical logs" => {
                                     history_dialogue.open = false;
                                     capture_dialogue.open_logs();
-                                }
+                                },
                                 "logs" => logs_resource_ref = self.selected_pod_resource(),
                                 "yaml" => {
                                     open_inspect = true;
                                     inspector_tab = InspectorTab::Yaml;
                                     self.fetch_selected_yaml();
-                                }
-                                _ => {}
+                                },
+                                _ => {},
                             },
                             other => {
                                 let is_selection = matches!(&other, PaletteAction::Selected(_));
@@ -2346,7 +2329,7 @@ impl App {
                                     expanded_inspector = false;
                                     inspector_tab = InspectorTab::Overview;
                                 }
-                            }
+                            },
                         }
                     }
 
@@ -2363,13 +2346,7 @@ impl App {
 
                     let old_namespace = self.state.view_state.selected_namespace.clone();
                     let old_view = self.state.view_state.view;
-                    let margin = if ui.available_width() < 650.0 {
-                        10
-                    } else if ui.available_width() < 900.0 {
-                        16
-                    } else {
-                        22
-                    };
+                    let margin = crate::ui::layout::collection_margin(ui.available_width());
 
                     let central_panel = egui::CentralPanel::default().frame(
                         egui::Frame::NONE
@@ -2380,7 +2357,7 @@ impl App {
                     central_panel.show(ui, |ui| {
                         resource_tabs.retain(|uid| self.catalog.get(uid).is_some());
                         let mut activate = None;
-                        let mut close = None;
+                        let mut close = close_resource_tab.take();
                         if !resource_tabs.is_empty() {
                             crate::ui::layout::browser_tabs(
                                 ui,
@@ -2415,10 +2392,13 @@ impl App {
                                                 {
                                                     activate = Some(uid.clone());
                                                 }
-                                                if ui
-                                                    .add_sized([26.0, 28.0], egui::Button::new("×"))
-                                                    .on_hover_text("Close resource tab")
-                                                    .clicked()
+                                                if crate::ui::components::close_button(
+                                                    ui,
+                                                    &ov_theme,
+                                                    28.0,
+                                                    &format!("Close {} tab", row.resource.name),
+                                                )
+                                                .clicked()
                                                 {
                                                     close = Some(uid.clone());
                                                 }
@@ -2546,8 +2526,23 @@ impl App {
                                 self.state.view_state.selected_namespace.clone(),
                             ))
                         {
-                            // The scope picker changed during this render. Keep the old scope's filters.
-                            collection_query = previous_query;
+                            // View all inherits the overview query, even when the destination
+                            // has a previously saved query.
+                            if result.overview_jump {
+                                let target = (
+                                    self.state.view_state.view,
+                                    self.state.view_state.selected_namespace.clone(),
+                                );
+                                if collection_queries.len() >= 256 {
+                                    collection_queries.clear();
+                                }
+                                collection_queries.remove(&target);
+                                if let Some(previous) = query_location.replace(target) {
+                                    collection_queries.insert(previous, collection_query.clone());
+                                }
+                            } else {
+                                collection_query = previous_query;
+                            }
                         }
 
                         if result.back || result.forward {
@@ -2611,7 +2606,20 @@ impl App {
                         }
                     });
 
-                    if !history_dialogue.open
+                    if let Some(picker) = copy_picker.as_mut() {
+                        let (close, copied) = picker.show(ui.ctx(), &ov_theme);
+                        if let Some(label) = copied {
+                            copy_notice =
+                                Some((format!("Copied {label}"), ui.input(|i| i.time) + 1.5));
+                            ui.ctx().request_repaint();
+                        }
+                        if close {
+                            copy_picker = None;
+                        }
+                    }
+
+                    if copy_picker.is_none()
+                        && !history_dialogue.open
                         && !capture_dialogue.open
                         && !cmd_pallete.is_open()
                         && edit_manifest.is_none()
@@ -2635,7 +2643,7 @@ impl App {
                             }
                         }
                     }
-                }
+                },
                 _ => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
             }
 
@@ -2647,10 +2655,7 @@ impl App {
             }
 
             let visible_terminal = self.state.dock_pane.open
-                && matches!(
-                    self.state.dock_pane.active.as_ref(),
-                    Some(DockTab::Terminal(_))
-                );
+                && matches!(self.state.dock_pane.active.as_ref(), Some(DockTab::Terminal(_)));
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(if visible_terminal {
                     16

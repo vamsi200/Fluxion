@@ -81,7 +81,32 @@ impl ObjectType {
             (Self::DaemonSets(items), Self::DaemonSets(incoming)) => merge!(items, incoming),
             (Self::StatefulSets(items), Self::StatefulSets(incoming)) => merge!(items, incoming),
             (Self::CronJobs(items), Self::CronJobs(incoming)) => merge!(items, incoming),
-            _ => {}
+            (Self::Ingresses(items), Self::Ingresses(incoming)) => merge!(items, incoming),
+            (Self::NetworkPolicies(items), Self::NetworkPolicies(incoming)) => {
+                merge!(items, incoming)
+            },
+            (Self::ConfigMaps(items), Self::ConfigMaps(incoming)) => merge!(items, incoming),
+            (Self::Secrets(items), Self::Secrets(incoming)) => merge!(items, incoming),
+            (Self::ServiceAccounts(items), Self::ServiceAccounts(incoming)) => {
+                merge!(items, incoming)
+            },
+            (Self::NetworkServices(items), Self::NetworkServices(incoming)) => {
+                merge!(items, incoming)
+            },
+            (Self::PersistentVolumes(items), Self::PersistentVolumes(incoming)) => {
+                merge!(items, incoming)
+            },
+            (Self::StorageClasses(items), Self::StorageClasses(incoming)) => {
+                merge!(items, incoming)
+            },
+            (Self::Roles(items), Self::Roles(incoming)) => merge!(items, incoming),
+            (Self::RoleBindings(items), Self::RoleBindings(incoming)) => merge!(items, incoming),
+            (Self::ClusterRoles(items), Self::ClusterRoles(incoming)) => merge!(items, incoming),
+            (Self::ClusterRoleBindings(items), Self::ClusterRoleBindings(incoming)) => {
+                merge!(items, incoming)
+            },
+            (Self::ReplicaSets(items), Self::ReplicaSets(incoming)) => merge!(items, incoming),
+            _ => log::warn!("Ignoring resource delta with mismatched ObjectType variant"),
         }
     }
 
@@ -95,7 +120,19 @@ impl ObjectType {
             Self::DaemonSets(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
             Self::StatefulSets(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
             Self::CronJobs(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
-            _ => {}
+            Self::Ingresses(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::NetworkPolicies(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::ConfigMaps(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::Secrets(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::ServiceAccounts(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::NetworkServices(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::PersistentVolumes(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::StorageClasses(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::Roles(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::RoleBindings(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::ClusterRoles(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::ClusterRoleBindings(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
+            Self::ReplicaSets(items) => Arc::make_mut(items).retain(|item| item.uid != uid),
         }
     }
 
@@ -131,11 +168,33 @@ impl ObjectType {
 
     pub fn search_items(&self) -> Vec<SearchItem> {
         match self {
-            Self::Pods(pods) => pods.iter().map(Pod::search_item).collect(),
-            Self::Namespaces(ns) => ns.iter().map(Namespace::search_item).collect(),
-            Self::Nodes(nd) => nd.iter().map(Node::search_item).collect(),
+            Self::Extra(items) => {
+                items.iter().map(crate::model::extra::ExtraResource::search_item).collect()
+            },
+            Self::Nodes(items) => items.iter().map(Node::search_item).collect(),
+            Self::Namespaces(items) => items.iter().map(Namespace::search_item).collect(),
+            Self::Pods(items) => items.iter().map(Pod::search_item).collect(),
             Self::Deployments(items) => items.iter().map(Deployment::search_item).collect(),
-            _ => Vec::new(),
+            Self::StatefulSets(items) => items.iter().map(StatefulSet::search_item).collect(),
+            Self::DaemonSets(items) => items.iter().map(DaemonSet::search_item).collect(),
+            Self::CronJobs(items) => items.iter().map(CronJob::search_item).collect(),
+            Self::Ingresses(items) => items.iter().map(Ingress::search_item).collect(),
+            Self::NetworkPolicies(items) => items.iter().map(NetworkPolicy::search_item).collect(),
+            Self::ConfigMaps(items) => items.iter().map(ConfigMap::search_item).collect(),
+            Self::Secrets(items) => items.iter().map(Secret::search_item).collect(),
+            Self::ServiceAccounts(items) => items.iter().map(ServiceAccount::search_item).collect(),
+            Self::NetworkServices(items) => items.iter().map(NetworkService::search_item).collect(),
+            Self::PersistentVolumes(items) => {
+                items.iter().map(PersistentVolume::search_item).collect()
+            },
+            Self::StorageClasses(items) => items.iter().map(StorageClass::search_item).collect(),
+            Self::Roles(items) => items.iter().map(Role::search_item).collect(),
+            Self::RoleBindings(items) => items.iter().map(RoleBinding::search_item).collect(),
+            Self::ClusterRoles(items) => items.iter().map(ClusterRole::search_item).collect(),
+            Self::ClusterRoleBindings(items) => {
+                items.iter().map(ClusterRoleBinding::search_item).collect()
+            },
+            Self::ReplicaSets(items) => items.iter().map(ReplicaSet::search_item).collect(),
         }
     }
 }
@@ -207,6 +266,11 @@ pub enum AppEvent {
     ResourcesFailed(String),
 
     SearchItemsAdded(Vec<SearchItem>),
+    SearchResults {
+        generation: u64,
+        term: String,
+        items: Vec<SearchItem>,
+    },
     SearchDataAdded(Vec<SearchData>),
 
     LiveReset {
@@ -279,6 +343,7 @@ pub enum BackendCommand {
     ConnectCluster,
     LoadResources,
     ReloadConfig,
+    RefreshContexts,
     WatchResources,
     SwitchContext {
         name: String,
