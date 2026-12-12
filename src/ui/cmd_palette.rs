@@ -428,14 +428,18 @@ impl CommandPalette {
                                     .copied()
                                     .filter(|command| command.starts_with(prefix.trim()))
                                     .collect();
+
                                 let mut index = self.selected.min(matches.len().saturating_sub(1));
                                 if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
                                     index = (index + 1).min(matches.len().saturating_sub(1));
                                 }
+
                                 if ctx.input(|i| i.key_pressed(Key::ArrowUp)) {
                                     index = index.saturating_sub(1);
                                 }
+
                                 new_selected = index;
+
                                 for (row, command) in matches.iter().enumerate() {
                                     let response =
                                         ui.selectable_label(row == index, format!("> {command}"));
@@ -529,6 +533,7 @@ impl CommandPalette {
                                 if resp.hovered() && ui.input(|i| i.pointer.delta() != Vec2::ZERO) {
                                     new_selected = row;
                                 }
+
                                 if is_selected
                                     && ctx.input(|i| {
                                         i.key_pressed(Key::ArrowDown) || i.key_pressed(Key::ArrowUp)
