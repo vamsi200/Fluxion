@@ -1,7 +1,4 @@
 #![allow(unused)]
-
-use std::arch::x86_64;
-
 use egui::{Pos2, Stroke, Ui, Vec2};
 use egui::{Rect, RichText};
 
