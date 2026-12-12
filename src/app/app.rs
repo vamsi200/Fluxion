@@ -1417,115 +1417,9 @@ impl App {
                         return;
                     }
 
-                    egui::Panel::bottom("workspace_footer")
-                        .exact_size(30.0)
-                        .frame(
-                            egui::Frame::NONE
-                                .fill(ov_theme.card_bg)
-                                .inner_margin(Margin::symmetric(12, 0)),
-                        )
-                        .show(ui, |ui| {
-                            let rect = ui.max_rect();
-                            ui.painter().hline(
-                                rect.x_range(),
-                                rect.top(),
-                                egui::Stroke::new(1.0, ov_theme.card_border),
-                            );
-                            ui.horizontal_centered(|ui| {
-                                let width = ui.available_width();
-                                let status = &self.state.connection_status;
-                                let short = status
-                                    .split_once(':')
-                                    .map_or(status.as_str(), |(short, _)| short);
-                                let text = format!("{workspace_count} matching resources");
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(text).size(10.0).color(ov_theme.muted),
-                                    )
-                                    .truncate(),
-                                );
-
-                                let (icon, color) = if status == "Connected" {
-                                    (crate::ui::icons::Icon::Check, ov_theme.ok)
-                                } else if status.starts_with("Failed") || status.starts_with("Disconnected") {
-                                    (crate::ui::icons::Icon::Unplug, ov_theme.err)
-                                } else {
-                                    (crate::ui::icons::Icon::Clock, ov_theme.warn)
-                                };
-
-                                let (rect, response) = ui.allocate_exact_size(egui::vec2(14.0, 16.0), egui::Sense::hover());
-                                crate::ui::icons::paint(ui.painter(), icon, rect.center(), 12.0, color);
-                                response.on_hover_text(status);
-
-                                ui.colored_label(color, crate::ui::layout::short_label(short, 24))
-                                    .on_hover_text(status);
-
-                                if let Some((message, until)) = &copy_notice {
-                                    let now = ui.input(|input| input.time);
-                                    if now < *until {
-                                        ui.label(egui::RichText::new(message).size(11.0).color(ov_theme.ok));
-                                        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(*until - now));
-                                    }
-                                }
-
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    egui::RichText::new("Operations Log")
-                                                        .size(11.0),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .clicked()
-                                        {
-                                            self.state.dock_pane.open_operations();
-                                        }
-                                        if let Some(endpoint) = &self.state.forward_endpoint {
-                                            if ui
-                                                .button("Copy forward")
-                                                .on_hover_text(endpoint)
-                                                .clicked()
-                                            {
-                                                ui.ctx().copy_text(
-                                                    endpoint
-                                                        .split(" → ")
-                                                        .next()
-                                                        .unwrap_or(endpoint)
-                                                        .to_string(),
-                                                );
-                                            }
-                                            if ui
-                                                .button("Stop forward")
-                                                .on_hover_text(endpoint)
-                                                .clicked()
-                                            {
-                                                if let Some(backend) = &self.state.backend_handle {
-                                                    let _ = backend.commands.try_send(
-                                                        BackendCommand::StopForward {
-                                                            generation: self.state.live_generation,
-                                                        },
-                                                    );
-                                                }
-                                            }
-                                        }
-                                        if width >= 960.0 {
-                                            ui.label(
-                                                egui::RichText::new(
-                                                    "j/k navigate · Enter inspect · y copy · / filter",
-                                                )
-                                                .size(10.0)
-                                                .color(ov_theme.muted),
-                                            );
-                                        }
-                                    },
-                                );
-                            });
-                        });
-
-                    self.sidebar_ui(ui, &ov_theme);
+                    if sidebar_visible(ui) {
+                        self.sidebar_ui(ui, &ov_theme);
+                    }
 
                     if previous_namespace != self.state.view_state.selected_namespace
                         || previous_view != self.state.view_state.view
@@ -1560,6 +1454,8 @@ impl App {
                         None
                     };
 
+                    // Bottom logs occupy the collection column, not the inspector.
+                    // Preserve the original allocation order for other dock modes.
                     let bottom_dock = self.state.dock_pane.open
                         && self.state.dock_pane.layout == DockLayout::Bottom;
                     let mut panel_open = open_inspect && !expanded_inspector;
@@ -1853,7 +1749,6 @@ impl App {
                                         && input.consume_key(egui::Modifiers::NONE, egui::Key::Y),
                                 )
                             });
-
                             if copy_name {
                                 ui.ctx().copy_text(resource.name.clone());
                                 copy_notice = Some((
@@ -2527,7 +2422,7 @@ impl App {
                             ))
                         {
                             // View all inherits the overview query, even when the destination
-                            // has a previously saved query.
+                            // has a previously saved query. Other scope changes restore normally.
                             if result.overview_jump {
                                 let target = (
                                     self.state.view_state.view,

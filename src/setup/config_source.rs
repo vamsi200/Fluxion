@@ -50,7 +50,15 @@ impl ConfigSourceApp {
             |ui| {
                 p::card(ui, t, |ui| {
                     for (source, label, description) in [
-                        (SelectedLogType::Local, "Default kubeconfig", "~/.kube/config"),
+                        (
+                            SelectedLogType::Local,
+                            "Default kubeconfig",
+                            if cfg!(windows) {
+                                r"%USERPROFILE%\.kube\config"
+                            } else {
+                                "~/.kube/config"
+                            },
+                        ),
                         (
                             SelectedLogType::LoadFromEnv,
                             "Environment variable",
@@ -80,7 +88,11 @@ impl ConfigSourceApp {
                             ui.label(RichText::new("Kubeconfig path").color(t.muted));
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.file_path)
-                                    .hint_text("/path/to/kubeconfig")
+                                    .hint_text(if cfg!(windows) {
+                                        r"C:\path\to\kubeconfig"
+                                    } else {
+                                        "/path/to/kubeconfig"
+                                    })
                                     .desired_width(f32::INFINITY),
                             );
                         },

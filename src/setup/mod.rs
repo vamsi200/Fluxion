@@ -1,7 +1,6 @@
 #![allow(unused)]
 
 use std::{
-    env::home_dir,
     fs::{File, OpenOptions, create_dir, exists},
     io::{Read, Write},
     path::PathBuf,
@@ -37,8 +36,9 @@ pub fn write_init_config(config: &Config) -> anyhow::Result<()> {
     let config_path = CONFIG_PATH.as_path();
     let value = toml::to_string(config)?;
 
-    // Same-directory rename makes a context change atomic on Linux. An interrupted
-    // write cannot truncate the previous config, and inline credentials stay private.
+    // Write beside the destination, then replace it without truncating the old file.
+    // Unix files are created with owner-only permissions; Windows inherits the
+    // per-user configuration directory's ACL.
 
     let temporary = config_path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| -> anyhow::Result<()> {
@@ -176,7 +176,7 @@ impl Config {
 
     fn load_kubeconfig(&self) -> anyhow::Result<Kubeconfig> {
         match &self.config.source {
-            ConfigSource::Local => Ok(Kubeconfig::read()?),
+            ConfigSource::Local => Ok(Kubeconfig::read_from(default_kubeconfig_path()?)?),
 
             ConfigSource::Env => Kubeconfig::from_env()?
                 .ok_or_else(|| anyhow::anyhow!("env:KUBECONFIG did not provide a kubeconfig")),
@@ -264,6 +264,11 @@ async fn build_context_info(config: &Kubeconfig) -> anyhow::Result<Vec<ContextIn
     Ok(contexts)
 }
 
+fn default_kubeconfig_path() -> anyhow::Result<PathBuf> {
+    let dirs = directories::BaseDirs::new().context("Unable to determine user home directory")?;
+    Ok(dirs.home_dir().join(".kube").join("config"))
+}
+
 pub async fn get_kube_contexts(
     config_load_type: ConfigLoadType,
 ) -> anyhow::Result<DiscoveredConfig> {
@@ -271,11 +276,8 @@ pub async fn get_kube_contexts(
 
     let (config, config_paths) = match config_load_type {
         ConfigLoadType::Local => {
-            let config = Kubeconfig::read()?;
-
-            let home = home_dir().ok_or_else(|| anyhow::anyhow!("Failed to get user home dir"))?;
-
-            let path = home.join(".kube").join("config");
+            let path = default_kubeconfig_path()?;
+            let config = Kubeconfig::read_from(&path)?;
 
             (config, vec![path.to_string_lossy().into_owned()])
         },
@@ -284,7 +286,7 @@ pub async fn get_kube_contexts(
             let config = Kubeconfig::from_env()?
                 .ok_or_else(|| anyhow::anyhow!("No kubeconfig found in KUBECONFIG"))?;
 
-            let value = std::env::var("KUBECONFIG")?;
+            let value = std::env::var_os("KUBECONFIG").context("KUBECONFIG is not set")?;
 
             let paths = std::env::split_paths(&value)
                 .filter(|p| !p.as_os_str().is_empty())

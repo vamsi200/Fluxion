@@ -56,9 +56,9 @@ pub enum ResourceKind {
 
 impl ToSql for ResourceKind {
     fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
-        Ok(rusqlite::types::ToSqlOutput::Owned(
-            rusqlite::types::Value::Text(format!("{self:?}")),
-        ))
+        Ok(rusqlite::types::ToSqlOutput::Owned(rusqlite::types::Value::Text(format!(
+            "{self:?}"
+        ))))
     }
 }
 
@@ -89,12 +89,10 @@ impl FromSql for ResourceKind {
             "RoleBinding" => Ok(ResourceKind::RoleBinding),
             "ClusterRole" => Ok(ResourceKind::ClusterRole),
             "ClusterRoleBinding" => Ok(ResourceKind::ClusterRoleBinding),
-            other => Err(rusqlite::types::FromSqlError::Other(Box::new(
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    format!("Unknown ResourceKind: {other}"),
-                ),
-            ))),
+            other => Err(rusqlite::types::FromSqlError::Other(Box::new(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Unknown ResourceKind: {other}"),
+            )))),
         }
     }
 }
@@ -352,9 +350,7 @@ fn severity_from_name(value: &str) -> Option<Severity> {
 }
 
 fn application_time(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|t| t.with_timezone(&Utc))
+    DateTime::parse_from_rfc3339(value).ok().map(|t| t.with_timezone(&Utc))
 }
 
 // Parse key=value pairs, including quoted values and common escapes. Reject
@@ -372,10 +368,7 @@ fn logfmt_fields(input: &str) -> Option<std::collections::BTreeMap<String, Strin
             break;
         }
         let mut key = String::new();
-        while chars
-            .peek()
-            .is_some_and(|c| !c.is_whitespace() && *c != '=')
-        {
+        while chars.peek().is_some_and(|c| !c.is_whitespace() && *c != '=') {
             key.push(chars.next()?);
         }
 
@@ -415,10 +408,8 @@ fn logfmt_fields(input: &str) -> Option<std::collections::BTreeMap<String, Strin
 impl LogParse for LogfmtParser {
     fn parse(&self, message: &str) -> Option<ParsedMessage> {
         let fields = logfmt_fields(message)?;
-        let lookup = |keys: &[&str]| {
-            keys.iter()
-                .find_map(|key| fields.get(*key).map(String::as_str))
-        };
+        let lookup =
+            |keys: &[&str]| keys.iter().find_map(|key| fields.get(*key).map(String::as_str));
 
         Some(ParsedMessage {
             app_timestamp: lookup(&["timestamp", "time", "ts", "@timestamp"])
@@ -436,10 +427,8 @@ impl LogParse for JsonLogParser {
     fn parse(&self, message: &str) -> Option<ParsedMessage> {
         let value: serde_json::Value = serde_json::from_str(message).ok()?;
         let fields = value.as_object()?;
-        let lookup = |keys: &[&str]| {
-            keys.iter()
-                .find_map(|key| fields.get(*key).and_then(|v| v.as_str()))
-        };
+        let lookup =
+            |keys: &[&str]| keys.iter().find_map(|key| fields.get(*key).and_then(|v| v.as_str()));
 
         Some(ParsedMessage {
             app_timestamp: lookup(&["timestamp", "time", "ts", "@timestamp"])
@@ -542,10 +531,7 @@ pub async fn fetch_logs(
     timestamp: Option<Timestamp>,
     log_send_channel: &tokio::sync::mpsc::Sender<Vec<RawLog>>,
 ) -> anyhow::Result<Timestamp> {
-    let mut log_params = LogParams {
-        timestamps: true,
-        ..Default::default()
-    };
+    let mut log_params = LogParams { timestamps: true, ..Default::default() };
 
     let (last_ts, mut raw_logs) = match timestamp {
         None => {
@@ -557,7 +543,7 @@ pub async fn fetch_logs(
                         &log_params,
                     )
                     .await?
-                }
+                },
                 _ => anyhow::bail!("Unsupported resource kind: {}", resource.kind.as_str()),
             };
 
@@ -566,7 +552,7 @@ pub async fn fetch_logs(
             }
 
             (last_ts, logs)
-        }
+        },
 
         Some(ts) => {
             log_params.since_time = Some(ts);
@@ -581,7 +567,7 @@ pub async fn fetch_logs(
             let last_ts = logs.last().map(|line| line.timestamp);
 
             (last_ts, logs)
-        }
+        },
     };
 
     let last_ts = raw_logs.last().map(|line| line.timestamp).or(last_ts);
@@ -679,9 +665,7 @@ impl ToSql for ContainerTarget {
     fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
         let encoded = serde_json::to_string(self)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
-        Ok(rusqlite::types::ToSqlOutput::Owned(
-            rusqlite::types::Value::Text(encoded),
-        ))
+        Ok(rusqlite::types::ToSqlOutput::Owned(rusqlite::types::Value::Text(encoded)))
     }
 }
 
@@ -743,17 +727,13 @@ async fn collect_owned_pods(
     let pod_list = pods.list(&ListParams::default()).await?;
 
     for pod in pod_list.items {
-        let owned = pod
-            .metadata
-            .owner_references
-            .as_ref()
-            .is_some_and(|owners| {
-                owners.iter().any(|owner| {
-                    owner.uid == owner_uid
-                        && owner.kind == owner_kind
-                        && owner.controller.unwrap_or(false)
-                })
-            });
+        let owned = pod.metadata.owner_references.as_ref().is_some_and(|owners| {
+            owners.iter().any(|owner| {
+                owner.uid == owner_uid
+                    && owner.kind == owner_kind
+                    && owner.controller.unwrap_or(false)
+            })
+        });
 
         if owned {
             collect_pod_containers(pod, cluster_id, targets);
@@ -817,7 +797,7 @@ pub async fn resolve_capture_targets(
                             });
                         }
                     }
-                }
+                },
 
                 ResourceKind::Deployment => {
                     let namespace = resource
@@ -865,15 +845,11 @@ pub async fn resolve_capture_targets(
 
                     for pod in pod_list.items {
                         let is_deployment =
-                            pod.metadata
-                                .owner_references
-                                .as_ref()
-                                .is_some_and(|owners| {
-                                    owners.iter().any(|owner| {
-                                        owner.kind == "ReplicaSet"
-                                            && owned_rs_uids.contains(&owner.uid)
-                                    })
-                                });
+                            pod.metadata.owner_references.as_ref().is_some_and(|owners| {
+                                owners.iter().any(|owner| {
+                                    owner.kind == "ReplicaSet" && owned_rs_uids.contains(&owner.uid)
+                                })
+                            });
 
                         if !is_deployment {
                             continue;
@@ -911,7 +887,7 @@ pub async fn resolve_capture_targets(
                             });
                         }
                     }
-                }
+                },
 
                 ResourceKind::Service => {
                     let namespace = resource
@@ -944,9 +920,8 @@ pub async fn resolve_capture_targets(
                             .collect::<Vec<_>>()
                             .join(",");
 
-                        let pod_list = pods
-                            .list(&ListParams::default().labels(&selector_string))
-                            .await?;
+                        let pod_list =
+                            pods.list(&ListParams::default().labels(&selector_string)).await?;
 
                         for pod in pod_list.items {
                             let Some(pod_uid) = pod.metadata.uid else {
@@ -982,7 +957,7 @@ pub async fn resolve_capture_targets(
                             }
                         }
                     }
-                }
+                },
 
                 ResourceKind::ReplicaSet
                 | ResourceKind::StatefulSet
@@ -1011,7 +986,7 @@ pub async fn resolve_capture_targets(
                         &mut container_targets,
                     )
                     .await?;
-                }
+                },
 
                 ResourceKind::CronJob => {
                     use k8s_openapi::api::batch::v1::Job;
@@ -1027,11 +1002,8 @@ pub async fn resolve_capture_targets(
                     let job_list = jobs.list(&ListParams::default()).await?;
 
                     for job in job_list.items {
-                        let belongs_to_cronjob = job
-                            .metadata
-                            .owner_references
-                            .as_ref()
-                            .is_some_and(|owners| {
+                        let belongs_to_cronjob =
+                            job.metadata.owner_references.as_ref().is_some_and(|owners| {
                                 owners.iter().any(|owner| {
                                     owner.kind == "CronJob"
                                         && owner.uid == resource.uid
@@ -1057,19 +1029,16 @@ pub async fn resolve_capture_targets(
                         )
                         .await?;
                     }
-                }
+                },
 
                 _ => anyhow::bail!(
                     "Resource kind {} cannot resolve container logs",
                     resource.kind.as_str()
                 ),
             }
-        }
+        },
 
-        CaptureTarget::Namespace {
-            cluster_id,
-            namespace,
-        } => {
+        CaptureTarget::Namespace { cluster_id, namespace } => {
             anyhow::ensure!(
                 *cluster_id == requested_cluster,
                 "Capture target belongs to another cluster"
@@ -1082,13 +1051,9 @@ pub async fn resolve_capture_targets(
             for pod in pods.items {
                 collect_pod_containers(pod, *cluster_id, &mut container_targets);
             }
-        }
+        },
 
-        CaptureTarget::LabelSelector {
-            cluster_id,
-            namespace,
-            selector,
-        } => {
+        CaptureTarget::LabelSelector { cluster_id, namespace, selector } => {
             anyhow::ensure!(
                 *cluster_id == requested_cluster,
                 "Capture target belongs to another cluster"
@@ -1104,7 +1069,7 @@ pub async fn resolve_capture_targets(
             for pod in pods.items {
                 collect_pod_containers(pod, *cluster_id, &mut container_targets);
             }
-        }
+        },
     };
 
     Ok(container_targets)

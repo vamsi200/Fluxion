@@ -204,235 +204,249 @@ async fn spawn_cluster_fetcher(
 
     loop {
         let command = tokio::select! {
-            command = rx.recv() => match command {
-                Some(command) => command,
-                None => break
-            },
-            _ = retention.tick() => {
-                if let Err(error) = Fluxion::db::history::prune(&mut connection, Fluxion::db::history::now()) {
-                    let _ = tx.send(AppEvent::BackendError(format!("History retention failed: {error}"))).await;
-                }
-                if let Err(error) = Fluxion::db::capture::prune(&mut connection) {
-                    let _ = tx.send(AppEvent::BackendError(format!("Raw-log retention failed: {error}"))).await;
-                }
-                continue;
-            }
-
-            Some(message) = watch_rx.recv() => {
-                if message.generation != generation {
-                    continue;
-                }
-
-                let Some(cluster_id) = cluster_id_main else {
-                    continue;
-                };
-
-                let kind = message.kind;
-                let result = match message.update {
-                    WatchUpdate::Snapshot(object) => {
-                        Fluxion::cluster::init::replace_snapshot(&mut connection, object.clone(), cluster_id, &kind).map(|()| {
-                            snapshots.insert(kind.clone(), object);
-                            dirty.insert(kind.clone());
-                            health.remove(&kind);
-                        })
+                    command = rx.recv() => match command {
+                        Some(command) => command,
+                        None => break
+                    },
+                    _ = retention.tick() => {
+                        if let Err(error) = Fluxion::db::history::prune(&mut connection, Fluxion::db::history::now()) {
+                            let _ = tx.send(AppEvent::BackendError(format!("History retention failed: {error}"))).await;
+                        }
+                        if let Err(error) = Fluxion::db::capture::prune(&mut connection) {
+                            let _ = tx.send(AppEvent::BackendError(format!("Raw-log retention failed: {error}"))).await;
+                        }
+                        continue;
                     }
-                    update @ (WatchUpdate::Added(_) | WatchUpdate::Modified(_)) => {
-                        let (object,
-                            source) = match update {
-                            WatchUpdate::Added(o) => (o,
-                                "added"),
-                            WatchUpdate::Modified(o) => (o,
-                                "modified"),
-                            _ => unreachable!()
+
+                    Some(message) = watch_rx.recv() => {
+                        if message.generation != generation {
+                            continue;
+                        }
+
+                        let Some(cluster_id) = cluster_id_main else {
+                            continue;
                         };
-                        Fluxion::cluster::init::write_observed(&mut connection, object.clone(), cluster_id, source).map(|()| {
-                            if let Some(snapshot) = snapshots.get_mut(&kind) {
-                                snapshot.merge(object);
-                                dirty.insert(kind.clone());
+
+                        let kind = message.kind;
+                        let result = match message.update {
+        WatchUpdate::Snapshot(object) => {
+            let started = std::time::Instant::now();
+
+            Fluxion::cluster::init::replace_snapshot(
+                &mut connection,
+                object.clone(),
+                cluster_id,
+                &kind,
+            )
+            .map(|()| {
+                eprintln!(
+                    "[startup] {:?}: persistence took {:?}",
+                    kind,
+                    started.elapsed(),
+                );
+
+                snapshots.insert(kind.clone(), object);
+                dirty.insert(kind.clone());
+                health.remove(&kind);
+            })
+        }
+                            update @ (WatchUpdate::Added(_) | WatchUpdate::Modified(_)) => {
+                                let (object,
+                                    source) = match update {
+                                    WatchUpdate::Added(o) => (o,
+                                        "added"),
+                                    WatchUpdate::Modified(o) => (o,
+                                        "modified"),
+                                    _ => unreachable!()
+                                };
+                                Fluxion::cluster::init::write_observed(&mut connection, object.clone(), cluster_id, source).map(|()| {
+                                    if let Some(snapshot) = snapshots.get_mut(&kind) {
+                                        snapshot.merge(object);
+                                        dirty.insert(kind.clone());
+                                    }
+                            }) },
+                            WatchUpdate::Delete(uid) => Fluxion::cluster::init::delete_observed(&mut connection, cluster_id, &uid).map(|_| {
+                                if let Some(snapshot) = snapshots.get_mut(&kind) {
+                                    snapshot.remove_uid(&uid);
+                                    dirty.insert(kind.clone());
+                                }
+                            }),
+                            WatchUpdate::Unavailable(error) => {
+                                if !matches!(health.get(&kind), Some(Err(_))) {
+                                    record_history_activity(&connection,
+                                        cluster_id,
+                                        "watch_gap",
+                                        Some(&kind),
+                                        "Watch interrupted; intermediate changes may be missing",
+                                        &tx);
+                                }
+                                health.insert(kind.clone(), Err(error)); Ok(())
+                            },
+                            WatchUpdate::Watching => {
+                                if snapshots.contains_key(&kind) && !matches!(health.get(&kind), Some(Ok(()))) {
+                                    record_history_activity(&connection, cluster_id, "watch_ready", Some(&kind), "LIST reconciled and watch opened", &tx);
+                                    health.insert(kind.clone(), Ok(()));
+                                }
+                                Ok(())
+                            },
+                            WatchUpdate::Request(command) => {
+                                let _ = tx.send(AppEvent::CommandRecorded {
+                                    time: chrono::Utc::now().to_rfc3339(),
+                                    command
+                                }).await;
+                                continue;
                             }
-                    }) },
-                    WatchUpdate::Delete(uid) => Fluxion::cluster::init::delete_observed(&mut connection, cluster_id, &uid).map(|_| {
-                        if let Some(snapshot) = snapshots.get_mut(&kind) {
-                            snapshot.remove_uid(&uid);
-                            dirty.insert(kind.clone());
+                        };
+
+                        if result.is_ok() && kind == ResourceKind::Pod && dirty.contains(&kind) {
+                            capture_pods_changed = true;
                         }
-                    }),
-                    WatchUpdate::Unavailable(error) => {
-                        if !matches!(health.get(&kind), Some(Err(_))) {
-                            record_history_activity(&connection,
-                                cluster_id,
-                                "watch_gap",
-                                Some(&kind),
-                                "Watch interrupted; intermediate changes may be missing",
-                                &tx);
+
+                        if let Err(error) = result {
+                            health.insert(kind.clone(), Err(format!("Cache write failed: {error}")));
+                            record_history_activity(&connection, cluster_id, "watch_gap", None, "Cache write failed; resynchronizing all watches", &tx);
+
+                            // A dropped database delta invalidates subsequent resource versions.
+                            // Restart all watches so their next complete LIST repairs the cache.
+                            stop_forward(&mut forward_task).await;
+                            capture_supervisor.stop().await;
+
+                            if let Some(old) = supervisor.take() {
+                                old.stop().await;
+                            }
+
+                            if let Err(cleanup) = stop_live_logs(&mut log_reader_task,
+                                &mut log_writer_task,
+                                &mut live_log_session,
+                                &mut connection).await {
+                                log::error!("Log cleanup failed: {cleanup}");
+                            }
+
+                            generation += 1;
+                            snapshots.clear();
+                            health.clear();
+                            dirty.clear();
+                            initial_ready = false;
+                            last_status.clear();
+
+                            // Current-state cache only. Historical tables are not touched.
+                            if let Err(clear_error) = connection.execute("DELETE FROM resources WHERE cluster_id = ?1",
+                                [cluster_id]) {
+                                log::error!("Cache reset failed: {clear_error}");
+                            }
+
+                            let _ = tx.send(AppEvent::LiveReset {
+                                generation,
+                                request: None
+                            }).await;
+
+                            let _ = tx.send(AppEvent::ConnectionStatus {
+                                generation,
+                                status: format!("Resynchronizing: {error}")
+                            }).await;
+
+                            tokio::time::sleep(Duration::from_secs(1)).await;
+
+                            if let Some(active) = &cluster {
+                                let context_names = context_names_for(&active.context);
+                                let _ = tx.send(AppEvent::ContextInfo(Context {
+                                    context_id: cluster_id,
+                                    selected_context: active.context.clone(),
+                                    context_names
+                                })).await;
+                                supervisor = Some(WatchSupervisor::start(active.client.clone(), generation, watch_tx.clone()));
+                            }
                         }
-                        health.insert(kind.clone(), Err(error)); Ok(())
-                    },
-                    WatchUpdate::Watching => {
-                        if snapshots.contains_key(&kind) && !matches!(health.get(&kind), Some(Ok(()))) {
-                            record_history_activity(&connection, cluster_id, "watch_ready", Some(&kind), "LIST reconciled and watch opened", &tx);
-                            health.insert(kind.clone(), Ok(()));
+
+                        storage.lru_cache.invalidate_all();
+                        continue;
+                    }
+
+                    _ = publish.tick() => {
+                        if forward_task.as_ref().is_some_and(|task|task.0.is_finished()) {
+                            stop_forward(&mut forward_task).await;
+                            let _ = tx.send(AppEvent::ForwardStatus {
+                                generation,
+                                endpoint: None
+                            }).await;
                         }
-                        Ok(())
-                    },
-                    WatchUpdate::Request(command) => {
-                        let _ = tx.send(AppEvent::CommandRecorded {
-                            time: chrono::Utc::now().to_rfc3339(),
-                            command
-                        }).await;
+
+                        if supervisor.is_none() {
+                            continue;
+                        }
+
+                        if let (Some(id), Some(active), Some(config)) = (cluster_id_main, cluster.as_ref(), capture_config.as_mut()) {
+                            if let Some(ObjectType::Pods(pods)) = snapshots.get(&ResourceKind::Pod) {
+                                if matches!(health.get(&ResourceKind::Pod), Some(Ok(()))) {
+                                    if capture_pods_changed {
+                                        capture_pods_changed = false;
+                                        if !config.manual.is_empty() {
+                                            match Fluxion::db::capture::remove_absent(&mut connection,
+                                                id,
+                                                pods).and_then(|()|Fluxion::db::capture::config(&connection,
+                                                id)) {
+                                                Ok(updated)=> {
+                                                    *config = updated;
+                                                },
+                                                Err(error)=> {
+                                                    capture_pods_changed = true;
+                                                    let _ = tx.try_send(AppEvent::BackendError(format!("Capture target reconciliation failed: {error}")));
+                                                }
+                                            }
+                                        }
+                                    }
+                                    capture_supervisor.tick(&active.client, id, pods.clone(), config, &log_pool).await;
+                                } else {
+                                    capture_supervisor.stop().await;
+                                }
+                            } else {
+                                capture_supervisor.stop().await;
+                            }
+                        }
+
+                        for kind in dirty.drain() {
+                            if let Some(object) = snapshots.get(&kind) {
+                                if tx.send(AppEvent::LiveSnapshot {
+                                    generation,
+                                    kind,
+                                    object: object.clone()
+                                }).await.is_err() {
+                                    return;
+                                }
+                            }
+                        }
+
+                        let mut failures: Vec<_> = health.iter().filter_map(|(kind,
+                            result)| result.as_ref().err().map(|error| format!("{kind:?}: {error}"))).collect();
+
+                        failures.sort();
+
+                        let status = if !failures.is_empty() {
+                            format!("Degraded / retrying: {}", failures.join("; "))
+                        }
+                        else if health.len() < WATCH_COUNT {
+                            format!("Synchronizing {}/{}", health.len(), WATCH_COUNT)
+                        }
+                        else {
+                            "Connected".to_string()
+                        };
+
+                        if status != last_status {
+                            last_status = status.clone();
+                            let _ = tx.send(AppEvent::ConnectionStatus {
+                                generation,
+                                status
+                            }).await;
+                        }
+
+                        if !initial_ready && health.len() == WATCH_COUNT {
+                            initial_ready = true;
+                            let _ = tx.send(AppEvent::ResourcesLoaded).await;
+                        }
+
                         continue;
                     }
                 };
-
-                if result.is_ok() && kind == ResourceKind::Pod && dirty.contains(&kind) {
-                    capture_pods_changed = true;
-                }
-
-                if let Err(error) = result {
-                    health.insert(kind.clone(), Err(format!("Cache write failed: {error}")));
-                    record_history_activity(&connection, cluster_id, "watch_gap", None, "Cache write failed; resynchronizing all watches", &tx);
-
-                    // A dropped database delta invalidates subsequent resource versions.
-                    // Restart all watches so their next complete LIST repairs the cache.
-                    stop_forward(&mut forward_task).await;
-                    capture_supervisor.stop().await;
-
-                    if let Some(old) = supervisor.take() {
-                        old.stop().await;
-                    }
-
-                    if let Err(cleanup) = stop_live_logs(&mut log_reader_task,
-                        &mut log_writer_task,
-                        &mut live_log_session,
-                        &mut connection).await {
-                        log::error!("Log cleanup failed: {cleanup}");
-                    }
-
-                    generation += 1;
-                    snapshots.clear();
-                    health.clear();
-                    dirty.clear();
-                    initial_ready = false;
-                    last_status.clear();
-
-                    // Current-state cache only. Historical tables are not touched.
-                    if let Err(clear_error) = connection.execute("DELETE FROM resources WHERE cluster_id = ?1",
-                        [cluster_id]) {
-                        log::error!("Cache reset failed: {clear_error}");
-                    }
-
-                    let _ = tx.send(AppEvent::LiveReset {
-                        generation,
-                        request: None
-                    }).await;
-
-                    let _ = tx.send(AppEvent::ConnectionStatus {
-                        generation,
-                        status: format!("Resynchronizing: {error}")
-                    }).await;
-
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-
-                    if let Some(active) = &cluster {
-                        let context_names = context_names_for(&active.context);
-                        let _ = tx.send(AppEvent::ContextInfo(Context {
-                            context_id: cluster_id,
-                            selected_context: active.context.clone(),
-                            context_names
-                        })).await;
-                        supervisor = Some(WatchSupervisor::start(active.client.clone(), generation, watch_tx.clone()));
-                    }
-                }
-
-                storage.lru_cache.invalidate_all();
-                continue;
-            }
-
-            _ = publish.tick() => {
-                if forward_task.as_ref().is_some_and(|task|task.0.is_finished()) {
-                    stop_forward(&mut forward_task).await;
-                    let _ = tx.send(AppEvent::ForwardStatus {
-                        generation,
-                        endpoint: None
-                    }).await;
-                }
-
-                if supervisor.is_none() {
-                    continue;
-                }
-
-                if let (Some(id), Some(active), Some(config)) = (cluster_id_main, cluster.as_ref(), capture_config.as_mut()) {
-                    if let Some(ObjectType::Pods(pods)) = snapshots.get(&ResourceKind::Pod) {
-                        if matches!(health.get(&ResourceKind::Pod), Some(Ok(()))) {
-                            if capture_pods_changed {
-                                capture_pods_changed = false;
-                                if !config.manual.is_empty() {
-                                    match Fluxion::db::capture::remove_absent(&mut connection,
-                                        id,
-                                        pods).and_then(|()|Fluxion::db::capture::config(&connection,
-                                        id)) {
-                                        Ok(updated)=> {
-                                            *config = updated;
-                                        },
-                                        Err(error)=> {
-                                            capture_pods_changed = true;
-                                            let _ = tx.try_send(AppEvent::BackendError(format!("Capture target reconciliation failed: {error}")));
-                                        }
-                                    }
-                                }
-                            }
-                            capture_supervisor.tick(&active.client, id, pods.clone(), config, &log_pool).await;
-                        } else {
-                            capture_supervisor.stop().await;
-                        }
-                    } else {
-                        capture_supervisor.stop().await;
-                    }
-                }
-
-                for kind in dirty.drain() {
-                    if let Some(object) = snapshots.get(&kind) {
-                        if tx.send(AppEvent::LiveSnapshot {
-                            generation,
-                            kind,
-                            object: object.clone()
-                        }).await.is_err() {
-                            return;
-                        }
-                    }
-                }
-
-                let mut failures: Vec<_> = health.iter().filter_map(|(kind,
-                    result)| result.as_ref().err().map(|error| format!("{kind:?}: {error}"))).collect();
-
-                failures.sort();
-
-                let status = if !failures.is_empty() {
-                    format!("Degraded / retrying: {}", failures.join("; "))
-                }
-                else if health.len() < WATCH_COUNT {
-                    format!("Synchronizing {}/{}", health.len(), WATCH_COUNT)
-                }
-                else {
-                    "Connected".to_string()
-                };
-
-                if status != last_status {
-                    last_status = status.clone();
-                    let _ = tx.send(AppEvent::ConnectionStatus {
-                        generation,
-                        status
-                    }).await;
-                }
-
-                if !initial_ready && health.len() == WATCH_COUNT {
-                    initial_ready = true;
-                    let _ = tx.send(AppEvent::ResourcesLoaded).await;
-                }
-
-                continue;
-            }
-        };
 
         match command {
             BackendCommand::RefreshContexts => {
@@ -1593,6 +1607,7 @@ async fn spawn_cluster_fetcher(
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     env_logger::init();
+    init_dirs()?;
     // println!("{:?}", storage.search(1, "a2d548cc-").await?);
     // panic!();
     // let needle = "test";
