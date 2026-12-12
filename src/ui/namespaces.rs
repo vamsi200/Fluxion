@@ -114,10 +114,7 @@ fn configmap_rows(cms: &[ConfigMap]) -> Vec<Row> {
     cms.iter()
         .map(|c| Row {
             name: c.name.clone(),
-            cells: vec![
-                Cell::plain(format!("{} keys", c.keys)),
-                Cell::plain(c.age().clone()),
-            ],
+            cells: vec![Cell::plain(format!("{} keys", c.keys)), Cell::plain(c.age().clone())],
         })
         .collect()
 }
@@ -451,7 +448,7 @@ pub fn make_namespace_data(
         match pod_health(pod).0 {
             Health::Err => failing += 1,
             Health::Ok => running += 1,
-            _ => {}
+            _ => {},
         }
     }
 
@@ -491,11 +488,7 @@ struct Cell {
 
 impl Cell {
     fn plain(s: impl Into<String>) -> Self {
-        Self {
-            text: s.into(),
-            color: None,
-            dot: false,
-        }
+        Self { text: s.into(), color: None, dot: false }
     }
     fn health(s: impl Into<String>, c: Color32) -> Self {
         Self {
@@ -523,133 +516,115 @@ fn boxed_table(
 ) {
     let base = ui.make_persistent_id(salt);
 
-    egui::Frame::NONE
-        .stroke(Stroke::new(1.0, t.card_border))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
+    egui::Frame::NONE.stroke(Stroke::new(1.0, t.card_border)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing = Vec2::new(0.0, 0.0);
 
-            let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
-                ui.ctx(),
-                base.with("collapse"),
-                true,
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(
+            ui.ctx(),
+            base.with("collapse"),
+            true,
+        );
+
+        // header strip
+        egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let open = state.is_open();
+            let r = ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(if open { "[-] " } else { "[+] " })
+                        .monospace()
+                        .size(10.0)
+                        .color(t.muted),
+                );
+                ui.label(RichText::new(kind).monospace().strong().color(t.title));
+                ui.label(RichText::new(format!(" [{total}]")).monospace().size(9.0).color(t.muted));
+                ui.add_space((ui.available_width() - 90.0).max(0.0));
+                if bordered_button(ui, t, "View all → ", true) {
+                    // on_nav(kind, "");
+                }
+            });
+            if r.response.interact(Sense::click()).clicked() {
+                state.toggle(ui);
+            }
+        });
+
+        state.show_body_unindented(ui, |ui| {
+            ui.painter().hline(
+                ui.max_rect().x_range(),
+                ui.cursor().top(),
+                Stroke::new(1.0, t.card_border),
             );
 
-            // header strip
-            egui::Frame::NONE
-                .inner_margin(egui::Margin::symmetric(10, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let open = state.is_open();
-                    let r = ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(if open { "[-] " } else { "[+] " })
-                                .monospace()
-                                .size(10.0)
-                                .color(t.muted),
-                        );
-                        ui.label(RichText::new(kind).monospace().strong().color(t.title));
-                        ui.label(
-                            RichText::new(format!(" [{total}]"))
-                                .monospace()
-                                .size(9.0)
-                                .color(t.muted),
-                        );
-                        ui.add_space((ui.available_width() - 90.0).max(0.0));
-                        if bordered_button(ui, t, "View all → ", true) {
+            egui::Frame::NONE.inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                egui::ScrollArea::horizontal().id_salt(base.with("scroll")).show(ui, |ui| {
+                    egui::Grid::new(base.with("grid"))
+                        .num_columns(headers.len())
+                        .spacing([28.0, 7.0])
+                        .show(ui, |ui| {
+                            for h in headers {
+                                ui.label(
+                                    RichText::new(h.to_uppercase())
+                                        .monospace()
+                                        .size(9.0)
+                                        .color(t.muted),
+                                );
+                            }
+                            ui.end_row();
+
+                            for row in &rows {
+                                let name = ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&row.name)
+                                            .monospace()
+                                            .strong()
+                                            .color(t.title),
+                                    )
+                                    .sense(Sense::click()),
+                                );
+                                if name.clicked() {
+                                    // on_nav(kind, &row.name);
+                                }
+                                name.on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                for c in &row.cells {
+                                    let col = c.color.unwrap_or(t.value);
+                                    let txt = if c.dot {
+                                        format!("● {}", c.text)
+                                    } else {
+                                        c.text.clone()
+                                    };
+                                    ui.label(RichText::new(txt).monospace().size(11.0).color(col));
+                                }
+                                ui.end_row();
+                            }
+                        });
+
+                    if total > rows.len() {
+                        ui.add_space(6.0);
+                        if ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new(format!(
+                                        "+ {} more entries → ",
+                                        total - rows.len()
+                                    ))
+                                    .size(10.0)
+                                    .color(t.muted),
+                                )
+                                .sense(Sense::click()),
+                            )
+                            .clicked()
+                        {
                             // on_nav(kind, "");
                         }
-                    });
-                    if r.response.interact(Sense::click()).clicked() {
-                        state.toggle(ui);
                     }
                 });
-
-            state.show_body_unindented(ui, |ui| {
-                ui.painter().hline(
-                    ui.max_rect().x_range(),
-                    ui.cursor().top(),
-                    Stroke::new(1.0, t.card_border),
-                );
-
-                egui::Frame::NONE
-                    .inner_margin(egui::Margin::symmetric(10, 6))
-                    .show(ui, |ui| {
-                        egui::ScrollArea::horizontal()
-                            .id_salt(base.with("scroll"))
-                            .show(ui, |ui| {
-                                egui::Grid::new(base.with("grid"))
-                                    .num_columns(headers.len())
-                                    .spacing([28.0, 7.0])
-                                    .show(ui, |ui| {
-                                        for h in headers {
-                                            ui.label(
-                                                RichText::new(h.to_uppercase())
-                                                    .monospace()
-                                                    .size(9.0)
-                                                    .color(t.muted),
-                                            );
-                                        }
-                                        ui.end_row();
-
-                                        for row in &rows {
-                                            let name = ui.add(
-                                                egui::Label::new(
-                                                    RichText::new(&row.name)
-                                                        .monospace()
-                                                        .strong()
-                                                        .color(t.title),
-                                                )
-                                                .sense(Sense::click()),
-                                            );
-                                            if name.clicked() {
-                                                // on_nav(kind, &row.name);
-                                            }
-                                            name.on_hover_cursor(egui::CursorIcon::PointingHand);
-
-                                            for c in &row.cells {
-                                                let col = c.color.unwrap_or(t.value);
-                                                let txt = if c.dot {
-                                                    format!("● {}", c.text)
-                                                } else {
-                                                    c.text.clone()
-                                                };
-                                                ui.label(
-                                                    RichText::new(txt)
-                                                        .monospace()
-                                                        .size(11.0)
-                                                        .color(col),
-                                                );
-                                            }
-                                            ui.end_row();
-                                        }
-                                    });
-
-                                if total > rows.len() {
-                                    ui.add_space(6.0);
-                                    if ui
-                                        .add(
-                                            egui::Label::new(
-                                                RichText::new(format!(
-                                                    "+ {} more entries → ",
-                                                    total - rows.len()
-                                                ))
-                                                .size(10.0)
-                                                .color(t.muted),
-                                            )
-                                            .sense(Sense::click()),
-                                        )
-                                        .clicked()
-                                    {
-                                        // on_nav(kind, "");
-                                    }
-                                }
-                            });
-                    });
             });
-
-            state.store(ui.ctx());
         });
+
+        state.store(ui.ctx());
+    });
 
     ui.add_space(12.0);
 }

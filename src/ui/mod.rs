@@ -17,12 +17,21 @@ use crate::{
     ui::{namespaces::NamespaceMetadata, themes::FluxionTheme},
 };
 
+pub mod capture;
 pub mod cmd_palette;
+pub mod collection;
+pub mod components;
+pub mod copy_picker;
 pub mod daemonsets;
 pub mod deployments;
 pub mod history_and_retention;
+pub mod history_browser;
+pub mod icons;
 pub mod inspection;
+pub mod interaction;
+pub mod layout;
 pub mod logs;
+pub mod motion;
 pub mod namespaces;
 pub mod nodes;
 pub mod overview;
@@ -31,6 +40,7 @@ pub mod search;
 pub mod terminal;
 pub mod themes;
 pub mod ui_error;
+pub mod yaml_view;
 
 pub mod colors {
     use eframe::egui::Color32;
@@ -62,11 +72,7 @@ pub struct Button<'a> {
 
 impl<'a> Button<'a> {
     pub fn new(text: &'a str) -> Self {
-        Self {
-            text,
-            enabled: true,
-            min_width: 0.0,
-        }
+        Self { text, enabled: true, min_width: 0.0 }
     }
 
     pub fn enabled(mut self, enabled: bool) -> Self {
@@ -99,6 +105,7 @@ impl<'a> egui::Widget for Button<'a> {
         } else {
             egui::Sense::hover()
         };
+
         let (rect, response) = ui.allocate_exact_size(size, sense);
 
         if ui.is_rect_visible(rect) {
@@ -139,7 +146,7 @@ impl<'a> egui::Widget for Button<'a> {
     }
 }
 
-#[derive(PartialEq, Clone, Copy, Default, Debug)]
+#[derive(PartialEq, Eq, Hash, Clone, Copy, Default, Debug)]
 pub enum View {
     #[default]
     Overview,
@@ -147,11 +154,37 @@ pub enum View {
     Namespaces,
     Pods,
     Deployments,
+    StatefulSets,
+    DaemonSets,
+    CronJobs,
+    Jobs,
+    ReplicaSets,
+    Services,
+    Ingresses,
+    NetworkPolicies,
+    ConfigMaps,
+    Secrets,
+    PersistentVolumeClaims,
+    ServiceAccounts,
+    PersistentVolumes,
+    StorageClasses,
+    Roles,
+    RoleBindings,
+    ClusterRoles,
+    ClusterRoleBindings,
 }
 
 impl View {
     pub fn is_namespaced(&self) -> bool {
-        !matches!(self, View::Nodes)
+        !matches!(
+            self,
+            View::Nodes
+                | View::Namespaces
+                | View::PersistentVolumes
+                | View::StorageClasses
+                | View::ClusterRoles
+                | View::ClusterRoleBindings
+        )
     }
 }
 
@@ -214,42 +247,6 @@ pub struct GroupOpen {
     pods: bool,
 }
 
-fn group(
-    ui: &mut egui::Ui,
-    open: &mut bool,
-    label: &str,
-    add_contents: impl FnOnce(&mut egui::Ui),
-) {
-    ui.add_space(6.0);
-
-    let arrow = if *open { "▼" } else { "▶" };
-    let resp = ui
-        .horizontal(|ui| {
-            ui.add_space(6.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(format!("{arrow} {}", label.to_uppercase()))
-                        .monospace()
-                        .color(colors::FG_3)
-                        .size(10.0),
-                )
-                .sense(Sense::click())
-                .selectable(false),
-            )
-        })
-        .inner;
-
-    if resp.clicked() {
-        *open = !*open;
-    }
-
-    if *open {
-        ui.indent(label, |ui| {
-            add_contents(ui);
-        });
-    }
-}
-
 #[derive(Debug, Clone, Copy)]
 struct ItemResponse {
     hovered: bool,
@@ -268,37 +265,78 @@ fn nav_item(
     count: Option<usize>,
     active: bool,
 ) -> NavResponse {
-    let size = Vec2::new(ui.available_width(), 24.0);
+    let size = Vec2::new(ui.available_width().max(1.0), 28.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
 
     if active {
-        ui.painter().rect_filled(rect, 0.0, t.raised);
-        let bar = egui::Rect::from_min_size(rect.min, Vec2::new(3.0, rect.height()));
-        ui.painter().rect_filled(bar, 0.0, t.card_border);
-    } else if resp.hovered() {
-        ui.painter().rect_filled(rect, 0.0, t.raised);
+        ui.painter().rect_filled(rect, 2.0, t.selection);
+        let bar = egui::Rect::from_min_size(rect.min, Vec2::new(2.0, rect.height()));
+        ui.painter().rect_filled(bar, 0.0, t.accent);
+    } else {
+        let fill = motion::hover(&resp, Color32::TRANSPARENT, t.raised);
+        ui.painter().rect_filled(rect, 2.0, fill);
     }
 
+    components::focus_ring(ui, t, &resp);
+
     let fg = if active { t.title } else { t.value };
-    ui.painter().text(
-        Pos2::new(rect.left() + 12.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        FontId::monospace(11.0),
-        fg,
+    let count_color = if active { t.secondary() } else { t.muted };
+    let count_galley = count
+        .map(|n| ui.painter().layout_no_wrap(n.to_string(), FontId::monospace(11.0), count_color));
+
+    let count_width = count_galley.as_ref().map_or(0.0, |g| g.size().x + 18.0);
+    let text_rect = egui::Rect::from_min_max(
+        rect.min,
+        egui::pos2((rect.right() - count_width.max(8.0)).max(rect.left()), rect.bottom()),
     );
 
-    if let Some(n) = count {
-        ui.painter().text(
-            Pos2::new(rect.right() - 8.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            format!("[{n}]"),
-            FontId::monospace(9.0),
-            t.muted,
+    let font = FontId::proportional(13.0);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
+
+    if let Some(icon) = icons::navigation(label) {
+        icons::paint(
+            ui.painter(),
+            icon,
+            Pos2::new(rect.left() + 15.0, rect.center().y),
+            14.0,
+            if active { t.accent } else { t.muted },
         );
     }
 
-    resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label_x = rect.left() + 32.0;
+    let clipped = galley.size().x > (text_rect.right() - label_x).max(0.0);
+    ui.painter().with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
+        Pos2::new(label_x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        fg,
+    );
+
+    if let Some(galley) = count_galley {
+        let pos = Pos2::new(
+            rect.right() - 8.0 - galley.size().x,
+            rect.center().y - galley.size().y / 2.0,
+        );
+        ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())).galley(
+            pos,
+            galley,
+            count_color,
+        );
+    }
+
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::WidgetType::SelectableLabel,
+            ui.is_enabled(),
+            active,
+            label,
+        )
+    });
+
+    let hover = resp.clone().on_hover_cursor(egui::CursorIcon::PointingHand);
+    if clipped {
+        hover.on_hover_text(label);
+    }
+
     NavResponse {
         hovered: resp.hovered(),
         clicked: resp.clicked(),
@@ -306,112 +344,257 @@ fn nav_item(
 }
 
 fn section_label(ui: &mut egui::Ui, t: &OvTheme, text: &str) {
-    ui.add_space(8.0);
-    let y = ui.cursor().top();
-    let x = ui.max_rect().x_range();
-    ui.painter().extend(Shape::dashed_line(
-        &[Pos2::new(x.min, y), Pos2::new(x.max, y)],
-        Stroke::new(1.0, t.card_border),
-        3.0,
-        3.0,
-    ));
-    ui.add_space(8.0);
-
+    ui.add_space(9.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.label(
-            RichText::new(text.to_uppercase())
-                .monospace()
-                .size(9.0)
-                .color(t.muted),
-        );
+        ui.label(RichText::new(text.to_uppercase()).size(10.0).strong().color(t.muted));
     });
-    ui.add_space(4.0);
+
+    ui.add_space(2.0);
 }
 
-pub fn sidebar(ui: &mut egui::Ui, t: &OvTheme, state: &mut AppState, open: &mut GroupOpen) {
+pub fn sidebar_visible(ui: &egui::Ui) -> bool {
+    ui.ctx().data(|data| {
+        data.get_temp::<bool>(egui::Id::new("fluxion_sidebar_visible")).unwrap_or(true)
+    })
+}
+
+fn set_sidebar_visible(ui: &egui::Ui, visible: bool) {
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(egui::Id::new("fluxion_sidebar_visible"), visible);
+    });
+    ui.ctx().request_repaint();
+}
+
+pub fn sidebar(
+    ui: &mut egui::Ui,
+    t: &OvTheme,
+    state: &mut AppState,
+    _open: &mut GroupOpen,
+    catalog: &collection::Catalog,
+) {
+    use crate::activity::ResourceKind as K;
+    let (_, header_rect) = ui.allocate_space(egui::vec2(ui.available_width(), 28.0));
+
+    layout::region(ui, "sidebar_header", header_rect, |ui| {
+        ui.horizontal_centered(|ui| {
+            ui.add_space(8.0);
+            ui.label(RichText::new("CLUSTER EXPLORER").size(10.0).strong().color(t.muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if components::icon_button(ui, t, icons::Icon::Menu, "Hide cluster explorer", 28.0)
+                    .clicked()
+                {
+                    set_sidebar_visible(ui, false);
+                }
+            });
+        });
+    });
+
+    ui.add_space(4.0);
     egui::ScrollArea::vertical()
+        .id_salt("resource_navigation")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
-
-            let nodes_active = state.view_state.view == View::Nodes;
-            let overview_active = state.view_state.view == View::Overview;
-
-            if nav_item(ui, t, "Overview", None, overview_active).clicked {
-                state.view_state.view = View::Overview;
+            for (label, view, count) in [
+                ("Overview", View::Overview, None),
+                ("Nodes", View::Nodes, Some(catalog.count(&K::Node, None))),
+                ("Namespace objects", View::Namespaces, Some(catalog.count(&K::Namespace, None))),
+            ] {
+                if nav_item(ui, t, label, count, state.view_state.view == view).clicked {
+                    state.view_state.view = view;
+                }
             }
-
-            if nav_item(ui, t, "Nodes", None, nodes_active).clicked {
-                state.view_state.view = View::Nodes;
-            }
-
-            section_label(ui, t, "Namespaces");
-
-            ui.horizontal(|ui| {
+            ui.add_space(7.0);
+            ui.separator();
+            for (group, items) in [
+                (
+                    "Workloads",
+                    &[
+                        K::Pod,
+                        K::Deployment,
+                        K::StatefulSet,
+                        K::DaemonSet,
+                        K::ReplicaSet,
+                        K::Job,
+                        K::CronJob,
+                    ][..],
+                ),
+                ("Network", &[K::Service, K::Ingress, K::NetworkPolicy][..]),
+                ("Configuration", &[K::ConfigMap, K::Secret][..]),
+                ("Storage", &[K::PersistentVolumeClaim, K::PersistentVolume, K::StorageClass][..]),
+                (
+                    "Access",
+                    &[
+                        K::ServiceAccount,
+                        K::Role,
+                        K::RoleBinding,
+                        K::ClusterRole,
+                        K::ClusterRoleBinding,
+                    ][..],
+                ),
+            ] {
                 ui.add_space(6.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.view_state.ns_query)
-                        .hint_text("Filter ns…")
-                        .font(egui::TextStyle::Monospace)
-                        .desired_width(ui.available_width() - 6.0),
-                );
-            });
-            ui.add_space(4.0);
-
-            let q = state.view_state.ns_query.to_lowercase();
-            let ns_scoped = state.view_state.view.is_namespaced();
-
-            egui::ScrollArea::vertical()
-                .id_salt("ns_list")
-                .max_height(240.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    if nav_item(ui, t, "All Namespaces", None, true).clicked {}
-
-                    for n in state.data.namespace_data.values().flat_map(|x| x.iter()) {
-                        if !q.is_empty() && !n.name.to_lowercase().contains(&q) {
-                            continue;
-                        }
-
-                        let act = match state.view_state.selected_namespace.as_ref() {
-                            Some(name) => &n.name == name && ns_scoped,
-                            None => false,
-                        };
-
-                        let name = n.name.clone();
-                        let response = nav_item(ui, t, &name, None, act);
-
-                        if response.hovered
-                            && state.view_state.prefetched_namespace.as_deref()
-                                != Some(name.as_str())
+                components::disclosure(ui, t, ("sidebar_group", group), group, true, |ui| {
+                    for k in items {
+                        let view = collection::kind_view(k);
+                        let count =
+                            catalog.count(k, state.view_state.selected_namespace.as_deref());
+                        if nav_item(
+                            ui,
+                            t,
+                            collection::kind_label(k),
+                            Some(count),
+                            state.view_state.view == view,
+                        )
+                        .clicked
                         {
-                            state.view_state.prefetched_namespace = Some(name.clone());
-                            let _ = state
-                                .backend_handle
-                                .as_ref()
-                                .unwrap()
-                                .commands
-                                .try_send(BackendCommand::WithNamespace(name.clone()));
-                        }
-
-                        if response.clicked {
-                            state.view_state.selected_namespace = Some(name.clone());
-                            state.view_state.view = View::Namespaces;
+                            state.view_state.view = view;
                         }
                     }
                 });
-
-            section_label(ui, t, "Resources");
-            let pods_active = state.view_state.view == View::Pods;
-            if nav_item(ui, t, "Pods", None, pods_active).clicked {
-                state.view_state.view = View::Pods;
             }
 
-            let deployment_active = state.view_state.view == View::Deployments;
-            if nav_item(ui, t, "Deployments", None, deployment_active).clicked {
-                state.view_state.view = View::Deployments;
-            }
+            ui.add_space(7.0);
+            ui.separator();
+
+            let watchpoints_label = format!("Watchpoints ({})", state.watchpoints.len());
+            components::disclosure(ui, t, "sidebar_watchpoints", &watchpoints_label, true, |ui| {
+                if state.watchpoints.is_empty() {
+                    ui.label(
+                        RichText::new("Pin resources from the inspector.")
+                            .size(10.0)
+                            .color(t.muted),
+                    );
+                }
+                let mut remove = None;
+                let mut pins: Vec<_> = state.watchpoints.iter().collect();
+                pins.sort_by(|(a, ap), (b, bp)| (&ap.name, *a).cmp(&(&bp.name, *b)));
+                for (uid, pin) in pins {
+                    ui.push_id(uid, |ui| {
+                        ui.horizontal(|ui| {
+                            let present = pin.present && catalog.get(uid).is_some();
+                            let suffix = if !present {
+                                "Absent".to_owned()
+                            } else if pin.changes > 0 {
+                                pin.changes.to_string()
+                            } else {
+                                String::new()
+                            };
+
+                            let width = (ui.available_width() - 30.0).max(1.0);
+                            let response = ui.add_enabled(
+                                present,
+                                egui::Button::new("").min_size(Vec2::new(width, 26.0)).frame(false),
+                            );
+
+                            let rect = response.rect;
+                            let color = if !present {
+                                t.muted
+                            } else if pin.changes > 0 {
+                                t.warn
+                            } else {
+                                t.value
+                            };
+
+                            let painter =
+                                ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+
+                            components::watchpoint_icon(
+                                &painter,
+                                egui::pos2(rect.left() + 11.0, rect.center().y),
+                                color,
+                                pin.changes > 0,
+                            );
+
+                            let name = painter.layout_no_wrap(
+                                pin.name.clone(),
+                                FontId::proportional(12.0),
+                                color,
+                            );
+
+                            let name_left = rect.left() + 23.0;
+                            let tail = painter.layout_no_wrap(
+                                suffix.clone(),
+                                FontId::monospace(11.0),
+                                color,
+                            );
+
+                            let name_right = (rect.right()
+                                - 7.0
+                                - if suffix.is_empty() {
+                                    0.0
+                                } else {
+                                    tail.size().x + 8.0
+                                })
+                            .max(name_left);
+
+                            let text_rect = egui::Rect::from_min_max(
+                                egui::pos2(name_left, rect.top()),
+                                egui::pos2(name_right, rect.bottom()),
+                            );
+
+                            let clipped = name.size().x > text_rect.width();
+                            let name_y = rect.center().y - name.size().y * 0.5;
+                            painter.with_clip_rect(text_rect.intersect(ui.clip_rect())).galley(
+                                egui::pos2(name_left, name_y),
+                                name,
+                                color,
+                            );
+
+                            if !suffix.is_empty() {
+                                painter.galley(
+                                    egui::pos2(
+                                        rect.right() - 7.0 - tail.size().x,
+                                        rect.center().y - tail.size().y * 0.5,
+                                    ),
+                                    tail,
+                                    color,
+                                );
+                            }
+
+                            response.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::WidgetType::Button,
+                                    present,
+                                    &pin.name,
+                                )
+                            });
+
+                            components::focus_ring(ui, t, &response);
+                            if response.clicked() {
+                                state.watchpoint_jump = Some(uid.clone());
+                            }
+
+                            if present {
+                                components::copy_menu(&response, "Copy resource name", &pin.name);
+                            }
+
+                            if !present {
+                                response.on_disabled_hover_text(format!(
+                                    "{}\nResource is no longer observed",
+                                    pin.name
+                                ));
+                            } else if pin.changes > 0 {
+                                response.on_hover_text(format!(
+                                    "{}\n{} observed changes; click to inspect and acknowledge",
+                                    pin.name, pin.changes
+                                ));
+                            } else if clipped {
+                                response.on_hover_text(&pin.name);
+                            }
+                            if components::close_button(ui, t, 24.0, "Remove watchpoint").clicked()
+                            {
+                                remove = Some(uid.clone());
+                            }
+                        });
+                    });
+                }
+
+                if let Some(uid) = remove {
+                    state.watchpoints.remove(&uid);
+                }
+            });
         });
 }
 
@@ -459,10 +642,7 @@ fn item(
         let txt = n.to_string();
         let badge_size = Vec2::new(26.0, 16.0);
         let badge_rect = egui::Rect::from_min_size(
-            egui::pos2(
-                rect.right() - badge_size.x - 8.0,
-                rect.center().y - badge_size.y / 2.0,
-            ),
+            egui::pos2(rect.right() - badge_size.x - 8.0, rect.center().y - badge_size.y / 2.0),
             badge_size,
         );
         ui.painter().rect_filled(badge_rect, 2, colors::BG_1);
@@ -488,6 +668,9 @@ fn item(
 }
 
 pub struct OvTheme {
+    pub bg: Color32,
+    pub secondary_color: Color32,
+    pub link_color: Color32,
     pub card_bg: Color32,
     pub card_border: Color32,
     pub title: Color32,
@@ -505,20 +688,63 @@ pub struct OvTheme {
 
 impl Default for OvTheme {
     fn default() -> Self {
+        Self::black()
+    }
+}
+
+impl OvTheme {
+    pub fn black() -> Self {
         Self {
-            card_bg: Color32::from_rgb(0x1f, 0x23, 0x2a),
-            card_border: Color32::from_rgb(0x2c, 0x32, 0x3d),
-            title: Color32::from_rgb(0xe6, 0xea, 0xf0),
-            key: Color32::from_rgb(0x8a, 0x93, 0xa5),
-            value: Color32::from_rgb(0xd4, 0xd8, 0xe0),
-            muted: Color32::from_rgb(0x6b, 0x74, 0x84),
-            ok: Color32::from_rgb(0x6c, 0xc9, 0x7a),
-            warn: Color32::from_rgb(0xe0, 0xa4, 0x5c),
-            err: Color32::from_rgb(0xe0, 0x6c, 0x6c),
-            raised: Color32::from_rgb(0x25, 0x2a, 0x33),
-            accent: Color32::from_rgb(0x61, 0xaf, 0xef),
-            selection: Color32::from_rgb(0x24, 0x34, 0x4d),
-            terminal_bg: Color32::from_rgb(0x16, 0x19, 0x1e),
+            bg: Color32::from_rgb(0x14, 0x17, 0x1d),
+            secondary_color: Color32::from_rgb(0xc4, 0xa1, 0xea),
+            link_color: Color32::from_rgb(0x8a, 0xc6, 0xdf),
+            card_bg: Color32::from_rgb(0x1c, 0x20, 0x28),
+            card_border: Color32::from_rgb(0x35, 0x3e, 0x4c),
+            title: Color32::from_rgb(0xd7, 0xdc, 0xe7),
+            key: Color32::from_rgb(0x89, 0x96, 0xa9),
+            value: Color32::from_rgb(0xd7, 0xdc, 0xe7),
+            muted: Color32::from_rgb(0x89, 0x96, 0xa9),
+            ok: Color32::from_rgb(0x4a, 0xde, 0x80),
+            warn: Color32::from_rgb(0xfb, 0xbf, 0x24),
+            err: Color32::from_rgb(0xf8, 0x71, 0x71),
+            raised: Color32::from_rgb(0x29, 0x2f, 0x3a),
+            accent: Color32::from_rgb(0x7f, 0xa8, 0xf5),
+            selection: Color32::from_rgb(0x30, 0x3e, 0x59),
+            terminal_bg: Color32::from_rgb(0x10, 0x13, 0x19),
+        }
+    }
+
+    pub fn background(&self) -> Color32 {
+        self.bg
+    }
+
+    pub fn secondary(&self) -> Color32 {
+        self.secondary_color
+    }
+
+    pub fn link(&self) -> Color32 {
+        self.link_color
+    }
+
+    pub fn gruvbox() -> Self {
+        let c = |r, g, b| Color32::from_rgb(r, g, b);
+        Self {
+            bg: c(0x1d, 0x20, 0x21),
+            secondary_color: c(0xd3, 0x86, 0x9b),
+            link_color: c(0x8e, 0xc0, 0x7c),
+            card_bg: c(0x28, 0x28, 0x28),
+            card_border: c(0x50, 0x49, 0x45),
+            title: c(0xeb, 0xdb, 0xb2),
+            key: c(0xa8, 0x99, 0x84),
+            value: c(0xeb, 0xdb, 0xb2),
+            muted: c(0xa8, 0x99, 0x84),
+            ok: c(0xb8, 0xbb, 0x26),
+            warn: c(0xfa, 0xbd, 0x2f),
+            err: c(0xfb, 0x49, 0x34),
+            raised: c(0x35, 0x33, 0x30),
+            accent: c(0xfa, 0xbd, 0x2f),
+            selection: c(0x45, 0x3c, 0x2b),
+            terminal_bg: c(0x16, 0x18, 0x19),
         }
     }
 }
@@ -573,6 +799,7 @@ pub struct NamespaceFilter {
     pub query: String,
     pub kind: String,
     pub state: String,
+    pub sort: crate::app::query::ResourceSort,
 }
 
 impl Default for NamespaceFilter {
@@ -581,6 +808,7 @@ impl Default for NamespaceFilter {
             query: String::new(),
             kind: String::from("All"),
             state: String::from("All states"),
+            sort: crate::app::query::ResourceSort::NameAsc,
         }
     }
 }
@@ -608,13 +836,8 @@ const KINDS: &[&str] = &[
     "PVCs",
     "NetworkPolicies",
 ];
-const STATES: &[&str] = &[
-    "All states",
-    "Running",
-    "Pending",
-    "CrashLoopBackOff",
-    "Completed",
-];
+
+const STATES: &[&str] = &["All states", "Running", "Pending", "CrashLoopBackOff", "Completed"];
 
 pub fn bordered_button(ui: &mut egui::Ui, t: &OvTheme, text: &str, enabled: bool) -> bool {
     ui.add_enabled(
@@ -638,111 +861,122 @@ pub fn generic_header(
     can_back: bool,
     can_forward: bool,
 ) -> HeaderActions {
+    use crate::app::query::ResourceSort;
     let mut actions = HeaderActions::default();
-    let symbols = meta.pods + meta.deployments + meta.services + meta.configmaps + meta.secrets;
+    ui.add_space(18.0);
 
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
-        ui.label(
-            RichText::new(ns)
-                .monospace()
-                .size(15.0)
-                .strong()
-                .color(t.title),
-        );
-
-        egui::Frame::NONE
-            .stroke(Stroke::new(1.0, t.card_border))
-            .corner_radius(2.0)
-            .inner_margin(Margin::symmetric(5, 2))
-            .show(ui, |ui| {
-                ui.label(RichText::new("ACTIVE").monospace().size(9.0).color(t.ok));
-            });
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
-            if bordered_button(ui, t, "[INS]", true) {
+        ui.label(RichText::new(title).size(23.0).strong().color(t.title));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if bordered_button(ui, t, "Inspector", true) {
                 actions.toggle_inspector = true;
             }
-            if bordered_button(ui, t, ">>", can_forward) {
+            if can_forward && bordered_button(ui, t, "→", true) {
                 actions.forward = true;
             }
-            if bordered_button(ui, t, "<<", can_back) {
+            if can_back && bordered_button(ui, t, "←", true) {
                 actions.back = true;
             }
         });
     });
 
-    ui.add_space(6.0);
-
     ui.label(
-        RichText::new(format!(
-            "{context} / {ns} · symbols: {symbols} · pods: {}",
-            meta.pods
-        ))
-        .monospace()
-        .size(10.0)
-        .color(t.muted),
+        RichText::new(format!("{context} / {}", if ns.is_empty() { "All namespaces" } else { ns }))
+            .size(11.0)
+            .color(t.muted),
     );
 
-    ui.add_space(8.0);
-
+    ui.add_space(7.0);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
-
-        ui.add(
+        let width = (ui.available_width() - 148.0).max(80.0);
+        let search = ui.add_sized(
+            [width, 32.0],
             egui::TextEdit::singleline(&mut filter.query)
-                .hint_text("Filter memory/objects… [/]")
-                .font(egui::TextStyle::Monospace)
-                .desired_width(280.0),
+                .hint_text("Search resources… / ")
+                .margin(Margin::symmetric(10, 7)),
         );
-
-        egui::ComboBox::from_id_salt(("ns_kind_filter", ns))
-            .selected_text(&filter.kind)
-            .show_ui(ui, |ui| {
-                for k in KINDS {
-                    ui.selectable_value(&mut filter.kind, k.to_string(), *k);
-                }
-            });
-
-        egui::ComboBox::from_id_salt(("ns_state_filter", ns))
-            .selected_text(&filter.state)
-            .show_ui(ui, |ui| {
-                for s in STATES {
-                    ui.selectable_value(&mut filter.state, s.to_string(), *s);
-                }
-            });
-
-        if bordered_button(ui, t, "Reset", true) {
-            filter.query.clear();
-            filter.kind = "All".into();
-            filter.state = "All states".into();
-            actions.reset = true;
+        if !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_pressed(egui::Key::Slash)) {
+            search.request_focus();
         }
+        components::combo(("resource_sort", title, ns))
+            .width(132.0)
+            .selected_text(filter.sort.to_string().trim())
+            .show_ui(ui, |ui| {
+                for sort in [
+                    ResourceSort::NameAsc,
+                    ResourceSort::NameDesc,
+                    ResourceSort::AgeAsc,
+                    ResourceSort::AgeDesc,
+                ] {
+                    let label = sort.to_string();
+                    ui.selectable_value(&mut filter.sort, sort, label.trim());
+                }
+            });
     });
 
-    ui.add_space(14.0);
+    ui.add_space(3.0);
+    ui.separator();
+    ui.horizontal_wrapped(|ui| {
+        if title == "Overview" || title == "Namespace" {
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Kind").size(10.0).color(t.muted));
+                components::combo(("ns_kind_filter", ns))
+                    .width(120.0)
+                    .selected_text(&filter.kind)
+                    .show_ui(ui, |ui| {
+                        for k in ["All", "Pods", "Deployments"] {
+                            ui.selectable_value(&mut filter.kind, k.to_owned(), k);
+                        }
+                    });
+            });
+        }
+        ui.vertical(|ui| {
+            ui.label(RichText::new("State").size(10.0).color(t.muted));
+            components::combo(("ns_state_filter", title, ns))
+                .width(132.0)
+                .selected_text(&filter.state)
+                .show_ui(ui, |ui| {
+                    for state in [
+                        "All states",
+                        "Needs attention",
+                        "Running",
+                        "Pending",
+                        "Failed",
+                        "Succeeded",
+                    ] {
+                        ui.selectable_value(&mut filter.state, state.to_owned(), state);
+                    }
+                });
+        });
+        ui.vertical(|ui| {
+            ui.label("");
+            if bordered_button(ui, t, "Reset", true) {
+                *filter = NamespaceFilter::default();
+                actions.reset = true;
+            }
+        });
+    });
+    ui.add_space(5.0);
     actions
 }
 
 #[derive(Default)]
 pub struct TopBarActions {
     pub context_changed: bool,
+    pub refresh_contexts: bool,
     pub namespace_changed: bool,
+    pub namespace_picker_active: bool,
     pub history: bool,
+    pub capture: bool,
     pub layout: bool,
     pub command: bool,
     pub palette: bool,
+    pub change_source: bool,
+    pub toggle_theme: bool,
 }
 
-fn top_button(ui: &mut egui::Ui, t: &OvTheme, text: &str) -> egui::Response {
-    ui.add(
-        egui::Button::new(RichText::new(text).monospace().size(10.0).color(t.value))
-            .fill(t.card_bg)
-            .stroke(Stroke::new(1.0, t.card_border))
-            .corner_radius(2.0)
-            .min_size(Vec2::new(0.0, 27.0)),
-    )
+fn top_button(ui: &mut egui::Ui, _t: &OvTheme, text: &str) -> egui::Response {
+    components::action(ui, text, 30.0)
 }
 
 fn scope_select(
@@ -752,19 +986,193 @@ fn scope_select(
     salt: &str,
     selected: &mut String,
     options: &[String],
+    width: f32,
+    show_label: bool,
 ) -> bool {
     let mut changed = false;
-    ui.label(RichText::new(label).monospace().size(11.0).color(t.muted));
-    egui::ComboBox::from_id_salt(salt)
-        .selected_text(RichText::new(selected.as_str()).monospace().size(11.0))
+    if show_label {
+        ui.label(RichText::new(label.to_uppercase()).size(11.0).color(t.muted));
+    }
+    components::combo(salt)
+        .width(width)
+        .selected_text(
+            RichText::new(crate::ui::layout::short_label(selected, (width / 7.0) as usize))
+                .size(12.0),
+        )
         .show_ui(ui, |ui| {
+            ui.set_min_width(240.0);
             for o in options {
                 if ui.selectable_value(selected, o.clone(), o).changed() {
                     changed = true;
+                    ui.close();
                 }
             }
         });
     changed
+}
+
+/// Global namespace scope. The popup owns its search and keyboard cursor,
+/// only committing an option changes the application's shared ViewState.
+fn namespace_select(
+    ui: &mut Ui,
+    t: &OvTheme,
+    view: &mut ViewState,
+    names: &[String],
+    width: f32,
+    show_label: bool,
+) -> (bool, bool) {
+    if show_label {
+        ui.label(RichText::new("NS").size(11.0).color(t.muted));
+    }
+    let id = ui.make_persistent_id("top_namespace_picker_state");
+    let was_open = ui.ctx().data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    let mut cursor = ui.ctx().data(|d| d.get_temp::<usize>(id.with("cursor"))).unwrap_or(0);
+    let mut changed = false;
+    let selected = view.selected_namespace.clone();
+    let label = selected.as_deref().unwrap_or("All namespaces");
+
+    let response = components::combo("top_namespace")
+        .width(width)
+        .height(400.0)
+        .truncate()
+        .selected_text(RichText::new(label).size(12.0))
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(260.0);
+            if !was_open {
+                view.ns_query.clear();
+                cursor = selected
+                    .as_ref()
+                    .and_then(|ns| names.iter().position(|n| n == ns))
+                    .map_or(0, |i| i + 1);
+            }
+
+            // Consume navigation keys before TextEdit handles Enter (otherwise it would surrender focus) or moves its caret on arrow presses.
+
+            let search_id = ui.make_persistent_id("namespace_search");
+            let (down, up, enter) = if ui.memory(|memory| memory.has_focus(search_id)) {
+                ui.input_mut(|input| {
+                    (
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown),
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp),
+                        input.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+                    )
+                })
+            } else {
+                (false, false, false)
+            };
+
+            let search = ui.add(
+                egui::TextEdit::singleline(&mut view.ns_query)
+                    .id(search_id)
+                    .hint_text("Find namespace…")
+                    .desired_width(ui.available_width()),
+            );
+
+            if !was_open {
+                search.request_focus();
+            }
+
+            let query = view.ns_query.trim().to_ascii_lowercase();
+            let matches: Vec<&String> = names.iter().filter(|name| name.contains(&query)).collect();
+
+            if search.changed() {
+                cursor = if !matches.is_empty() && !query.is_empty() {
+                    1
+                } else {
+                    0
+                };
+            }
+
+            cursor = cursor.min(matches.len());
+            let mut moved = !was_open || search.changed();
+            let mut commit = None;
+            if down {
+                cursor = (cursor + 1).min(matches.len());
+                moved = true;
+            }
+            if up {
+                cursor = cursor.saturating_sub(1);
+                moved = true;
+            }
+
+            // A failed search must not silently switch to all namespaces.
+            if enter && (query.is_empty() || !matches.is_empty()) {
+                commit = Some(cursor);
+            }
+
+            ui.add_space(4.0);
+            let all_label = RichText::new("All namespaces");
+            let all_label = if selected.is_none() {
+                all_label.strong()
+            } else {
+                all_label
+            };
+
+            if ui.selectable_label(cursor == 0, all_label).clicked() {
+                commit = Some(0);
+            }
+
+            ui.separator();
+            ui.label(
+                RichText::new(format!("NAMESPACES  ·  {} / {}", matches.len(), names.len()))
+                    .size(10.0)
+                    .color(t.muted),
+            );
+
+            egui::ScrollArea::vertical()
+                .id_salt("namespace_results")
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    if matches.is_empty() {
+                        ui.label(RichText::new("No matching namespaces").color(t.muted));
+                    }
+                    for (i, name) in matches.iter().enumerate() {
+                        let index = i + 1;
+                        let active = selected.as_ref() == Some(*name);
+                        let preview = layout::short_label(name, 34);
+                        let text = RichText::new(&preview);
+                        let text = if active { text.strong() } else { text };
+                        let response = ui.selectable_label(cursor == index, text);
+                        if preview != name.as_str() {
+                            response.clone().on_hover_text(name.as_str());
+                        }
+                        if moved && cursor == index {
+                            response.scroll_to_me(Some(Align::Center));
+                        }
+                        if response.clicked() {
+                            commit = Some(index);
+                        }
+                    }
+                });
+
+            ui.separator();
+            ui.label(
+                RichText::new("Up/Down: navigate   Enter: select   Esc: close")
+                    .size(10.0)
+                    .color(t.muted),
+            );
+
+            if let Some(index) = commit {
+                let next = if index == 0 {
+                    None
+                } else {
+                    matches.get(index - 1).map(|name| (**name).clone())
+                };
+                changed = next != view.selected_namespace;
+                view.selected_namespace = next;
+                ui.close();
+            }
+        });
+
+    let open = response.inner.is_some();
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(id, open);
+        d.insert_temp(id.with("cursor"), cursor);
+    });
+
+    response.response.on_hover_text(format!("Namespace scope: {label}"));
+    (changed, open || was_open)
 }
 
 pub fn top_bar(
@@ -772,90 +1180,182 @@ pub fn top_bar(
     t: &OvTheme,
     context: &mut String,
     contexts: &[String],
+    view: &mut ViewState,
+    namespaces: &[String],
     history_active: bool,
 ) -> TopBarActions {
     let mut actions = TopBarActions::default();
 
+    let compact = ctx.available_width() < if sidebar_visible(ctx) { 620.0 } else { 660.0 };
     egui::Panel::top("top_bar")
-        .exact_size(42.0)
-        .frame(
-            egui::Frame::NONE
-                .fill(t.card_bg)
-                .inner_margin(Margin::symmetric(12, 7)),
-        )
+        .exact_size(if compact { 82.0 } else { 48.0 })
+        .frame(egui::Frame::NONE.fill(t.card_bg).inner_margin(Margin::symmetric(16, 0)))
         .show(ctx, |ui| {
             let r = ui.max_rect();
-            ui.painter().hline(
-                r.x_range(),
-                r.bottom() + 7.0,
-                Stroke::new(1.0, t.card_border),
-            );
+            ui.painter().hline(r.x_range(), r.bottom(), Stroke::new(1.0, t.card_border));
 
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
+            let mut scopes = |ui: &mut Ui, actions: &mut TopBarActions| {
+                let available = ui.available_width();
+                let wide = !compact && available >= 660.0;
+                let labels = (compact && available >= 340.0) || wide;
+                let context_width = if compact {
+                    ((available - if labels { 72.0 } else { 20.0 }) * 0.42).clamp(50.0, 136.0)
+                } else if wide {
+                    136.0
+                } else {
+                    104.0
+                };
 
-                ui.label(
-                    RichText::new("fluxion")
-                        .monospace()
-                        .size(14.0)
-                        .strong()
-                        .color(t.title),
-                );
+                let namespace_width = if compact {
+                    ((available - if labels { 72.0 } else { 20.0 }) * 0.55).clamp(75.0, 210.0)
+                } else if wide {
+                    184.0
+                } else {
+                    136.0
+                };
 
-                ui.add_space(6.0);
+                actions.context_changed =
+                    scope_select(ui, t, "ctx", "top_ctx", context, contexts, context_width, labels);
+                let (changed, active) =
+                    namespace_select(ui, t, view, namespaces, namespace_width, labels);
+                actions.namespace_changed = changed;
+                actions.namespace_picker_active = active;
+            };
 
-                actions.context_changed = scope_select(ui, t, "ctx", "top_ctx", context, contexts);
+            let (_, top_row) = ui
+                .allocate_space(Vec2::new(ui.available_width(), if compact { 40.0 } else { 48.0 }));
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 0.0);
+            layout::region(ui, "top_primary", top_row, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(10.0, 0.0);
 
-                    if top_button(ui, t, "[Ctrl+K] Cmd palette").clicked() {
-                        actions.palette = true;
-                    }
-                    ui.add_space(6.0);
-                    if top_button(ui, t, ": Command").clicked() {
-                        actions.command = true;
-                    }
-                    if top_button(ui, t, "Layout").clicked() {
-                        actions.layout = true;
-                    }
-                    let hist = if history_active {
-                        "Historical"
-                    } else {
-                        "History"
-                    };
-                    let resp = ui.add(
-                        egui::Button::new(
-                            RichText::new(hist)
-                                .monospace()
-                                .size(10.0)
-                                .color(if history_active { t.warn } else { t.value }),
+                    if !sidebar_visible(ui)
+                        && components::icon_button(
+                            ui,
+                            t,
+                            icons::Icon::Menu,
+                            "Show cluster explorer",
+                            28.0,
                         )
-                        .fill(t.card_bg)
-                        .stroke(Stroke::new(
-                            1.0,
-                            if history_active {
-                                t.warn
-                            } else {
-                                t.card_border
-                            },
-                        ))
-                        .corner_radius(2.0)
-                        .min_size(Vec2::new(0.0, 27.0)),
-                    );
-                    if resp.clicked() {
-                        actions.history = true;
+                        .clicked()
+                    {
+                        set_sidebar_visible(ui, true);
                     }
-                });
+
+                    if ui.available_width() > 420.0 {
+                        ui.label(RichText::new("F/").size(17.0).strong().color(t.accent));
+                    }
+                    ui.label(RichText::new("Fluxion").size(16.0).strong().color(t.title));
+
+                    ui.add_space(6.0);
+
+                    if !compact {
+                        scopes(ui, &mut actions);
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(5.0, 0.0);
+
+                        if top_button(
+                            ui,
+                            t,
+                            if ui.available_width() < 360.0 {
+                                if cfg!(target_os = "macos") {
+                                    "Cmd K"
+                                } else {
+                                    "Ctrl K"
+                                }
+                            } else if cfg!(target_os = "macos") {
+                                "Search resources & actions   Cmd K"
+                            } else {
+                                "Search resources & actions   Ctrl K"
+                            },
+                        )
+                        .on_hover_text(if cfg!(target_os = "macos") {
+                            "Command palette (Cmd + K)"
+                        } else {
+                            "Command palette (Ctrl + K)"
+                        })
+                        .clicked()
+                        {
+                            actions.palette = true;
+                        }
+
+                        ui.add_space(6.0);
+
+                        components::menu_button(ui, "Settings", |ui| {
+                            components::menu_layout(ui);
+                            if components::menu_action(
+                                ui,
+                                RichText::new("Switch theme (Black / Gruvbox)"),
+                            )
+                            .clicked()
+                            {
+                                actions.toggle_theme = true;
+                                ui.close();
+                            }
+
+                            if components::menu_action(ui, RichText::new("History & retention"))
+                                .clicked()
+                            {
+                                actions.history = true;
+                                ui.close();
+                            }
+
+                            if components::menu_action(
+                                ui,
+                                RichText::new("Capture targets & raw logs"),
+                            )
+                            .clicked()
+                            {
+                                actions.capture = true;
+                                ui.close();
+                            }
+
+                            if components::menu_action(ui, RichText::new("Change log layout"))
+                                .clicked()
+                            {
+                                actions.layout = true;
+                                ui.close();
+                            }
+
+                            if components::menu_action(ui, RichText::new("Operations log"))
+                                .clicked()
+                            {
+                                actions.command = true;
+                                ui.close();
+                            }
+
+                            ui.separator();
+
+                            if components::menu_action(ui, RichText::new("Change config source"))
+                                .clicked()
+                            {
+                                actions.change_source = true;
+                                ui.close();
+                            }
+                        });
+                    });
+                })
             });
+
+            if compact {
+                let row = egui::Rect::from_min_max(
+                    egui::pos2(top_row.left(), top_row.bottom()),
+                    egui::pos2(top_row.right(), r.bottom()),
+                );
+                layout::region(ui, "top_scopes", row, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 0.0);
+                        scopes(ui, &mut actions);
+                    })
+                });
+            }
         });
 
     // Ctrl/Cmd+K shortcut
     if ctx.input_mut(|i| {
-        i.consume_shortcut(&egui::KeyboardShortcut::new(
-            egui::Modifiers::COMMAND,
-            egui::Key::K,
-        ))
+        i.consume_shortcut(&egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::K))
     }) {
         actions.palette = true;
     }

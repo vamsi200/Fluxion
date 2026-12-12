@@ -82,18 +82,11 @@ impl ResourceFilters {
             ui.vertical(|ui| {
                 caption(ui, "Kind");
 
-                egui::ComboBox::from_id_salt("filter_kind")
+                super::components::combo("filter_kind")
                     .width(140.0)
-                    .selected_text(
-                        self.kind
-                            .as_ref()
-                            .map(|x| x.as_str())
-                            .unwrap_or("All kinds"),
-                    )
+                    .selected_text(self.kind.as_ref().map(|x| x.as_str()).unwrap_or("All kinds"))
                     .show_ui(ui, |ui| {
-                        changed |= ui
-                            .selectable_value(&mut self.kind, None, "All kinds")
-                            .changed();
+                        changed |= ui.selectable_value(&mut self.kind, None, "All kinds").changed();
 
                         for kind in ResourceKind::all_resource_kinds() {
                             changed |= ui
@@ -112,7 +105,7 @@ impl ResourceFilters {
                     names => format!("{} namespaces", names.len()),
                 };
 
-                egui::ComboBox::from_id_salt("filter_namespaces")
+                super::components::combo("filter_namespaces")
                     .width(180.0)
                     .selected_text(text)
                     .show_ui(ui, |ui| {
@@ -148,7 +141,7 @@ impl ResourceFilters {
 
                 let is_label = matches!(&self.filter, ResourceFilter::Label { .. });
 
-                egui::ComboBox::from_id_salt("filter_type")
+                super::components::combo("filter_type")
                     .width(120.0)
                     .selected_text(if is_label { "Label" } else { "No filter" })
                     .show_ui(ui, |ui| {
@@ -158,10 +151,7 @@ impl ResourceFilters {
                         }
 
                         if ui.selectable_label(is_label, "Label").clicked() && !is_label {
-                            self.filter = ResourceFilter::Label {
-                                key: String::new(),
-                                val: None,
-                            };
+                            self.filter = ResourceFilter::Label { key: String::new(), val: None };
                             changed = true;
                         }
                     });
@@ -219,10 +209,7 @@ impl ResourceFilters {
             ui.vertical(|ui| {
                 caption(ui, "");
 
-                if ui
-                    .add_sized([60.0, 29.0], egui::Button::new("Reset"))
-                    .clicked()
-                {
+                if ui.add_sized([60.0, 29.0], egui::Button::new("Reset")).clicked() {
                     self.reset();
                     changed = true;
                 }
@@ -235,10 +222,7 @@ impl ResourceFilters {
 
 impl ResourceSearch {
     pub fn search_ui(&mut self, ui: &mut Ui, t: &OvTheme) -> SearchChanges {
-        let mut changes = SearchChanges {
-            term: false,
-            sort: false,
-        };
+        let mut changes = SearchChanges { term: false, sort: false };
 
         let height = 32.0;
         let sort_width = 140.0;
@@ -294,11 +278,9 @@ impl ResourceSearch {
                 response.surrender_focus();
             }
 
-            egui::ComboBox::from_id_salt("resource_sort")
+            super::components::combo("resource_sort")
                 .selected_text(
-                    egui::RichText::new(self.sort_type.to_string())
-                        .size(12.0)
-                        .color(t.title),
+                    egui::RichText::new(self.sort_type.to_string()).size(12.0).color(t.title),
                 )
                 .width(sort_width)
                 .show_ui(ui, |ui| {

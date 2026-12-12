@@ -35,78 +35,71 @@ pub fn pods_view<'a>(
 ) -> CollectionActions {
     let mut out = CollectionActions::default();
 
-    egui::ScrollArea::vertical()
-        .auto_shrink([false, false])
-        .show(ui, |ui| {
-            // out.header = generic_header(ui, t, "Pods", context, ns, meta, filter, false, false);
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        out.header = generic_header(ui, t, "Pods", context, ns, meta, filter, false, false);
 
-            let q = filter.query.to_lowercase();
+        let q = filter.query.to_lowercase();
 
-            let rows: Vec<&Pod> = pods
-                .filter(|p| {
-                    let (_, label) = pod_health(*p);
-                    (filter.state == "All states" || label == filter.state)
-                        && (q.is_empty()
-                            || [p.name.as_str(), label, p.node.as_deref().unwrap_or("")]
-                                .join(" ")
-                                .to_lowercase()
-                                .contains(&q))
-                })
-                .collect();
+        let rows: Vec<&Pod> = pods
+            .filter(|p| {
+                let (_, label) = pod_health(*p);
+                (filter.state == "All states" || label == filter.state)
+                    && (q.is_empty()
+                        || [p.name.as_str(), label, p.node.as_deref().unwrap_or("")]
+                            .join(" ")
+                            .to_lowercase()
+                            .contains(&q))
+            })
+            .collect();
 
-            let mut selected_idx: Option<usize> = selected_uid
-                .as_deref()
-                .and_then(|uid| rows.iter().position(|p| p.uid == uid));
+        let mut selected_idx: Option<usize> =
+            selected_uid.as_deref().and_then(|uid| rows.iter().position(|p| p.uid == uid));
 
-            let mut scroll_to: Option<usize> = None;
+        let mut scroll_to: Option<usize> = None;
 
-            if !ui.ctx().egui_wants_keyboard_input() && !rows.is_empty() {
-                let step = ui.input(|i| {
-                    (i.key_pressed(egui::Key::J) as i32) - (i.key_pressed(egui::Key::K) as i32)
-                });
-                if step != 0 {
-                    let next = (selected_idx.map(|i| i as i32).unwrap_or(-1) + step)
-                        .clamp(0, rows.len() as i32 - 1) as usize;
-                    out.select = Some(rows[next].uid.clone());
-                    selected_idx = Some(next);
-                    scroll_to = Some(next);
-                    ui.request_repaint();
-                }
+        if !ui.ctx().egui_wants_keyboard_input() && !rows.is_empty() {
+            let step = ui.input(|i| {
+                (i.key_pressed(egui::Key::J) as i32) - (i.key_pressed(egui::Key::K) as i32)
+            });
+            if step != 0 {
+                let next = (selected_idx.map(|i| i as i32).unwrap_or(-1) + step)
+                    .clamp(0, rows.len() as i32 - 1) as usize;
+                out.select = Some(rows[next].uid.clone());
+                selected_idx = Some(next);
+                scroll_to = Some(next);
+                ui.request_repaint();
             }
+        }
 
-            if rows.is_empty() {
-                ui.add_space(30.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(
-                            "No matching symbols in scope.\nAdjust filter or namespace selector.",
-                        )
-                        .monospace()
-                        .color(t.muted),
-                    );
-                });
-                return;
-            }
+        if rows.is_empty() {
+            ui.add_space(30.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    RichText::new(
+                        "No matching symbols in scope.\nAdjust filter or namespace selector.",
+                    )
+                    .monospace()
+                    .color(t.muted),
+                );
+            });
+            return;
+        }
 
-            egui::Frame::NONE
-                .fill(t.card_bg)
-                .stroke(Stroke::new(1.0, t.card_border))
-                .corner_radius(2.0)
-                .inner_margin(Margin::symmetric(0, 0))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+        egui::Frame::NONE
+            .fill(t.card_bg)
+            .stroke(Stroke::new(1.0, t.card_border))
+            .corner_radius(2.0)
+            .inner_margin(Margin::symmetric(0, 0))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
 
-                    ui.visuals_mut().selection.bg_fill = t.warn;
-                    ui.visuals_mut().widgets.hovered.bg_fill = t.raised;
+                ui.visuals_mut().selection.bg_fill = t.warn;
+                ui.visuals_mut().widgets.hovered.bg_fill = t.raised;
 
-                    let header_txt = |s: &str| {
-                        RichText::new(s.to_uppercase())
-                            .monospace()
-                            .size(9.0)
-                            .color(t.muted)
-                    };
+                let header_txt =
+                    |s: &str| RichText::new(s.to_uppercase()).monospace().size(9.0).color(t.muted);
 
-                    TableBuilder::new(ui)
+                TableBuilder::new(ui)
                         .id_salt(("pods_table", ns))
                         .striped(false)
                         .vscroll(false)
@@ -207,10 +200,10 @@ pub fn pods_view<'a>(
                                 }
                             });
                         });
-                });
+            });
 
-            ui.add_space(12.0);
-        });
+        ui.add_space(12.0);
+    });
 
     out
 }

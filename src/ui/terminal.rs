@@ -47,7 +47,7 @@ impl TerminalSession {
                 Ok(actions) => {
                     self.term.terminal.perform_actions(actions);
                     got = true;
-                }
+                },
                 Err(_) => break,
             }
         }
@@ -86,22 +86,23 @@ fn forward_input(ui: &egui::Ui, term: &mut wezterm_term::Terminal) {
                 for ch in s.chars().filter(|c| !c.is_control()) {
                     let _ = term.key_down(KeyCode::Char(ch), KeyModifiers::NONE);
                 }
-            }
+            },
             Event::Paste(s) => {
                 let _ = term.send_paste(&s);
-            }
+            },
             Event::Copy => {
-                let _ = term.key_down(KeyCode::Char('c'), KeyModifiers::CTRL);
-            }
+                // Cmd+C is not a terminal interrupt on macOS. Physical Ctrl+C
+                // is forwarded by the Key event:
+                if !cfg!(target_os = "macos") {
+                    let _ = term.key_down(KeyCode::Char('c'), KeyModifiers::CTRL);
+                }
+            },
             Event::Cut => {
-                let _ = term.key_down(KeyCode::Char('x'), KeyModifiers::CTRL);
-            }
-            Event::Key {
-                key,
-                pressed: true,
-                modifiers,
-                ..
-            } => {
+                if !cfg!(target_os = "macos") {
+                    let _ = term.key_down(KeyCode::Char('x'), KeyModifiers::CTRL);
+                }
+            },
+            Event::Key { key, pressed: true, modifiers, .. } => {
                 let mut m = KeyModifiers::NONE;
                 if modifiers.ctrl {
                     m |= KeyModifiers::CTRL;
@@ -125,8 +126,8 @@ fn forward_input(ui: &egui::Ui, term: &mut wezterm_term::Terminal) {
                         }
                     }
                 }
-            }
-            _ => {}
+            },
+            _ => {},
         }
     }
 }
@@ -137,46 +138,56 @@ fn to_c32(c: termwiz::color::SrgbaTuple) -> Color32 {
 }
 
 pub fn terminal_view(ui: &mut egui::Ui, t: &OvTheme, term: &mut TerminalSession) {
-    ui.label(
-        RichText::new(&term.command)
-            .monospace()
-            .size(10.0)
-            .color(t.muted),
-    );
+    terminal_view_with_input(ui, t, term, true);
+}
 
-    ui.add_space(8.0);
+pub fn terminal_view_with_input(
+    ui: &mut egui::Ui,
+    t: &OvTheme,
+    term: &mut TerminalSession,
+    input_enabled: bool,
+) {
+    crate::ui::layout::cell(
+        ui,
+        ui.available_width(),
+        RichText::new(&term.command).monospace().size(11.0).color(t.muted),
+    );
+    ui.add_space(4.0);
 
     let font = FontId::monospace(12.0);
-    let cell = ui
-        .painter()
-        .layout_no_wrap("M".into(), font.clone(), Color32::WHITE)
-        .size();
+    let cell = ui.painter().layout_no_wrap("M".into(), font.clone(), Color32::WHITE).size();
 
-    let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click());
+    let available = ui.available_size().max(Vec2::ZERO);
+    if available.x < cell.x * 2.0 || available.y < cell.y * 2.0 {
+        return;
+    }
+    let (rect, resp) = ui.allocate_exact_size(available, Sense::click());
 
     let cols = ((rect.width() / cell.x).floor() as usize).max(2);
     let rows = ((rect.height() / cell.y).floor() as usize).max(2);
 
     let id = resp.id;
 
-    if term.focus_pending || resp.clicked() {
+    if input_enabled && (term.focus_pending || resp.clicked()) {
         ui.memory_mut(|m| m.request_focus(id));
         term.focus_pending = false;
     }
 
-    ui.memory_mut(|m| {
-        m.set_focus_lock_filter(
-            id,
-            EventFilter {
-                tab: true,
-                horizontal_arrows: true,
-                vertical_arrows: true,
-                escape: true,
-            },
-        )
-    });
+    if input_enabled {
+        ui.memory_mut(|m| {
+            m.set_focus_lock_filter(
+                id,
+                EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
+    }
 
-    let focused = ui.memory(|m| m.has_focus(id));
+    let focused = input_enabled && ui.memory(|m| m.has_focus(id));
 
     if focused {
         forward_input(ui, &mut term.term.terminal);
@@ -194,7 +205,7 @@ pub fn terminal_view(ui: &mut egui::Ui, t: &OvTheme, term: &mut TerminalSession)
         term.size = (rows, cols);
     }
 
-    let painter = ui.painter_at(rect);
+    let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
 
     painter.rect_filled(rect, 0.0, t.terminal_bg);
 
@@ -289,10 +300,7 @@ pub fn terminal_view(ui: &mut egui::Ui, t: &OvTheme, term: &mut TerminalSession)
 
     if cur_row >= 0 && (cur_row as usize) < vis_rows {
         let r = Rect::from_min_size(
-            Pos2::new(
-                origin.x + cur.x as f32 * cell.x,
-                origin.y + cur_row as f32 * cell.y,
-            ),
+            Pos2::new(origin.x + cur.x as f32 * cell.x, origin.y + cur_row as f32 * cell.y),
             cell,
         );
 

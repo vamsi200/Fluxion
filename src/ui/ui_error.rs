@@ -39,10 +39,7 @@ impl ErrorInfo {
     }
 
     pub fn action(mut self, label: impl Into<String>, id: &'static str) -> Self {
-        self.actions.push(ErrorAction {
-            label: label.into(),
-            id,
-        });
+        self.actions.push(ErrorAction { label: label.into(), id });
         self
     }
 }
@@ -62,12 +59,7 @@ pub fn error_panel(ui: &mut egui::Ui, err: &ErrorInfo, width: f32) -> Option<&'s
             ui.set_width(width);
 
             ui.add_space(6.0);
-            ui.label(
-                RichText::new(&err.title)
-                    .size(14.0)
-                    .strong()
-                    .color(colors::FG),
-            );
+            ui.label(RichText::new(&err.title).size(14.0).strong().color(colors::FG));
 
             if !err.message.is_empty() {
                 ui.add_space(4.0);
@@ -86,10 +78,7 @@ pub fn error_panel(ui: &mut egui::Ui, err: &ErrorInfo, width: f32) -> Option<&'s
 
                     let last = err.actions.len().saturating_sub(1);
                     for (i, action) in err.actions.iter().enumerate() {
-                        if ui
-                            .add_sized([BTN_W, BTN_H], Button::new(&action.label))
-                            .clicked()
-                        {
+                        if ui.add_sized([BTN_W, BTN_H], Button::new(&action.label)).clicked() {
                             clicked = Some(action.id);
                         }
                         if i != last {

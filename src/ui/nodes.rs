@@ -39,19 +39,13 @@ fn pill(
     bg: egui::Color32,
     border: egui::Color32,
 ) {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), egui::FontId::monospace(10.5), fg);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::monospace(10.5), fg);
     let size = galley.size() + Vec2::new(14.0, 4.0);
     let rect = egui::Rect::from_min_size(pos, size);
 
     ui.painter().rect_filled(rect, 2, bg);
-    ui.painter().rect_stroke(
-        rect,
-        2,
-        egui::Stroke::new(1.0, border),
-        egui::StrokeKind::Inside,
-    );
+    ui.painter()
+        .rect_stroke(rect, 2, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
     ui.painter().text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
@@ -76,10 +70,7 @@ fn header_row(ui: &mut egui::Ui) {
         ("VERSION", NAME_W + STATUS_W + ROLES_W),
         ("CPU", NAME_W + STATUS_W + ROLES_W + VERSION_W),
         ("MEMORY", NAME_W + STATUS_W + ROLES_W + VERSION_W + CPU_W),
-        (
-            "AGE",
-            NAME_W + STATUS_W + ROLES_W + VERSION_W + CPU_W + MEM_W,
-        ),
+        ("AGE", NAME_W + STATUS_W + ROLES_W + VERSION_W + CPU_W + MEM_W),
     ];
 
     for (label, x_off) in cols {
@@ -121,11 +112,7 @@ fn data_row(ui: &mut egui::Ui, row: &NodeRow, selected: bool) -> bool {
     text(ui, row.name, 0.0, colors::FG);
 
     let (status_fg, status_bg, status_border) = if row.status == "Ready" {
-        (
-            colors::GREEN,
-            colors::GREEN_BG,
-            egui::Color32::from_rgb(0x34, 0x46, 0x2f),
-        )
+        (colors::GREEN, colors::GREEN_BG, egui::Color32::from_rgb(0x34, 0x46, 0x2f))
     } else {
         (
             colors::RED,
@@ -144,18 +131,8 @@ fn data_row(ui: &mut egui::Ui, row: &NodeRow, selected: bool) -> bool {
 
     text(ui, &row.roles.join(", "), NAME_W + STATUS_W, colors::FG_1);
     text(ui, row.version, NAME_W + STATUS_W + ROLES_W, colors::FG_1);
-    text(
-        ui,
-        &row.cpu.to_string(),
-        NAME_W + STATUS_W + ROLES_W + VERSION_W,
-        colors::FG_1,
-    );
-    text(
-        ui,
-        row.memory,
-        NAME_W + STATUS_W + ROLES_W + VERSION_W + CPU_W,
-        colors::FG_1,
-    );
+    text(ui, &row.cpu.to_string(), NAME_W + STATUS_W + ROLES_W + VERSION_W, colors::FG_1);
+    text(ui, row.memory, NAME_W + STATUS_W + ROLES_W + VERSION_W + CPU_W, colors::FG_1);
     text(
         ui,
         row.age,
@@ -173,23 +150,10 @@ pub fn nodes_collection<'a>(
     len: usize,
 ) {
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Nodes")
-                .monospace()
-                .size(15.0)
-                .strong()
-                .color(colors::FG),
-        );
+        ui.label(RichText::new("Nodes").monospace().size(15.0).strong().color(colors::FG));
         ui.add_space(10.0);
         let scope_pos = ui.cursor().left_top();
-        pill(
-            ui,
-            scope_pos,
-            "all namespaces",
-            colors::FG_2,
-            colors::BG_1,
-            colors::LINE_2,
-        );
+        pill(ui, scope_pos, "all namespaces", colors::FG_2, colors::BG_1, colors::LINE_2);
         ui.add_space(120.0);
     });
 
@@ -249,13 +213,7 @@ pub fn node_overview(ui: &mut egui::Ui, n: &Node, t: &OvTheme, selected_node: &m
                 row(ui, t, "kubernetes", s(&n.kubelet_version), t.value);
                 row(ui, t, "OS", &n.sys_info.as_ref().unwrap().os, t.muted);
                 row(ui, t, "arch", &n.sys_info.as_ref().unwrap().arch, t.value);
-                row(
-                    ui,
-                    t,
-                    "internal IP",
-                    &n.internal_ip.as_ref().unwrap().join(", "),
-                    t.value,
-                );
+                row(ui, t, "internal IP", &n.internal_ip.as_ref().unwrap().join(", "), t.value);
                 row(
                     ui,
                     t,
@@ -270,30 +228,21 @@ pub fn node_overview(ui: &mut egui::Ui, n: &Node, t: &OvTheme, selected_node: &m
                     ui,
                     t,
                     "cpu",
-                    &format!(
-                        "{} / {}",
-                        n.node_capacity.cpu.cap, n.node_capacity.cpu.alloc
-                    ),
+                    &format!("{} / {}", n.node_capacity.cpu.cap, n.node_capacity.cpu.alloc),
                     t.value,
                 );
                 row(
                     ui,
                     t,
                     "memory",
-                    &format!(
-                        "{} / {}",
-                        n.node_capacity.memory.cap, n.node_capacity.memory.alloc
-                    ),
+                    &format!("{} / {}", n.node_capacity.memory.cap, n.node_capacity.memory.alloc),
                     t.value,
                 );
                 row(
                     ui,
                     t,
                     "pods",
-                    &format!(
-                        "{} / {}",
-                        n.node_capacity.pods.cap, n.node_capacity.pods.alloc
-                    ),
+                    &format!("{} / {}", n.node_capacity.pods.cap, n.node_capacity.pods.alloc),
                     t.value,
                 );
             });

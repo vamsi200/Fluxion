@@ -81,10 +81,7 @@ fn mib_row(ui: &mut Ui, label: &str, bytes: &mut u64, min_mib: u64, max_mib: u64
     row(ui, label, |ui| {
         ui.label(muted("MiB"));
         let mut mib = *bytes / MIB;
-        if ui
-            .add(DragValue::new(&mut mib).range(min_mib..=max_mib))
-            .changed()
-        {
+        if ui.add(DragValue::new(&mut mib).range(min_mib..=max_mib)).changed() {
             *bytes = mib * MIB;
         }
     });
@@ -304,7 +301,7 @@ pub struct HistoryDialog {
     saved: HistoryPolicy,
     draft: HistoryPolicy,
     status: Option<String>,
- 
+
     // capture list filters
     f_context: Option<i64>, // None = all contexts
     f_namespace: Option<String>,
@@ -312,13 +309,13 @@ pub struct HistoryDialog {
     f_view: CaptureView,
     f_query: String,
     selected: HashSet<String>,
- 
+
     // rule draft
     rule_cluster: Option<i64>, // None = current context
     rule_namespace: Option<String>,
     rule_owner: Option<String>, // workload uid
     rule_preview: bool,
- 
+
     // activity
     source: SourceFilter,
     expanded: HashSet<u64>,
@@ -346,13 +343,13 @@ impl HistoryDialog {
             expanded: HashSet::new(),
         }
     }
- 
+
     // Call after the backend confirms a save or when the policy changes.
     pub fn set_saved_policy(&mut self, policy: HistoryPolicy) {
         self.saved = policy.clone();
         self.draft = policy;
     }
- 
+
     pub fn show(&mut self, ctx: &egui::Context, data: &HistoryData) -> Vec<HistoryAction> {
         let mut actions = Vec::new();
         let mut open = self.open;
@@ -367,7 +364,7 @@ impl HistoryDialog {
         self.open = open;
         actions
     }
- 
+
     fn ui(&mut self, ui: &mut Ui, data: &HistoryData, actions: &mut Vec<HistoryAction>) {
         ui.label(muted("Resource history · raw log cache · derived operations"));
         ui.add_space(4.0);
@@ -377,7 +374,7 @@ impl HistoryDialog {
             ui.selectable_value(&mut self.tab, Tab::Activity, "Derived activity");
         });
         ui.separator();
- 
+
         let body_h = (ui.available_height() - 40.0).max(120.0);
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -387,7 +384,7 @@ impl HistoryDialog {
                 Tab::Capture => self.capture_tab(ui, data, actions),
                 Tab::Activity => self.activity_tab(ui, data),
             });
- 
+
         ui.separator();
         ui.horizontal(|ui| {
             let note = match (&self.status, self.tab) {
@@ -414,17 +411,21 @@ impl HistoryDialog {
             }
         });
     }
- 
+
     fn policy_tab(&mut self, ui: &mut Ui) {
         let p = &mut self.draft;
- 
+
         ui.columns(3, |cols| {
             stat_card(&mut cols[0], "Global disk budget", fmt_bytes(p.max_disk_bytes));
             stat_card(&mut cols[1], "Raw log cache", format!("{} days", p.raw_log_retention_days));
-            stat_card(&mut cols[2], "Activity retention", format!("{} days", p.activity_retention_days));
+            stat_card(
+                &mut cols[2],
+                "Activity retention",
+                format!("{} days", p.activity_retention_days),
+            );
         });
         ui.add_space(10.0);
- 
+
         ui.columns(2, |cols| {
             card(&mut cols[0], "Global limits", |ui| {
                 mib_row(ui, "Maximum history disk usage", &mut p.max_disk_bytes, 128, 102_400);
@@ -442,33 +443,33 @@ impl HistoryDialog {
                 ui.checkbox(&mut p.keep_deleted_history, "Retain history for deleted resources");
                 ui.label(muted("Resource state and events are tracked separately from raw container logs."));
             });
- 
+
             card(&mut cols[1], "Raw container logs", |ui| {
                 row(ui, "Collection mode", |ui| {
-                    egui::ComboBox::from_id_salt("log_mode")
+                    super::components::combo("log_mode")
                         .selected_text(match p.log_mode {
-                            LogCaptureMode::Off => "Do not persist",
-                            LogCaptureMode::ExplicitOnly => "Explicitly selected only",
-                        })
+                        LogCaptureMode::Off => "Do not persist",
+                        LogCaptureMode::ExplicitOnly => "Explicitly selected only",
+                    })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut p.log_mode, LogCaptureMode::Off, "Do not persist");
-                            ui.selectable_value(
-                                &mut p.log_mode,
-                                LogCaptureMode::ExplicitOnly,
-                                "Explicitly selected resources only",
-                            );
-                        });
+                        ui.selectable_value(&mut p.log_mode, LogCaptureMode::Off, "Do not persist");
+                        ui.selectable_value(
+                            &mut p.log_mode,
+                            LogCaptureMode::ExplicitOnly,
+                            "Explicitly selected resources only",
+                        );
+                    });
                 });
                 row(ui, "Collection scope", |ui| {
-                    egui::ComboBox::from_id_salt("log_scope")
+                    super::components::combo("log_scope")
                         .selected_text(match p.log_scope {
-                            LogCaptureScope::ActiveContext => "Active context only",
-                            LogCaptureScope::AllConnected => "All connected contexts",
-                        })
+                        LogCaptureScope::ActiveContext => "Active context only",
+                        LogCaptureScope::AllConnected => "All connected contexts",
+                    })
                         .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut p.log_scope, LogCaptureScope::ActiveContext, "Active context only");
-                            ui.selectable_value(&mut p.log_scope, LogCaptureScope::AllConnected, "All connected contexts");
-                        });
+                        ui.selectable_value(&mut p.log_scope, LogCaptureScope::ActiveContext, "Active context only");
+                        ui.selectable_value(&mut p.log_scope, LogCaptureScope::AllConnected, "All connected contexts");
+                    });
                 });
                 days_row(ui, "Raw log retention", &mut p.raw_log_retention_days, 365);
                 ui.checkbox(&mut p.compress_logs, "Use zstd compressed batches");
@@ -502,7 +503,7 @@ impl HistoryDialog {
             });
         });
     }
- 
+
     fn pod_visible(&self, data: &HistoryData, p: &PodRow) -> bool {
         let q = self.f_query.to_lowercase();
         let state = data.state_of(p);
@@ -528,7 +529,7 @@ impl HistoryDialog {
                 .to_lowercase()
                 .contains(&q))
     }
- 
+
     fn capture_tab(&mut self, ui: &mut Ui, data: &HistoryData, actions: &mut Vec<HistoryAction>) {
         let visible: Vec<usize> = data
             .pods
@@ -537,9 +538,10 @@ impl HistoryDialog {
             .filter(|(_, p)| self.pod_visible(data, p))
             .map(|(i, _)| i)
             .collect();
-        let active: Vec<&PodRow> = data.pods.iter().filter(|p| data.state_of(p) != CaptureState::Off).collect();
+        let active: Vec<&PodRow> =
+            data.pods.iter().filter(|p| data.state_of(p) != CaptureState::Off).collect();
         let mode_off = self.draft.log_mode == LogCaptureMode::Off;
- 
+
         let namespaces: Vec<&str> = {
             let mut v: Vec<&str> = data.pods.iter().map(|p| p.namespace.as_str()).collect();
             v.sort_unstable();
@@ -552,26 +554,28 @@ impl HistoryDialog {
             .filter_map(|p| p.owner.as_ref())
             .map(|o| (o.uid.as_str(), o))
             .collect();
- 
+
         ui.columns(3, |cols| {
             stat_card(&mut cols[0], "Capturing", format!("{} Pods", active.len()));
             stat_card(&mut cols[1], "Selected for bulk action", self.selected.len().to_string());
             stat_card(&mut cols[2], "Capture mode", "Explicit opt-in".into());
         });
         ui.add_space(10.0);
- 
+
         card(ui, "Choose what to capture", |ui| {
             ui.label(muted(
                 "Select Pods below, or narrow by namespace/workload \
                  and select all matching. Capture begins only when you press Start capture or enable a rule.",
             ));
             ui.add_space(6.0);
- 
+
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("f_ctx")
+                super::components::combo("f_ctx")
                     .selected_text(match self.f_context {
                         None => "All contexts".to_string(),
-                        Some(id) if id == data.current_cluster_id => format!("{} (current)", data.ctx_name(id)),
+                        Some(id) if id == data.current_cluster_id => {
+                            format!("{} (current)", data.ctx_name(id))
+                        },
                         Some(id) => data.ctx_name(id).to_string(),
                     })
                     .show_ui(ui, |ui| {
@@ -580,15 +584,17 @@ impl HistoryDialog {
                             ui.selectable_value(&mut self.f_context, Some(cx.cluster_id), &cx.name);
                         }
                     });
-                egui::ComboBox::from_id_salt("f_ns")
-                    .selected_text(self.f_namespace.clone().unwrap_or_else(|| "All namespaces".into()))
+                super::components::combo("f_ns")
+                    .selected_text(
+                        self.f_namespace.clone().unwrap_or_else(|| "All namespaces".into()),
+                    )
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.f_namespace, None, "All namespaces");
                         for ns in &namespaces {
                             ui.selectable_value(&mut self.f_namespace, Some(ns.to_string()), *ns);
                         }
                     });
-                egui::ComboBox::from_id_salt("f_owner")
+                super::components::combo("f_owner")
                     .selected_text(
                         self.f_owner
                             .as_deref()
@@ -598,17 +604,25 @@ impl HistoryDialog {
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.f_owner, None, "All workloads");
                         for (uid, o) in &owners {
-                            ui.selectable_value(&mut self.f_owner, Some(uid.to_string()), o.label());
+                            ui.selectable_value(
+                                &mut self.f_owner,
+                                Some(uid.to_string()),
+                                o.label(),
+                            );
                         }
                     });
-                egui::ComboBox::from_id_salt("f_view")
+                super::components::combo("f_view")
                     .selected_text(match self.f_view {
                         CaptureView::NotCapturing => "Not capturing",
                         CaptureView::Capturing => "Capturing",
                         CaptureView::All => "All Pods",
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.f_view, CaptureView::NotCapturing, "Not capturing");
+                        ui.selectable_value(
+                            &mut self.f_view,
+                            CaptureView::NotCapturing,
+                            "Not capturing",
+                        );
                         ui.selectable_value(&mut self.f_view, CaptureView::Capturing, "Capturing");
                         ui.selectable_value(&mut self.f_view, CaptureView::All, "All Pods");
                     });
@@ -619,7 +633,7 @@ impl HistoryDialog {
                     .hint_text("Filter by Pod, namespace, workload…")
                     .desired_width(f32::INFINITY),
             );
- 
+
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui.button(format!("Select all {} matching", visible.len())).clicked() {
@@ -643,21 +657,29 @@ impl HistoryDialog {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let none = self.selected.is_empty();
                     if ui
-                        .add_enabled(!none, egui::Button::new(format!("Stop capture ({})", self.selected.len())))
+                        .add_enabled(
+                            !none,
+                            egui::Button::new(format!("Stop capture ({})", self.selected.len())),
+                        )
                         .clicked()
                     {
-                        actions.push(HistoryAction::StopCapture(self.selected.iter().cloned().collect()));
+                        actions.push(HistoryAction::StopCapture(
+                            self.selected.iter().cloned().collect(),
+                        ));
                     }
                     if ui
                         .add_enabled(
                             !none && !mode_off,
                             egui::Button::new(
-                                RichText::new(format!("Start capture ({})", self.selected.len())).color(c::CYAN),
+                                RichText::new(format!("Start capture ({})", self.selected.len()))
+                                    .color(c::CYAN),
                             ),
                         )
                         .clicked()
                     {
-                        actions.push(HistoryAction::StartCapture(self.selected.iter().cloned().collect()));
+                        actions.push(HistoryAction::StartCapture(
+                            self.selected.iter().cloned().collect(),
+                        ));
                     }
                 });
             });
@@ -668,9 +690,9 @@ impl HistoryDialog {
                 ));
             }
             ui.add_space(6.0);
- 
-            let all_checked =
-                !visible.is_empty() && visible.iter().all(|&i| self.selected.contains(&data.pods[i].pod_uid));
+
+            let all_checked = !visible.is_empty()
+                && visible.iter().all(|&i| self.selected.contains(&data.pods[i].pod_uid));
             TableBuilder::new(ui)
                 .striped(true)
                 .resizable(false)
@@ -734,10 +756,12 @@ impl HistoryDialog {
                 });
         });
         ui.add_space(10.0);
- 
+
         card(ui, "Currently captured resources", |ui| {
             if active.is_empty() {
-                ui.label(muted("No Pods are being captured. Select resources above and start capture."));
+                ui.label(muted(
+                    "No Pods are being captured. Select resources above and start capture.",
+                ));
             }
             for p in &active {
                 ui.horizontal(|ui| {
@@ -754,7 +778,12 @@ impl HistoryDialog {
                                 .join(", ")
                         ),
                     };
-                    ui.label(muted(format!("· {} / {} · {}", data.ctx_name(p.cluster_id), p.namespace, why)));
+                    ui.label(muted(format!(
+                        "· {} / {} · {}",
+                        data.ctx_name(p.cluster_id),
+                        p.namespace,
+                        why
+                    )));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if data.manual_captures.contains(&p.pod_uid) {
                             if ui.button("Stop manual capture").clicked() {
@@ -773,7 +802,7 @@ impl HistoryDialog {
             ));
         });
         ui.add_space(10.0);
- 
+
         self.rules_card(ui, data, &owners, &namespaces, mode_off, actions);
     }
 
@@ -788,7 +817,7 @@ impl HistoryDialog {
     ) {
         let cluster = self.rule_cluster.unwrap_or(data.current_cluster_id);
         let owner = self.rule_owner.as_deref().and_then(|u| owners.get(u)).copied();
- 
+
         // just a preview
         let draft_rule = owner.map(|o| CaptureRule {
             id: 0,
@@ -801,47 +830,64 @@ impl HistoryDialog {
             .as_ref()
             .map(|r| data.pods.iter().filter(|p| r.matches(p)).collect())
             .unwrap_or_default();
- 
+
         card(ui, "Dynamic capture rules", |ui| {
             ui.label(muted(
                 "Explicitly opt in to a workload. A rule follows its owner across Pod replacements and captures \
                  new matching Pods while Fluxion is running and connected. Viewing a Pod never creates a rule.",
             ));
             ui.add_space(6.0);
- 
+
             ui.horizontal_wrapped(|ui| {
-                egui::ComboBox::from_id_salt("r_ctx")
+                super::components::combo("r_ctx")
                     .selected_text(format!("{}", data.ctx_name(cluster)))
                     .show_ui(ui, |ui| {
                         for cx in &data.contexts {
                             if ui
-                                .selectable_value(&mut self.rule_cluster, Some(cx.cluster_id), &cx.name)
+                                .selectable_value(
+                                    &mut self.rule_cluster,
+                                    Some(cx.cluster_id),
+                                    &cx.name,
+                                )
                                 .clicked()
                             {
                                 self.rule_preview = false;
                             }
                         }
                     });
-                egui::ComboBox::from_id_salt("r_ns")
-                    .selected_text(self.rule_namespace.clone().unwrap_or_else(|| "All namespaces".into()))
+                super::components::combo("r_ns")
+                    .selected_text(
+                        self.rule_namespace.clone().unwrap_or_else(|| "All namespaces".into()),
+                    )
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.rule_namespace, None, "All namespaces");
                         for ns in namespaces {
-                            ui.selectable_value(&mut self.rule_namespace, Some(ns.to_string()), *ns);
+                            ui.selectable_value(
+                                &mut self.rule_namespace,
+                                Some(ns.to_string()),
+                                *ns,
+                            );
                         }
                     });
-                egui::ComboBox::from_id_salt("r_owner")
+                super::components::combo("r_owner")
                     .selected_text(owner.map_or("Choose workload…".to_string(), |o| o.label()))
                     .show_ui(ui, |ui| {
                         for (uid, o) in owners {
-                            ui.selectable_value(&mut self.rule_owner, Some(uid.to_string()), o.label());
+                            ui.selectable_value(
+                                &mut self.rule_owner,
+                                Some(uid.to_string()),
+                                o.label(),
+                            );
                         }
                     });
             });
             ui.add_space(4.0);
- 
+
             ui.horizontal(|ui| {
-                if ui.add_enabled(owner.is_some(), egui::Button::new("Preview matching Pods")).clicked() {
+                if ui
+                    .add_enabled(owner.is_some(), egui::Button::new("Preview matching Pods"))
+                    .clicked()
+                {
                     self.rule_preview = !self.rule_preview;
                 }
                 ui.label(muted(if owner.is_some() {
@@ -850,13 +896,15 @@ impl HistoryDialog {
                     "Select a workload to create a rule".into()
                 }));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let create = egui::Button::new(RichText::new("Create & enable rule").color(c::CYAN));
+                    let create =
+                        egui::Button::new(RichText::new("Create & enable rule").color(c::CYAN));
                     if ui.add_enabled(owner.is_some() && !mode_off, create).clicked() {
                         let o = owner.unwrap().clone();
-                        let exists = data
-                            .rules
-                            .iter()
-                            .any(|r| r.cluster_id == cluster && r.namespace == self.rule_namespace && r.owner == o);
+                        let exists = data.rules.iter().any(|r| {
+                            r.cluster_id == cluster
+                                && r.namespace == self.rule_namespace
+                                && r.owner == o
+                        });
                         if exists {
                             self.status = Some("That capture rule already exists".into());
                         } else {
@@ -871,24 +919,36 @@ impl HistoryDialog {
                     }
                 });
             });
- 
+
             if self.rule_preview && owner.is_some() {
-                Frame::new().fill(c::PANEL).stroke(Stroke::new(1.0, c::LINE)).inner_margin(8.0).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    if matching.is_empty() {
-                        ui.label(muted("No Pods currently match; future matching Pods will be captured."));
-                    } else {
-                        ui.label(muted(
-                            matching.iter().map(|p| p.pod_name.as_str()).collect::<Vec<_>>().join(", "),
-                        ));
-                    }
-                });
+                Frame::new()
+                    .fill(c::PANEL)
+                    .stroke(Stroke::new(1.0, c::LINE))
+                    .inner_margin(8.0)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        if matching.is_empty() {
+                            ui.label(muted(
+                                "No Pods currently match; future matching Pods will be captured.",
+                            ));
+                        } else {
+                            ui.label(muted(
+                                matching
+                                    .iter()
+                                    .map(|p| p.pod_name.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                            ));
+                        }
+                    });
             }
- 
+
             ui.add_space(8.0);
             ui.label(RichText::new(format!("Saved rules ({})", data.rules.len())).strong());
             if data.rules.is_empty() {
-                ui.label(muted("No dynamic rules yet. Create one to automatically capture replacement Pods."));
+                ui.label(muted(
+                    "No dynamic rules yet. Create one to automatically capture replacement Pods.",
+                ));
             }
             for r in &data.rules {
                 ui.separator();
@@ -914,20 +974,22 @@ impl HistoryDialog {
                             actions.push(HistoryAction::DeleteRule(r.id));
                         }
                         if ui.button(if r.enabled { "Pause" } else { "Enable" }).clicked() {
-                            actions.push(HistoryAction::SetRuleEnabled { id: r.id, enabled: !r.enabled });
+                            actions.push(HistoryAction::SetRuleEnabled {
+                                id: r.id,
+                                enabled: !r.enabled,
+                            });
                         }
                     });
                 });
             }
- 
         });
     }
- 
+
     fn activity_tab(&mut self, ui: &mut Ui, data: &HistoryData) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Operations log").strong());
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                egui::ComboBox::from_id_salt("src_filter")
+                super::components::combo("src_filter")
                     .selected_text(match self.source {
                         SourceFilter::All => "All sources",
                         SourceFilter::Only(ActivitySource::Derived) => "Derived",
@@ -935,7 +997,11 @@ impl HistoryDialog {
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.source, SourceFilter::All, "All sources");
-                        ui.selectable_value(&mut self.source, SourceFilter::Only(ActivitySource::Derived), "Derived");
+                        ui.selectable_value(
+                            &mut self.source,
+                            SourceFilter::Only(ActivitySource::Derived),
+                            "Derived",
+                        );
                         ui.selectable_value(
                             &mut self.source,
                             SourceFilter::Only(ActivitySource::KubernetesEvent),
@@ -949,7 +1015,7 @@ impl HistoryDialog {
              its supporting evidence.",
         ));
         ui.add_space(8.0);
- 
+
         let rows: Vec<&ActivityRecord> = data
             .activities
             .iter()
@@ -959,7 +1025,7 @@ impl HistoryDialog {
             })
             .filter(|a| self.draft.derive_activities || a.source != ActivitySource::Derived)
             .collect();
- 
+
         if rows.is_empty() {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
@@ -970,7 +1036,7 @@ impl HistoryDialog {
                 }));
             });
         }
- 
+
         for a in rows {
             let open = self.expanded.contains(&a.id);
             Frame::new()
@@ -998,7 +1064,7 @@ impl HistoryDialog {
                         ui.label(RichText::new(txt).color(col));
                         ui.label(RichText::new(&a.title).strong());
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let label = if open { "Hide ▴" } else { "Evidence ▾" };
+                            let label = if open { "Hide" } else { "Evidence" };
                             if ui.button(label).clicked() {
                                 if open {
                                     self.expanded.remove(&a.id);
@@ -1013,7 +1079,7 @@ impl HistoryDialog {
                         sub.push_str(&format!(" · ×{} occurrences", a.count));
                     }
                     ui.label(muted(sub));
- 
+
                     if open {
                         ui.add_space(4.0);
                         Frame::new()
@@ -1031,7 +1097,5 @@ impl HistoryDialog {
                 });
             ui.add_space(4.0);
         }
- 
     }
-
 }

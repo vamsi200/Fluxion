@@ -109,10 +109,7 @@ pub fn apply_fluxion_theme(ctx: &egui::Context, theme: &FluxionTheme) {
     style.text_styles = [
         (TextStyle::Heading, FontId::new(13.0, FontFamily::Monospace)),
         (TextStyle::Body, FontId::new(11.5, FontFamily::Monospace)),
-        (
-            TextStyle::Monospace,
-            FontId::new(11.0, FontFamily::Monospace),
-        ),
+        (TextStyle::Monospace, FontId::new(11.0, FontFamily::Monospace)),
         (TextStyle::Button, FontId::new(10.5, FontFamily::Monospace)),
         (TextStyle::Small, FontId::new(9.5, FontFamily::Monospace)),
     ]
@@ -121,4 +118,50 @@ pub fn apply_fluxion_theme(ctx: &egui::Context, theme: &FluxionTheme) {
     style.spacing.item_spacing = Vec2::new(6.0, 4.0);
     style.visuals = visuals;
     ctx.set_global_style(style);
+}
+
+pub fn workspace_style(t: &crate::ui::OvTheme) -> Style {
+    let mut style = Style::default();
+    let mut v = Visuals::dark();
+    v.panel_fill = t.card_bg;
+    v.window_fill = t.card_bg;
+    v.extreme_bg_color = t.background();
+    v.faint_bg_color = t.raised;
+    v.override_text_color = None;
+    v.selection.bg_fill = t.selection;
+    v.selection.stroke = Stroke::new(1.0, t.accent);
+    v.window_corner_radius = CornerRadius::same(4);
+    v.window_stroke = Stroke::new(1.0, t.card_border);
+
+    for (w, fill, border) in [
+        (&mut v.widgets.noninteractive, t.card_bg, t.card_border),
+        (&mut v.widgets.inactive, t.card_bg, t.card_border),
+        (&mut v.widgets.hovered, t.raised, t.muted),
+        (&mut v.widgets.active, t.selection, t.accent),
+        (&mut v.widgets.open, t.raised, t.accent),
+    ] {
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+        w.bg_stroke = Stroke::new(1.0, border);
+        w.fg_stroke = Stroke::new(1.0, t.value);
+        w.corner_radius = CornerRadius::same(2);
+        w.expansion = 0.0;
+    }
+
+    style.visuals = v;
+    style.text_styles = [
+        (TextStyle::Heading, FontId::proportional(23.0)),
+        (TextStyle::Body, FontId::proportional(13.0)),
+        (TextStyle::Button, FontId::proportional(12.0)),
+        (TextStyle::Small, FontId::proportional(11.0)),
+        (TextStyle::Monospace, FontId::monospace(12.0)),
+    ]
+    .into();
+
+    style.spacing.item_spacing = Vec2::new(6.0, 4.0);
+    style.spacing.button_padding = Vec2::new(super::components::GAP, 4.0);
+    style.spacing.interact_size = Vec2::new(40.0, super::components::CONTROL_HEIGHT);
+    style.spacing.window_margin = Margin::same(super::components::SECTION_PADDING);
+    super::interaction::configure(&mut style);
+    style
 }
